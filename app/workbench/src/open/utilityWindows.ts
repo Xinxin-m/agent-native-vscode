@@ -1,17 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
-import type {Destination,Resource} from '../state/types';
+import type {Destination,Resource,UtilityPlacement} from '../state/types';
 import {encodeResource} from './links';
 
 type GroupChoice={id:string;label:string;saved:boolean;select:()=>void};
 type Open=(resource:Resource,destination?:Destination,groupId?:string)=>void;
 const query=new URLSearchParams(location.search);
 export const utilityWindow=query.get('utility')==='1';
-const utilityKinds=new Set(['settings','accounts','notifications','recent','projects']);
+export const utilityKinds=new Set(['settings','notifications','recent','projects']);
 
-export function useUtilityWindows(open:Open,choices:GroupChoice[],enabled:boolean,owner:string,notify:(text:string)=>void){
+export function useUtilityWindows(open:Open,choices:GroupChoice[],placement:UtilityPlacement,owner:string,notify:(text:string)=>void){
  const child=useRef<Window|null>(null);
  const latest=useRef({open,choices});
  latest.current={open,choices};
+ const [popup,setPopup]=useState<Resource|null>(null);
  const [remoteGroups,setRemoteGroups]=useState<Omit<GroupChoice,'select'>[]>([]);
  const hasOwner=()=>utilityWindow&&query.has('utilityHost')&&window.opener&&!window.opener.closed;
  const groupSignature=JSON.stringify(choices.map(({id,label,saved})=>({id,label,saved})));
@@ -32,22 +33,27 @@ export function useUtilityWindows(open:Open,choices:GroupChoice[],enabled:boolea
   return ()=>window.removeEventListener('message',receive);
  },[groupSignature]);
  const openPage:Open=(resource,destination,groupId)=>{
-  if(hasOwner()&&!utilityKinds.has(resource.kind)&&(!destination||destination==='tab')){
+  const utility=utilityKinds.has(resource.kind);
+  if(hasOwner()&&!utility&&(!destination||destination==='tab')){
    window.opener.postMessage({type:'library-utility-open',resource,destination},location.origin);
    window.close();return;
   }
-  if(!utilityWindow&&enabled&&utilityKinds.has(resource.kind)&&(!destination||destination==='tab')&&!groupId){
-   const url=new URL(location.pathname,location.origin);
-   url.searchParams.set('utility','1');url.searchParams.set('window',crypto.randomUUID());url.searchParams.set('utilityHost',owner);
-   url.hash=encodeResource(resource);
-   child.current=window.open(url,'library-utilities-'+owner,'popup,width=980,height=760,resizable=yes,scrollbars=yes');
-   if(child.current){child.current.focus();return;}
-   notify('Your browser blocked the pop-up. Opened in this pane.');
+  if(popup)setPopup(null);
+  if(!utilityWindow&&utility&&(!destination||destination==='tab')&&!groupId){
+   if(placement==='popup'){setPopup(resource);return;}
+   if(placement==='window'){
+    const url=new URL(location.pathname,location.origin);
+    url.searchParams.set('utility','1');url.searchParams.set('window',crypto.randomUUID());url.searchParams.set('utilityHost',owner);
+    url.hash=encodeResource(resource);
+    child.current=window.open(url,'library-utilities-'+owner,'popup,width=980,height=760,resizable=yes,scrollbars=yes');
+    if(child.current){child.current.focus();return;}
+    notify('Your browser blocked the new window. Opened in this pane.');
+   }
   }
   open(resource,destination,groupId);
  };
  const tabGroups=hasOwner()?remoteGroups.map(group=>({...group,select:()=>{
   window.opener.postMessage({type:'library-utility-group',id:group.id},location.origin);window.close();
  }})):choices;
- return {openPage,tabGroups};
+ return {openPage,tabGroups,popup,closePopup:()=>setPopup(null)};
 }

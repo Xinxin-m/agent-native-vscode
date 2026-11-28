@@ -8,7 +8,8 @@ function targetColumn(columns,active,destination,limit=3){
 // Explicit placements still belong to their caller. Ordinary utility clicks follow the saved preference.
 function utilityDestination(kind,destination,column,preferences){
  if(column||destination&&destination!=='tab'||!['settings','accounts','notifications','recent','projects'].includes(kind))return undefined;
- return preferences.utilityPopups!==false;
+ if(['popup','window','pane'].includes(preferences.utilityPlacement))return preferences.utilityPlacement;
+ return preferences.utilityPopups===false?'pane':'popup';
 }
 function resourceKey(r){
  if(r.kind==='chat'){if(!r.key&&!r.draftId)throw Error('Conversation identity required');return 'chat:'+(r.key||r.draftId);}

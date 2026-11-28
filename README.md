@@ -1,8 +1,11 @@
 # Library Code
 
-**Pick up where your agents left off.**
+**AI-native VS Code, a place to co-work with your agent teams.**
 
-Library Code brings Claude Code and Codex into one workspace. Search and resume chats across accounts, find them by project, and open the files they worked on beside the conversation.
+- **Edit slides and reports beside your agents.** Make them with your agents, edit supported HTML and Markdown in the rendered view, and compare your edits with the previous revision.
+- **Run your agent team from one workspace.** See your ongoing projects and pass context between Claude Code and Codex.
+- **Keep several workspaces open.** Work across split panes and organize chats into named tab groups.
+- **Find and resume old chats.** Search Claude Code and Codex sessions across connected accounts. Resume a chat with its original provider and account.
 
 [Start in your browser](#quick-start) on macOS or Linux. [Build the Code-OSS desktop](desktop/docs/build-and-update.md) on Apple Silicon for the native editor and terminal.
 
@@ -30,12 +33,11 @@ Use `./install.sh --help` for optional login-service setup and uninstall. Privat
 
 ## Features
 
-- **One chat library.** Search Claude Code and Codex conversations across configured accounts by title or full message text. Resume a conversation with its original provider and account.
-- **Automatic project organization.** Sessions are grouped into projects by working folder, with no model calls. You can rename, merge, pin and archive projects, and opt in to model labeling that groups chats by topic.
-- **Switch providers as you work.** Move from Claude Code to Codex or back through a linked handoff. Review the context before sending; the original native session stays intact, and the new provider starts its own session.
+- **Project organization.** Library groups sessions by working folder with zero model calls. Rename, merge, pin and archive projects, or opt in to labels based on chat topics.
+- **Linked handoffs.** Review the context before sending it from Claude Code to Codex or back. The receiving provider starts a new session linked to the original.
 - **Live sessions.** See which agents are running on your machine and on remote hosts you connect over SSH, their status and last message, and stop the ones you no longer need.
-- **Panes and tabs.** Any chat or file opens in any pane. Split, drag and rearrange panes, and keep several projects open in one window. A Files tab shows one workspace. Create, move and copy files there, and drag them from one workspace to another, including between this computer and a connected cluster.
-- **Documents beside your chats.** Open PDFs, Markdown and HTML next to a conversation. Edit prose, leave a quoted comment, and review changes. The desktop also plays supported local audio files in the file pane.
+- **Workspace files.** Open a Files tab for each workspace. Create, move and copy files across workspaces, including between your computer and a connected cluster.
+- **Document review.** Edit supported HTML and Markdown in place and compare with the previous observed revision. The optional [writing and slide skills](#skills) give your agent starting points for research reports and decks.
 - **Run controls.** Continue a conversation through the native CLI, answer the agent's questions and approve its tools. While the agent is working, queue a message for the end of its turn or steer it with a message it reads at its next step. A steer appears in the conversation where it was sent, and the live reply continues below it. Runs are hosted by a small process of their own (`app/provider_host.py`), so restarting the server, for example with `python3 app/scripts/restart_server.py`, does not interrupt them: the new server reattaches to each running agent.
 - **Prompt navigation.** While you scroll a long chat, your current prompt stays pinned at the top. The agent tree has a second tab, My prompts, that lists every prompt in the chat and jumps to it.
 - **Subagent tree.** See a chat’s recorded subagents and open their available conversations.
@@ -69,7 +71,7 @@ Use `./install.sh --help` for optional login-service setup and uninstall. Privat
 
 - **Group conversations.** Right-click a chat tab to create a named group or add the chat to an existing group. Choosing a group in another pane moves the chat there. Right-click the group name to rename it or choose a color. Click the group name to collapse or expand its tabs. In the browser, use **Tab Groups** beside the pane’s **+** button or in **Recent chats** to revisit a group. Choose **Arrange automatically** in the pane menu to group open tabs by agent or project.
 - **Reveal navigation on hover.** In Settings → Appearance, set **Activity icon bar** to **Auto-hide**. Move the pointer to the left edge to reveal the icons. The open sidebar keeps its place.
-- **Choose where utility pages open.** In Settings → Appearance → Panes and tabs, **Open utility pages in a pop-up window** controls Settings, Accounts, Notifications, Recent chats and Projects. It starts enabled. Turn it off to open those pages in your current pane.
+- **Choose where utility pages open.** In Settings → Appearance → Panes and tabs, choose **In a pop-up** for an overlay over the current window, **New window** for a separate window, or **Inside a pane** for a tab in your workspace. The overlay is the default.
 - **Open a file beside a conversation.** The default file action reuses a pane on the right or left. With one pane, it splits to the right. Under **When I click a file**, choose **New Tab in This Pane** to keep files in the current pane. HTML previews run chart scripts in an isolated frame. For a report that loads a plotting library from the web, enable **Allow web assets** in its preview.
 - **Copy or open a file explicitly.** **Copy Path** gives you the plain filesystem path. Websites use **Copy Link**. Choose **Open in Default Browser** when you want a separate browser view.
 - **Renew an open file.** Open previews pick up changes from disk, including edits made by a chat. Choose **Renew** to check immediately. Following a file link again brings its open tab forward in the same window. For editable HTML and Markdown, Library keeps the current contents and one previous observed version. In the browser, open the file’s **···** menu and choose **Rewind to previous version**. In Library Code, open **Diff** to compare and rewind.

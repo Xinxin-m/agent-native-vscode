@@ -180,8 +180,11 @@ test('the bell follows the utility window preference and History keeps its own i
  assert.equal(resourceKey({kind:'notifications',title:'History',meta:{view:'history'}}),'notifications:history');
  assert.ok(host.includes("command('library.notifications',()=>open({kind:'notifications',title:'Notifications'},'tab'))"));
  for(const kind of ['notifications','settings','accounts','recent','projects']){
-  assert.equal(utilityDestination(kind,'tab',undefined,{}),true);
-  assert.equal(utilityDestination(kind,undefined,undefined,{utilityPopups:false}),false);
+  assert.equal(utilityDestination(kind,'tab',undefined,{}),'popup');
+  assert.equal(utilityDestination(kind,'tab',undefined,{utilityPopups:true}),'popup');
+  assert.equal(utilityDestination(kind,undefined,undefined,{utilityPopups:false}),'pane');
+  assert.equal(utilityDestination(kind,'tab',undefined,{utilityPlacement:'window',utilityPopups:false}),'window');
+  assert.equal(utilityDestination(kind,'tab',undefined,{utilityPlacement:'pane'}),'pane');
   assert.equal(utilityDestination(kind,'right',undefined,{}),undefined);
   assert.equal(utilityDestination(kind,'tab',2,{}),undefined);
  }

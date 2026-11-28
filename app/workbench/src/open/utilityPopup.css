@@ -1,0 +1,39 @@
+.utility-popup {
+ width: min(980px, calc(100% - 32px));
+ height: min(760px, calc(100% - 32px));
+ max-width: none;
+ max-height: none;
+ padding: 0;
+ overflow: hidden;
+ color: var(--ink);
+ background: var(--paper);
+ border: 1px solid var(--line);
+ border-radius: var(--radius);
+ box-shadow: 0 20px 70px #0004;
+}
+
+.utility-popup::backdrop {
+ background: #0005;
+}
+
+.utility-popup-content {
+ position: relative;
+ height: 100%;
+}
+
+.utility-popup-page {
+ height: 100%;
+ overflow: auto;
+}
+
+.utility-popup-close {
+ position: absolute;
+ top: 8px;
+ right: 8px;
+ z-index: 2;
+ display: grid;
+ place-items: center;
+ width: 32px;
+ height: 32px;
+ background: var(--paper);
+}

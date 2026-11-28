@@ -4,8 +4,9 @@ export interface Resource {
   project_id?:string; url?:string; key?:string; draftId?:string; runId?:string; title?:string; meta?:any;
   host_id?:string; path?:string; root_id?:string; file_id?:string; cwd?:string; line?:number; page?:number; anchor?:string; mode?:string;
 }
+export type UtilityPlacement = 'popup' | 'window' | 'pane';
 export interface Preferences {
-  utilityPopups?:boolean;
+  utilityPlacement?:UtilityPlacement; utilityPopups?:boolean;
   theme:string; fontSize:number; lineHeight:number; readingWidth:number; openDefault:Destination; maxAutoPanes:number; agentMapView?:'popup'|'inline'; defaultProvider?:'claude'|'codex'|'ask'; defaultModels?:Record<string,string>; thinking?:'collapsed'|'expanded'|'hidden'; toolOutput?:'folded'|'expanded'; composerMax?:number|null; foldComposer?:boolean; sendKey?:'enter'|'mod'; whileWorking?:'queue'|'steer'; openAtLatest?:boolean; tabGroups?:'manual'|'project'; groupFiles?:boolean; confirmMoves?:'some'|'always'|'never'; showHidden?:boolean; liveRefresh?:number;
 }
 export interface WorkbenchContextValue {
@@ -15,4 +16,10 @@ export interface WorkbenchContextValue {
   setPreferences:(patch:Partial<Preferences>)=>void;
   updateTitle:(resource:Resource,title:string)=>void;
   replace?:(panelId:string|undefined,resource:Resource)=>void;
+}
+
+export function utilityPlacement(preferences:Pick<Preferences,'utilityPlacement'|'utilityPopups'>):UtilityPlacement {
+  const placement=preferences.utilityPlacement;
+  if(placement==='popup'||placement==='window'||placement==='pane')return placement;
+  return preferences.utilityPopups===false?'pane':'popup';
 }

@@ -7,7 +7,7 @@ import {PanelLeft,PanelRight,Plus,History,Columns2,Rows2,Maximize2,Minimize2,Mor
 import {api,ApiError,getState,pollWhileVisible} from './api/client';
 import {chimeForAttention,soundEnabled} from './state/approvalSound';
 import {WorkbenchContext} from './state/context';
-import type {Resource,Destination,Preferences} from './state/types';
+import {utilityPlacement,type Resource,type Destination,type Preferences} from './state/types';
 import {resourceId,encodeResource,decodeResource} from './open/links';
 import {providerLabel,isRootChat,historyChats,rowStatus,cutTitle} from './navigation/chats';
 import {StatusMark} from './ui/StatusMark';
@@ -29,7 +29,8 @@ import {documentKey,snapshot,resolveFile,acceptTransferredDraft,useFileDocument,
 import {sameFile} from './viewers/helpers';
 import {windowIdentity,viewIdentity,filePreviewGroup,fileTargetPane,createPaneNavigation,createWindowTransfers,createNarrowPaneController,dropWorkspaceResource,findOpenChat,conversationTransferSnapshot,acceptTransferredConversation} from './state/workspace';
 import {conversationIdentity,conversations} from './state/conversations';
-import {utilityWindow,useUtilityWindows} from './open/utilityWindows';
+import {utilityKinds,utilityWindow,useUtilityWindows} from './open/utilityWindows';
+import './open/utilityPopup.css';
 import {isPlainNewChat,unusedNewChat} from './open/newChat';
 import {arrangeByRequest,paneBudget} from './state/customArrangement';
 import {arrangeWorkspaceTabs} from './state/tabGrouping';
@@ -60,12 +61,36 @@ function findOpenFile(panels:any[],resource:Resource){
   return sameFile(other,resource)||Boolean(known&&sameFile(known,resource));
  });
 }
-function Panel({params,api:panelApi,containerApi}:IDockviewPanelProps){const [visible,setVisible]=useState(panelApi.isVisible);useEffect(()=>{setVisible(panelApi.isVisible);const listener=panelApi.onDidVisibilityChange(e=>setVisible(e.isVisible));return()=>listener.dispose();},[panelApi]);const {data,open,refresh,notify}=useContext(WorkbenchContext);const {menu,groupChoices}=useContext(ShellContext);const resource={...params.resource,meta:{...params.resource.meta,viewId:panelApi.id,panelVisible:visible}} as Resource;if(resource.kind==='file')return <ErrorBoundary key={panelApi.id}><FileViewer resource={resource} onNavigate={target=>{
+function UtilityPage({resource,visible}:{resource:Resource;visible:boolean}){
+ const {data,open,refresh,notify}=useContext(WorkbenchContext);
+ const {groupChoices}=useContext(ShellContext);
+ return resource.kind==='settings'?<Settings initialTab={resource.meta?.settingsTab}/>:resource.kind==='notifications'?(resource.mode==='history'||!resource.mode&&resource.title==='History'?<NotificationsHistory/>:<NotificationsPage visible={visible}/>):resource.kind==='recent'?<Recent data={data} open={open} tabGroups={groupChoices}/>:<Projects data={data} open={open} refresh={refresh} notify={notify}/>;
+}
+function UtilityPopup({resource,dismiss}:{resource:Resource;dismiss:()=>void}){
+ const ref=useRef<HTMLDialogElement>(null);
+ useEffect(()=>{
+  const dialog=ref.current!;
+  dialog.showModal();
+  return ()=>dialog.close();
+ },[]);
+ const close=()=>{ref.current?.close();dismiss();};
+ return <dialog ref={ref} className="utility-popup" aria-label={resource.title||resource.kind}
+  onCancel={event=>{event.preventDefault();close();}}
+  onClick={event=>{if(event.target===event.currentTarget)close();}}>
+  <div className="utility-popup-content">
+   <button type="button" className="utility-popup-close" aria-label="Close pop-up" onClick={close}><X size={18}/></button>
+   <div className="utility-popup-page">
+    <ErrorBoundary key={resourceId(resource)}><UtilityPage resource={resource} visible/></ErrorBoundary>
+   </div>
+  </div>
+ </dialog>;
+}
+function Panel({params,api:panelApi,containerApi}:IDockviewPanelProps){const [visible,setVisible]=useState(panelApi.isVisible);useEffect(()=>{setVisible(panelApi.isVisible);const listener=panelApi.onDidVisibilityChange(e=>setVisible(e.isVisible));return()=>listener.dispose();},[panelApi]);const {open}=useContext(WorkbenchContext);const {menu}=useContext(ShellContext);const resource={...params.resource,meta:{...params.resource.meta,viewId:panelApi.id,panelVisible:visible}} as Resource;if(resource.kind==='file')return <ErrorBoundary key={panelApi.id}><FileViewer resource={resource} onNavigate={target=>{
  const existing=findOpenFile(containerApi.panels,target);
  if(existing&&existing.id!==panelApi.id){open(target,'tab');return;}
  panelApi.updateParameters({...params,resource:target});
  panelApi.setTitle(target.title||target.path?.split('/').at(-1)||'File');
- }}/></ErrorBoundary>;return <ErrorBoundary key={resourceId(resource)}>{resource.kind==='chat'?<Conversation resource={resource}/>:resource.kind==='settings'?<Settings initialTab={resource.meta?.settingsTab}/>:resource.kind==='notifications'?(resource.mode==='history'||!resource.mode&&resource.title==='History'?<NotificationsHistory/>:<NotificationsPage visible={visible}/>):resource.kind==='recent'?<Recent data={data} open={open} tabGroups={groupChoices}/>:resource.kind==='projects'?<Projects data={data} open={open} refresh={refresh} notify={notify}/>:resource.kind==='project'?<ProjectMap resource={resource} panelApi={panelApi}/>:resource.kind==='overview'?<AgentOverview/>:resource.kind==='sessions'?<SessionsView/>:resource.kind==='url'?<WebPage resource={resource}/>:resource.kind==='files'?<FilesTab params={params} panelApi={panelApi} onContext={menu}/>:<Welcome/>}</ErrorBoundary>;}
+ }}/></ErrorBoundary>;return <ErrorBoundary key={resourceId(resource)}>{resource.kind==='chat'?<Conversation resource={resource}/>:utilityKinds.has(resource.kind)?<UtilityPage resource={resource} visible={visible}/>:resource.kind==='project'?<ProjectMap resource={resource} panelApi={panelApi}/>:resource.kind==='overview'?<AgentOverview/>:resource.kind==='sessions'?<SessionsView/>:resource.kind==='url'?<WebPage resource={resource}/>:resource.kind==='files'?<FilesTab params={params} panelApi={panelApi} onContext={menu}/>:<Welcome/>}</ErrorBoundary>;}
 function WebPage({resource}:{resource:Resource}){return <div className="workspace-web-page"><div className="workspace-web-address"><span title="Some sites block embedded views. Open externally if the page does not load.">{resource.url}</span><small>Page blank? This site may require an external browser.</small><button onClick={()=>window.open(resource.url,'_blank','noopener,noreferrer')}>Open externally</button></div><iframe title={resource.title||resource.url} src={resource.url} sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerPolicy="no-referrer"/></div>;}
 // Reports the chats in front of her (the active tab of each pane) as seen, only while this window is visible and focused.
 function SeenReporter({dock,active,groups}:{dock:any;active:any;groups:number}){useSeenReporter(()=>(dock.current?.groups||[]).map((g:any)=>g.activePanel?.params?.resource).filter((r:any)=>r?.kind==='chat').map((r:any)=>r.key||conversations.peek(conversationIdentity(r))?.nativeKey).filter(Boolean),[active,groups]);return null;}
@@ -418,7 +443,7 @@ export default function App(){
   }})),
   ...archives().map(saved=>({id:'saved:'+saved.id,label:saved.label,saved:true,select:()=>reopenGroup(saved)}))
  ];
- const {openPage,tabGroups:utilityGroups}=useUtilityWindows(open,groupChoices,preferences.utilityPopups!==false,identity.id,notify);
+ const {openPage,tabGroups:utilityGroups,popup,closePopup}=useUtilityWindows(open,groupChoices,utilityPlacement(preferences),identity.id,notify);
  function command(id:string,label:string,action:()=>void,{disabled=false,separator=false,icon}:{
   disabled?:boolean,separator?:boolean,icon?:React.ReactNode
  }={}):MenuItem{
@@ -557,6 +582,7 @@ export default function App(){
   </main>
   <NotificationsPanel/>
  </div>
+ {popup&&<UtilityPopup resource={popup} dismiss={closePopup}/>}
  <NotificationHost status={toast} dismissStatus={()=>setToast(null)} openPane={()=>openPage({kind:'notifications',title:'Notifications'},'tab')}/>
  {addState&&<><div className="menu-backdrop" onPointerDown={()=>setAdd(null)}/><div className="context-menu reorderable-menu" role="menu" aria-label={addState.pick?'New chat':'Open in this pane'} style={{left:addState.x,top:addState.y}}><OrderedMenu key={String(!!addState.pick)} name={addState.pick?'provider':'plus'} items={addItems}/></div></>}
  {menuState&&<><div className="menu-backdrop" onPointerDown={closeMenu}/><div className="context-menu reorderable-menu" role="menu" aria-label={menuState.pane?'Pane options':'Tab actions'} style={{left:menuState.x,top:Math.max(12,menuState.y)}}>

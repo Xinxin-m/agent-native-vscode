@@ -222,6 +222,7 @@ function activate(context){
   }
   if(resource.kind==='chat'&&await officialChats.open(resource,explicitColumn))return;
   if(resource.kind==='chat'&&resource.draftId&&!resource.key&&Object.keys(resource.meta||{}).every(k=>k==='source')&&!explicitColumn&&dest==='tab'&&await agentTabs.focusNewChat(vscode,'library'))return;
+  if(utility!==undefined&&await revealExisting(vscode,resource,column))return;
   const key=resourceKey(resource);if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});panel.reveal(destination||explicitColumn?column:undefined);return;}
   if(await revealExisting(vscode,resource,destination||explicitColumn?column:undefined))return;
   if(['sessions','files'].includes(resource.kind)&&await focusTab(vscode,t=>/library\.conversation$/.test(t.input?.viewType||'')&&t.label===resource.title))return;
@@ -281,7 +282,7 @@ function activate(context){
    if(m.action==='copy'){if(typeof m.text==='string')await vscode.env.clipboard.writeText(m.text);return true;}
    if(m.action==='open'){
     const navigateFromUtility=['settings','accounts','notifications','recent','projects'].includes(kind)&&['chat','project-map'].includes(m.resource?.kind);
-    const column=navigateFromUtility?await vscode.commands.executeCommand('_library.utilityColumn',false):undefined;
+    const column=navigateFromUtility?await vscode.commands.executeCommand('_library.utilityColumn','pane'):undefined;
     return open(m.resource,m.destination,column);
    }
    if(m.action==='history')return choosePaneChat(vscode,api,async(next,destination,column)=>{
