@@ -1,0 +1,6 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('../../../vscode/node_modules/typescript');
+const source=fs.readFileSync(path.join(__dirname,'../../../vscode/src/vs/workbench/browser/parts/editor/libraryFinishedSession.ts'),'utf8');
+const globals={exports:{}};vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,globals);
+const safe=globals.exports.safeFinishedSessionKey,record=x=>JSON.stringify({version:1,record:x}),state=(resource,storage={})=>JSON.stringify({resource,storage});
+test('promoted draft resolves to saved session and true blank draft stays',()=>{const storage={'library.workbench.conversation.draft:d':record({id:'draft:d',nativeKey:'codex-1',text:'',attachments:[]})};assert.equal(safe(state({kind:'chat',draftId:'d'},storage)), 'codex-1');assert.equal(safe(state({kind:'chat',draftId:'d'})),undefined);});
+test('unsent content and corrupt state fail closed',()=>{for(const patch of [{text:'hello'},{attachments:[{}]},{pending:{}},{answerDrafts:{a:'hello'}},{conflicts:[{}]}])assert.equal(safe(state({kind:'chat',key:'codex-1'},{'library.workbench.conversation.chat:codex-1':record({id:'chat:codex-1',...patch})}),'codex-1'),undefined);assert.equal(safe('invalid','codex-1'),undefined);});

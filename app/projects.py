@@ -155,7 +155,7 @@ def catalog(data=DATA, inputs=None):
         except (ValueError, TypeError):
             stale = True
         pinned = bool(p.get('pinned'))
-        hidden = bool(p.get('archived') or _reserved(p) or (len(human) < 5 or (not pinned and stale)))
+        hidden = bool(p.get('archived') or _reserved(p) or (not p.get('user_curated') and (len(human) < 5 or (not pinned and stale))))
         mappings = p.get('workspace_mappings') or []
         paths = [dict(x, inferred=False) for x in mappings]
         seen = {(x['host'], x['path']) for x in paths}
@@ -232,9 +232,11 @@ def mutate(body, data=DATA):
                 label = by_id[target]['name'] if target else 'Unassigned'
                 counts[label] = counts.get(label, 0) + 1
             preview = {'project': source['name'], 'chats': len(keys), 'destinations': counts}
+            # Only changes that can alter the proposed moves invalidate the preview.
+            revision = _revision((original, moves))
             if body.get('preview') is True:
-                return {'ok': True, 'revision': _revision(inputs), 'preview': preview}
-            if body.get('preview_revision') != _revision(inputs):
+                return {'ok': True, 'revision': revision, 'preview': preview}
+            if body.get('preview_revision') != revision:
                 raise CatalogError('Project data changed. Preview the dissolve again before committing.')
             mark_manual(value, keys)
             for key, target in moves.items():
@@ -297,7 +299,9 @@ def mutate(body, data=DATA):
                     p['default_workspace'] = {'host_id': row['host'], 'path': row['path']}
             else: raise CatalogError('Unknown project action')
         snapshot = _save(data, original, value)
-        return {**catalog(data), 'snapshot': snapshot}
+        if body.get('compact') is True:
+            return {'ok': True, 'snapshot': snapshot}
+        return {**catalog(inputs=(value, index, flags, config)), 'snapshot': snapshot}
 
 
 _CATALOG = {'inputs': None, 'value': None, 'busy': False}

@@ -21,5 +21,5 @@ export function directoryProjects(projects:any[],chats:any[],assignments:Record<
   const members=[...projectMembers(projects,project.id)].flatMap(id=>byProject.get(id)||[]).sort(newestFirst);
   return {...project,chats:members,last:members[0]?.ts_last||''};
  }).filter(project=>scope.choice==='entire'||project.chats.length>0)
-  .sort((a,b)=>String(b.last).localeCompare(String(a.last))||a.name.localeCompare(b.name));
+  .sort((a,b)=>Number(!!a.pinned_bottom)-Number(!!b.pinned_bottom)||(a.pinned_bottom?0:String(b.last).localeCompare(String(a.last))||a.name.localeCompare(b.name)));
 }

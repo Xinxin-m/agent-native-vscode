@@ -16,3 +16,17 @@ export function composerModels(provider:string,advertised:any[]=[],selected='',c
  const rank=(m:any,i:number)=>m.id?2*(first.get(String(m.label).replace(/ \(1M context\)$/,''))??i)+(String(m.label).endsWith(' (1M context)')?1:0):2*i;
  return out.map((m,i)=>[rank(m,i),m] as const).sort((a,b)=>a[0]-b[0]).map(([,m])=>m);
 }
+
+export function selectedComposerModel(models:any[],id:string){
+ const direct=models.find(model=>model.id===id);
+ if(direct||!id)return direct;
+ // Claude may advertise an alias while the transcript stores its resolved model ID or a context variant.
+ const withoutContext=(value:string)=>value.replace(/\[1m\]$/i,'');
+ const base=withoutContext(id);
+ const hasLongContext=base!==id;
+ const matches=models.filter(model=>model.resolved_model&&withoutContext(model.resolved_model)===base);
+ return models.find(model=>withoutContext(model.id)===base)
+  ??matches.find(model=>model.id&&(withoutContext(model.id)!==model.id)===hasLongContext)
+  ??matches.find(model=>model.id)
+  ??matches[0];
+}

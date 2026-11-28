@@ -30,6 +30,7 @@ describe('workspace directories',()=>{
   expect(both[0].chats.map(c=>c.key)).toEqual(['mixed-cluster','mixed-mac']);
   expect(directoryProjects(projects,chats,assignments,scope('entire')).map(p=>p.id)).toContain('empty');
  });
+ it('keeps newly created projects at the end in stored order',()=>{const rows=directoryProjects([{id:'old',name:'Old'},{id:'a',name:'A',pinned_bottom:true},{id:'b',name:'B',pinned_bottom:true}],[chat('new','mac','2026-11-28'),chat('old','mac','2026-11-01')],{new:'b',old:'old'},scope('entire'));expect(rows.map(p=>p.id)).toEqual(['old','a','b']);});
  it('falls back to All chats if the selected root disappears',()=>{
   expect(effectiveWorkspaceChoice(workspaceKey(cluster),[mac])).toBe('entire');
   expect(effectiveWorkspaceChoice('added',[])).toBe('entire');

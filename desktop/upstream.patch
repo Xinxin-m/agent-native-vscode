@@ -743,7 +743,7 @@ index 19346c2741b..cec4b6c16d6 100644
  			icon: maximizeIcon,
  			toggled: {
 diff --git a/src/vs/workbench/browser/parts/editor/editor.contribution.ts b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
-index 5a31ed48c37..ae55ab823cb 100644
+index 5a31ed48c37..69aa44a54ce 100644
 --- a/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 +++ b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 @@ -3,6 +3,7 @@
@@ -754,7 +754,32 @@ index 5a31ed48c37..ae55ab823cb 100644
  import { Registry } from '../../../../platform/registry/common/platform.js';
  import { localize, localize2 } from '../../../../nls.js';
  import { IEditorPaneRegistry, EditorPaneDescriptor } from '../../editor.js';
-@@ -510,11 +511,11 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
+@@ -51,7 +52,7 @@ import {
+ } from './editorActions.js';
+ import {
+ 	CLOSE_EDITORS_AND_GROUP_COMMAND_ID, CLOSE_EDITORS_IN_GROUP_COMMAND_ID, CLOSE_EDITORS_TO_THE_RIGHT_COMMAND_ID, CLOSE_EDITOR_COMMAND_ID, CLOSE_EDITOR_GROUP_COMMAND_ID, CLOSE_OTHER_EDITORS_IN_GROUP_COMMAND_ID,
+-	CLOSE_PINNED_EDITOR_COMMAND_ID, CLOSE_SAVED_EDITORS_COMMAND_ID, KEEP_EDITOR_COMMAND_ID, PIN_EDITOR_COMMAND_ID, SHOW_EDITORS_IN_GROUP, SPLIT_EDITOR_DOWN, SPLIT_EDITOR_LEFT,
++	CLOSE_FINISHED_SESSIONS_COMMAND_ID, CLOSE_PINNED_EDITOR_COMMAND_ID, CLOSE_SAVED_EDITORS_COMMAND_ID, KEEP_EDITOR_COMMAND_ID, PIN_EDITOR_COMMAND_ID, SHOW_EDITORS_IN_GROUP, SPLIT_EDITOR_DOWN, SPLIT_EDITOR_LEFT,
+ 	SPLIT_EDITOR_RIGHT, SPLIT_EDITOR_UP, TOGGLE_KEEP_EDITORS_COMMAND_ID, UNPIN_EDITOR_COMMAND_ID, setup as registerEditorCommands, REOPEN_WITH_COMMAND_ID,
+ 	TOGGLE_LOCK_GROUP_COMMAND_ID, UNLOCK_GROUP_COMMAND_ID, SPLIT_EDITOR_IN_GROUP, JOIN_EDITOR_IN_GROUP, FOCUS_FIRST_SIDE_EDITOR, FOCUS_SECOND_SIDE_EDITOR, TOGGLE_SPLIT_EDITOR_IN_GROUP_LAYOUT, LOCK_GROUP_COMMAND_ID,
+ 	SPLIT_EDITOR, TOGGLE_MAXIMIZE_EDITOR_GROUP, MOVE_EDITOR_INTO_NEW_WINDOW_COMMAND_ID, COPY_EDITOR_INTO_NEW_WINDOW_COMMAND_ID, MOVE_EDITOR_GROUP_INTO_NEW_WINDOW_COMMAND_ID, COPY_EDITOR_GROUP_INTO_NEW_WINDOW_COMMAND_ID,
+@@ -390,6 +391,7 @@ MenuRegistry.appendMenuItem(MenuId.EmptyEditorGroupContext, { command: { id: TOG
+ MenuRegistry.appendMenuItem(MenuId.EmptyEditorGroupContext, { command: { id: CLOSE_EDITOR_GROUP_COMMAND_ID, title: localize('close', "Close") }, group: '5_close', order: 10, when: MultipleEditorGroupsContext });
+ 
+ // Editor Tab Container Context Menu
++MenuRegistry.appendMenuItem(MenuId.EditorTabsBarContext, { command: { id: CLOSE_FINISHED_SESSIONS_COMMAND_ID, title: localize('closeFinishedSessions', "Close Finished Sessions") }, group: '1_close', order: 30 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTabsBarContext, { command: { id: SPLIT_EDITOR_UP, title: localize('splitUp', "Split Up") }, group: '2_split', order: 10 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTabsBarContext, { command: { id: SPLIT_EDITOR_DOWN, title: localize('splitDown', "Split Down") }, group: '2_split', order: 20 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTabsBarContext, { command: { id: SPLIT_EDITOR_LEFT, title: localize('splitLeft', "Split Left") }, group: '2_split', order: 30 });
+@@ -420,6 +422,7 @@ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_ED
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_OTHER_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeOthers', "Close Others"), precondition: EditorGroupEditorsCountContext.notEqualsTo('1') }, group: '1_close', order: 20 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_EDITORS_TO_THE_RIGHT_COMMAND_ID, title: localize('closeRight', "Close to the Right"), precondition: ContextKeyExpr.and(ActiveEditorLastInGroupContext.toNegated(), MultipleEditorsSelectedInGroupContext.negate()) }, group: '1_close', order: 30, when: EditorTabsVisibleContext });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_SAVED_EDITORS_COMMAND_ID, title: localize('closeAllSaved', "Close Saved") }, group: '1_close', order: 40 });
++MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_FINISHED_SESSIONS_COMMAND_ID, title: localize('closeFinishedSessions', "Close Finished Sessions") }, group: '1_close', order: 45 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeAll', "Close All") }, group: '1_close', order: 50 });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: REOPEN_WITH_COMMAND_ID, title: localize('reopenWith', "Reopen Editor With...") }, group: '1_open', order: 10, when: ActiveEditorAvailableEditorIdsContext });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: KEEP_EDITOR_COMMAND_ID, title: localize('keepOpen', "Keep Open"), precondition: ActiveEditorPinnedContext.toNegated() }, group: '3_preview', order: 10, when: ContextKeyExpr.has('config.workbench.editor.enablePreview') });
+@@ -510,11 +513,12 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
  	when: EditorContextKeys.diffEditorTemporaryInlineMode,
  });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: SHOW_EDITORS_IN_GROUP, title: localize('showOpenedEditors', "Show Opened Editors") }, group: '3_open', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
@@ -762,6 +787,7 @@ index 5a31ed48c37..ae55ab823cb 100644
 -MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_SAVED_EDITORS_COMMAND_ID, title: localize('closeAllSaved', "Close Saved") }, group: '5_close', order: 20, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 +MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeAll', "Close All") }, group: '0_close', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 +MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_SAVED_EDITORS_COMMAND_ID, title: localize('closeAllSaved', "Close Saved") }, group: '0_close', order: 20, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
++MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_FINISHED_SESSIONS_COMMAND_ID, title: localize('closeFinishedSessions', "Close Finished Sessions") }, group: '0_close', order: 30, when: EditorPartModalContext.toNegated() });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_KEEP_EDITORS_COMMAND_ID, title: localize('togglePreviewMode', "Enable Preview Editors"), toggled: ContextKeyExpr.has('config.workbench.editor.enablePreview') }, group: '7_settings', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 -MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('maximizeGroup', "Maximize Group") }, group: '8_group_operations', order: 5, when: ContextKeyExpr.and(EditorPartMaximizedEditorGroupContext.negate(), EditorPartMultipleEditorGroupsContext) });
 -MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('unmaximizeGroup', "Unmaximize Group") }, group: '8_group_operations', order: 5, when: EditorPartMaximizedEditorGroupContext });
@@ -770,7 +796,7 @@ index 5a31ed48c37..ae55ab823cb 100644
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_LOCK_GROUP_COMMAND_ID, title: localize('lockGroup', "Lock Group"), toggled: ActiveEditorGroupLockedContext }, group: '8_group_operations', order: 10, when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorPartModalContext.toNegated()) /* already a primary action for aux windows, not applicable to modal editor */ });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: ConfigureEditorAction.ID, title: localize('configureEditors', "Configure Editors") }, group: '9_configure', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
  
-@@ -1258,3 +1259,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
+@@ -1258,3 +1262,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
  
  
  registerEditorFontConfigurations(getFontSnippets);
@@ -830,15 +856,17 @@ index 6293ab9c585..b265e85f963 100644
  		});
  	}
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
-index df8bd3f41d7..9ddc216216e 100644
+index df8bd3f41d7..4b18dae28cd 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorCommands.ts
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,6 @@
++import { libraryChatIdentity } from './libraryChatIdentity.js';
++import { safeFinishedSessionKey } from './libraryFinishedSession.js';
 +import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
  /*---------------------------------------------------------------------------------------------
   *  Copyright (c) Microsoft Corporation. All rights reserved.
   *  Licensed under the MIT License. See License.txt in the project root for license information.
-@@ -34,11 +35,11 @@ import { IMultiDiffEditorOptions } from '../../../../editor/common/multiDiffEdit
+@@ -34,11 +37,11 @@ import { IMultiDiffEditorOptions } from '../../../../editor/common/multiDiffEdit
  import { EditorInput } from '../../../common/editor/editorInput.js';
  import { SideBySideEditorInput } from '../../../common/editor/sideBySideEditorInput.js';
  import { EditorGroupColumn, columnToEditorGroup } from '../../../services/editor/common/editorGroupColumn.js';
@@ -852,7 +880,15 @@ index df8bd3f41d7..9ddc216216e 100644
  import { IPathService } from '../../../services/path/common/pathService.js';
  import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
  import { IUntitledDocumentTelemetryService } from '../../../services/untitled/common/untitledDocumentTelemetry.js';
-@@ -414,6 +415,20 @@ function registerEditorGroupsLayoutCommands(): void {
+@@ -51,6 +54,7 @@ import { fillActiveEditorSelection, prepareMoveCopyEditors } from './editor.js';
+ import { IRange } from '../../../../editor/common/core/range.js';
+ import { getGroupTransferVeto, getModalToMainTransferVeto, showEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
+ 
++export const CLOSE_FINISHED_SESSIONS_COMMAND_ID = 'workbench.action.closeFinishedLibrarySessions';
+ export const CLOSE_SAVED_EDITORS_COMMAND_ID = 'workbench.action.closeUnmodifiedEditors';
+ export const CLOSE_EDITORS_IN_GROUP_COMMAND_ID = 'workbench.action.closeEditorsInGroup';
+ export const CLOSE_EDITORS_AND_GROUP_COMMAND_ID = 'workbench.action.closeEditorsAndGroup';
+@@ -414,6 +418,20 @@ function registerEditorGroupsLayoutCommands(): void {
  		}
  	});
  
@@ -873,7 +909,7 @@ index df8bd3f41d7..9ddc216216e 100644
  	CommandsRegistry.registerCommand({
  		id: 'vscode.getEditorLayout',
  		handler: (accessor: ServicesAccessor) => {
-@@ -551,8 +566,11 @@ function registerOpenEditorAPICommands(): void {
+@@ -551,8 +569,11 @@ function registerOpenEditorAPICommands(): void {
  		const configurationService = accessor.get(IConfigurationService);
  
  		const [columnArg, optionsArg] = columnAndOptions ?? [];
@@ -886,7 +922,35 @@ index df8bd3f41d7..9ddc216216e 100644
  	});
  
  	// partial, renderer-side API command to open diff editor only supporting
-@@ -1764,3 +1782,111 @@ export function setup(): void {
+@@ -879,6 +900,27 @@ function registerCloseEditorCommands() {
+ 		}
+ 	});
+ 
++	CommandsRegistry.registerCommand(CLOSE_FINISHED_SESSIONS_COMMAND_ID, async (accessor, ...args: unknown[]) => {
++		const groupService = accessor.get(IEditorGroupsService);
++		const context = resolveCommandsContext(args, accessor.get(IEditorService), groupService, accessor.get(IListService));
++		// Menu context names exactly one pane, even when multiple tabs are selected.
++		const group = context.groupedEditors[0]?.group;
++		if (!group) { return; }
++		const safeKey = (editor: EditorInput): string | undefined => {
++			if (editor.isDirty() || !(editor instanceof WebviewInput) || editor.providerId !== 'library.conversation') { return; }
++			return safeFinishedSessionKey(editor.webview.state, libraryChatIdentity(editor).key);
++		};
++		const candidates = group.getEditors(EditorsOrder.SEQUENTIAL).map(editor => ({editor, key: safeKey(editor)})).filter(item => !!item.key);
++		if (!candidates.length) { return; }
++		let eligible: unknown;
++		try { eligible = await accessor.get(ICommandService).executeCommand('_library.finishedSessionKeys', candidates.map(item => item.key)); } catch { return; }
++		if (!Array.isArray(eligible)) { return; }
++		const allowed = new Set(eligible.filter(key => typeof key === 'string'));
++		for (const {editor, key} of candidates) {
++			if (key && allowed.has(key) && group.contains(editor) && safeKey(editor) === key) { await group.closeEditor(editor, {preserveFocus: true}); }
++		}
++	});
++
+ 	KeybindingsRegistry.registerCommandAndKeybindingRule({
+ 		id: CLOSE_SAVED_EDITORS_COMMAND_ID,
+ 		weight: KeybindingWeight.WorkbenchContrib,
+@@ -1764,3 +1806,111 @@ export function setup(): void {
  	registerFocusEditorGroupWihoutWrapCommands();
  	registerModalEditorCommands();
  }
@@ -1177,7 +1241,7 @@ index 97b5592d1ff..ff767104121 100644
  				}
  			}
 diff --git a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
-index c8330623fcb..eb88fa7f91e 100644
+index c8330623fcb..8ba0d7da9b6 100644
 --- a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 @@ -9,7 +9,7 @@ import { DataTransfers } from '../../../../base/browser/dnd.js';
@@ -1230,11 +1294,11 @@ index c8330623fcb..eb88fa7f91e 100644
 +					const actions = groups.flatMap(([, items]) => items);
 +					const copies = actions.filter(action => copyCommands.includes(action.id)).sort((a, b) => copyCommands.indexOf(a.id) - copyCommands.indexOf(b.id));
 +					const grouping = actions.filter(action => ['library.createTabGroup', 'library.addTabToGroup', 'library.removeTabFromGroup'].includes(action.id));
-+					return Separator.join(copies, grouping);
++						return Separator.join(copies, grouping, actions.filter(action => action.id === 'workbench.action.closeFinishedLibrarySessions'));
 +				}
 +				const hidden = new Set(['workbench.action.reopenWithEditor', 'revealInExplorer', 'workbench.action.keepEditor', 'workbench.action.pinEditor', 'workbench.action.unpinEditor']);
 +				const path = groups.flatMap(([, actions]) => actions).filter(action => action.id === 'copyFilePath');
-+				return Separator.join(path, ...groups.filter(([group]) => group !== '1_close').map(([, actions]) =>
++				return Separator.join(path, groups.flatMap(([, actions]) => actions).filter(action => action.id === 'workbench.action.closeFinishedLibrarySessions'), ...groups.filter(([group]) => group !== '1_close').map(([, actions]) =>
 +					actions.filter(action => action.id !== 'copyFilePath' && !hidden.has(action.id) && !/^(?:follow$|close(?: |$))/i.test(action.label))
 +				));
 +			},

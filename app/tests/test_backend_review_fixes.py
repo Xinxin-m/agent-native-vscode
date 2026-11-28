@@ -78,6 +78,23 @@ class ServerFixture(unittest.TestCase):
         return response.status, result
 
 
+class ProjectCreationTests(ServerFixture):
+    def test_create_and_assign_is_atomic_and_curated(self):
+        status, result = self.call('POST', '/api/projects', {'action': 'create', 'name': 'New', 'keys': ['claude-a'], 'pinned_bottom': True})
+        self.assertEqual(status, 200)
+        data = json.loads(Path(self.files['projects']).read_text())
+        project = next(p for p in data['projects'] if p['id'] == result['id'])
+        self.assertTrue(project['user_curated'])
+        self.assertTrue(project['pinned_bottom'])
+        self.assertEqual(data['assignments']['claude-a'], result['id'])
+        self.assertIn('claude-a', data['manual_assignments'])
+
+    def test_create_rejects_unknown_chat_without_writing(self):
+        before = Path(self.files['projects']).read_bytes()
+        status, _ = self.call('POST', '/api/projects', {'action': 'create', 'name': 'New', 'keys': ['missing']})
+        self.assertEqual(status, 400)
+        self.assertEqual(Path(self.files['projects']).read_bytes(), before)
+
 class StateErrorTests(ServerFixture):
     def test_failing_build_is_reported_throttled_and_logged_once(self):
         calls = []

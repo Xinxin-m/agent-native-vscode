@@ -1,5 +1,5 @@
 import {modelDisplay} from './modelDisplay';
-import {composerModels} from './modelCatalog';
+import {composerModels,selectedComposerModel} from './modelCatalog';
 import {quotaHandoffNotice,showPreviousConversation} from './quotaHandoff';
 import {sendRemoteFollowup} from './remoteFollowup';
 import {recoverRemotePending} from './recoverRemotePending';
@@ -190,7 +190,8 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const modelOptions=composerModels(state.provider,remoteCatalog?remoteModels.models:nativeCatalog?(nativeModels||[]):wb.data?.compose_options?.[state.provider]?.models||[],state.model);
  const modelDef=modelOptions.find((m:any)=>m.id===state.model);
  const providerEfforts=remoteCatalog?[]:wb.data?.compose_options?.[state.provider]?.efforts;
- const efforts=effortChoices(modelDef?.efforts??(modelDef&&state.model?providerEfforts:[]));
+ const effortModel=nativeCatalog?selectedComposerModel(modelOptions,state.model):modelDef;
+ const efforts=effortChoices(effortModel?.efforts??(modelDef&&state.model?providerEfforts:[]));
  const selectedModelName=modelDef?.label||modelDisplay(modelDef||state.model,wb.data?.compose_options?.[state.provider]?.models||[])||'Loading model…';
  const selectedEffortName=efforts.find(choice=>choice.id===state.effort)?.name||
   (!state.effort&&efforts.length===1?efforts[0].name:'');

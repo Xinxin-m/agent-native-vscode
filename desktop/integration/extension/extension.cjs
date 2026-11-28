@@ -304,7 +304,7 @@ function activate(context){
    if(m.action==='sessionDetails'){const session=(await api('/api/live')).sessions?.find(s=>s.id===m.id);if(!session)throw Error('This session is no longer observed');const owner=session.where==='vscode'?'Visual Studio Code':session.where||'its original app';const options=session.where==='vscode'?['Open Visual Studio Code','Refresh Library']:['Refresh Library'];const choice=await vscode.window.showInformationMessage(`${session.name||'This session'} is running in ${owner}. Its conversation is not indexed in Library yet.`,...options);if(choice==='Open Visual Studio Code')await require('node:util').promisify(require('node:child_process').execFile)('/usr/bin/open',['-b','com.microsoft.VSCode']);if(choice==='Refresh Library')for(const w of views)void w.postMessage({type:'refresh'});return;}
    if(m.action==='imageResource')return bridge.imageResource(base(),m.path);
    if(m.action==='models'){trusted();if(m.host_id!=='mac')return api('/api/models/discover',{host_id:m.host_id,provider:m.provider||'claude',account_id:m.account,cwd:m.cwd});return require('./models.cjs').models(await api('/api/accounts'),m.account,m.cwd);}
-   if(m.action==='confirm'){if(typeof m.message!=='string'||m.message.length>2000)throw Error('Invalid confirmation');const label=m.button==='Stop'?'Stop':'Continue';return (await vscode.window.showWarningMessage(m.message,{modal:true},label))===label;}
+   if(m.action==='confirm'){if(typeof m.message!=='string'||m.message.length>2000)throw Error('Invalid confirmation');const label=['Stop','Delete','Dissolve'].includes(m.button)?m.button:'Continue';return (await vscode.window.showWarningMessage(m.message,{modal:true},label))===label;}
    if(m.action==='terminal')return vscode.commands.executeCommand('workbench.action.terminal.toggleTerminal');
    if(m.action==='toggleSecondarySidebar')return vscode.commands.executeCommand('library.toggleNotificationsSidebar');
    if(m.action==='toggleSidebar')return vscode.commands.executeCommand('workbench.action.toggleSidebarVisibility');
@@ -340,6 +340,17 @@ function activate(context){
  require('./tab-cleanup.cjs').register(vscode,context);
  require('./tab-project-groups.cjs').register(vscode,context,api);
  require('./icon-bar.cjs').register(vscode,context);
+ context.subscriptions.push(vscode.commands.registerCommand('_library.finishedSessionKeys',async keys=>{
+  if(!Array.isArray(keys)||!keys.length)return [];
+  const read=path=>api(path,undefined,{fresh:true});
+  let state,live,attention;try{[state,live,attention]=await Promise.all([read('/api/state'),read('/api/live'),read('/api/attention')]);}catch{return [];}
+  const now=Date.now(),observed=Number(live?.fetched_at)*1000;
+  const healthy=Array.isArray(state?.chats)&&Array.isArray(live?.sessions)&&Array.isArray(live?.nodes)&&live.nodes.length>0&&observed>0&&observed<=now+5000&&now-observed<150000&&Array.isArray(attention?.items);
+  if(!healthy)return [];
+  const {eligible}=require('./finished-sessions.cjs');
+  const results=await Promise.all([...new Set(keys)].map(async key=>{try{const chat=state.chats.find(c=>c.key===key);const host=chat?.host_id||chat?.node;if(typeof host!=='string'||!host||host.includes('+')||!live.nodes.some(n=>n.name===(host==='local'?'mac':host)&&n.ok===true))return null;const reply=await read('/api/runs?key='+encodeURIComponent(key));return eligible({kind:'chat',key},{healthy,runs:reply?.runs,attention:attention.items,liveSessions:live.sessions,chats:state.chats,now})?key:null;}catch{return null;}}));
+  return results.filter(Boolean);
+ }));
  const command=(name,fn)=>context.subscriptions.push(vscode.commands.registerCommand(name,(...args)=>Promise.resolve().then(()=>fn(...args)).catch(showError)));
  command('library.addWorkspace',addWorkspace);
  command('library.openTabInBrowser',async uri=>{

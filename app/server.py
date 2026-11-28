@@ -870,12 +870,22 @@ class Handler(BaseHTTPRequestHandler):
                 proj = jload("projects", default_projects())
                 act = body.get("action")
                 if act == "create":
+                    keys = body.get("keys", [])
+                    if not isinstance(keys, list) or any(not isinstance(key, str) or not key for key in keys) or len(set(keys)) != len(keys):
+                        raise ValueError("keys must be a list of unique conversation IDs")
+                    index = jload("index", {})
+                    if any(key not in index for key in keys):
+                        raise ValueError("conversation not found")
                     pid = re.sub(r"[^a-z0-9]+", "-", body["name"].lower()).strip("-") or "p"
                     base, i = pid, 2
                     while any(x["id"] == pid for x in proj["projects"]):
                         pid = f"{base}-{i}"; i += 1
-                    proj["projects"].append({"id": pid, "name": body["name"],
+                    proj["projects"].append({"id": pid, "name": body["name"].strip(), "user_curated": True,
                                              "pinned_bottom": bool(body.get("pinned_bottom"))})
+                    from workspace_groups import mark_manual
+                    mark_manual(proj, keys)
+                    for key in keys:
+                        proj.setdefault("assignments", {})[key] = pid
                 elif act == "rename":
                     from workspace_groups import preserve_project
                     preserve_project(proj, body["id"])
@@ -893,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                     order = {pid: i for i, pid in enumerate(body["order"])}
                     proj["projects"].sort(key=lambda x: order.get(x["id"], 999))
                 jsave("projects", proj)
-            return self._json({"ok": True, "projects": effective_projects(jload("index", {}), jload("projects", default_projects()))})
+            return self._json({"ok": True, **({"id": pid} if act == "create" else {}), "projects": effective_projects(jload("index", {}), jload("projects", default_projects()))})
 
         if p == "/api/assign":
             with LOCK:
