@@ -2,7 +2,7 @@
 import { Emitter } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { EditorsOrder } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -15,9 +15,11 @@ import { planPaneArrangement } from './libraryPaneArrangement.js';
 
 const STORAGE_KEY = 'library.namedTabGroups';
 let model: TabGroupModel | undefined;
+let modelStorage: IStorageService | undefined;
 const changed = new Emitter<void>();
 export const onDidChangeLibraryTabGroups = changed.event;
 export function tabGroups(storage: IStorageService): TabGroupModel {
+ modelStorage = storage;
  return model ??= new TabGroupModel(storage.get(STORAGE_KEY, StorageScope.WORKSPACE));
 }
 export function saveTabGroups(storage: IStorageService): void {
@@ -42,11 +44,26 @@ export function tabIdentity(editor: EditorInput): string | undefined {
  }
  return editor.resource ? `file:${editor.resource.toString()}` : undefined;
 }
+// Panels without a persisted session ID can still participate while they are open.
+const temporaryKeys = new WeakMap<EditorInput, string>();
+export function membershipKey(editor: EditorInput): string {
+ const stable = tabIdentity(editor);
+ let temporary = temporaryKeys.get(editor);
+ if (stable) {
+  if (temporary && model) {
+   temporaryKeys.delete(editor);
+   if (model.replaceKey(temporary, stable)) modelStorage?.store(STORAGE_KEY, model.serialize(), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+  }
+  return stable;
+ }
+ if (!temporary) { temporary = 'open-tab:' + generateUuid(); temporaryKeys.set(editor, temporary); }
+ return temporary;
+}
 let arranging = false;
 export function reconcileTabMove(storage: IStorageService, group: IEditorGroup, editor: EditorInput, allowRemove = true): void {
  if (arranging) return;
- const key = tabIdentity(editor);
- if (key && tabGroups(storage).reconcileMove(String(group.id), key, group.getEditors(EditorsOrder.SEQUENTIAL).map(tabIdentity), allowRemove)) saveTabGroups(storage);
+ const key = membershipKey(editor);
+ if (key && tabGroups(storage).reconcileMove(String(group.id), key, group.getEditors(EditorsOrder.SEQUENTIAL).map(membershipKey), allowRemove)) saveTabGroups(storage);
 }
 function makeContiguous(group: IEditorGroup, editors: EditorInput[]): void {
  const all = group.getEditors(EditorsOrder.SEQUENTIAL); const selected = all.filter(editor => editors.includes(editor));
@@ -59,7 +76,7 @@ function makeContiguous(group: IEditorGroup, editors: EditorInput[]): void {
 CommandsRegistry.registerCommand('_library.refreshTabGroups', accessor => {
  const groups = accessor.get(IEditorGroupsService); const storage = accessor.get(IStorageService); const model = tabGroups(storage); let modified = false;
  for (const pane of groups.groups) {
-  const keys = pane.getEditors(EditorsOrder.SEQUENTIAL).map(tabIdentity);
+  const keys = pane.getEditors(EditorsOrder.SEQUENTIAL).map(membershipKey);
   for (const key of keys) if (key && model.reconcileMove(String(pane.id), key, keys, false)) modified = true;
  }
  if (modified) saveTabGroups(storage); else changed.fire();
@@ -72,18 +89,77 @@ function groupSelection(groups: IEditorGroupsService, context?: TabContext) {
  if (context && !clicked) return;
  return {group,editors:clicked && !group.selectedEditors.includes(clicked) ? [clicked] : [...group.selectedEditors]};
 }
+interface OpenTabPick { label: string; description?: string; editor: EditorInput; pane: IEditorGroup }
+async function pickOpenTabs(quick: IQuickInputService, panes: readonly IEditorGroup[], target: IEditorGroup, preselected: EditorInput[]) {
+ const picker = quick.createQuickPick<OpenTabPick>({useSeparators:true});
+ picker.title = 'Select tabs for a new group';
+ picker.placeholder = 'Search open tabs';
+ picker.canSelectMany = true;
+ picker.matchOnDescription = true;
+ const items: (OpenTabPick | IQuickPickSeparator)[] = [];
+ const prechecked: OpenTabPick[] = [];
+ const activeTabs: OpenTabPick[] = [];
+ for (const pane of [target, ...panes.filter(other => other !== target)]) {
+  const label = 'Pane ' + (panes.indexOf(pane) + 1) + (pane === target ? ' (current)' : '');
+  const editors = pane.getEditors(EditorsOrder.SEQUENTIAL);
+  if (!editors.length) continue;
+  items.push({type:'separator', id:String(pane.id), label, buttons:[{iconClass:'codicon codicon-check-all',alwaysVisible:true, tooltip:'Select or clear all tabs in this pane'}]});
+  for (const editor of editors) {
+   const active = pane.activeEditor === editor;
+   const description = [active ? 'Active' : undefined, editor.getDescription()].filter(Boolean).join(' · ');
+   const item = {label:editor.getName(),description,editor,pane};
+   if (active) activeTabs.push(item);
+   items.push(item);
+   if (pane === target && preselected.includes(editor)) prechecked.push(item);
+  }
+ }
+ picker.items = items;
+ picker.selectedItems = prechecked;
+ picker.buttons = [{iconClass:'codicon codicon-eye', tooltip:'Select active tabs in all panes'}];
+ picker.onDidTriggerButton(() => { picker.selectedItems = activeTabs; });
+ picker.onDidTriggerSeparatorButton(({separator}) => {
+  const paneItems = items.filter((item): item is OpenTabPick => 'pane' in item && String(item.pane.id) === separator.id);
+  const current = new Set(picker.selectedItems);
+  const clear = paneItems.every(item => current.has(item));
+  for (const item of paneItems) { if (clear) current.delete(item); else current.add(item); }
+  picker.selectedItems = [...current];
+ });
+ try {
+  return await new Promise<readonly OpenTabPick[] | undefined>(resolve => {
+   picker.onDidAccept(() => { resolve([...picker.selectedItems]); picker.hide(); });
+   picker.onDidHide(() => resolve(undefined));
+   picker.show();
+  });
+ } finally { picker.dispose(); }
+}
+
+export function addGroupMembers(storage: IStorageService, target: IEditorGroup, id: string, name: string, editors: readonly EditorInput[]): void {
+ const chosen = editors.filter(editor => target.contains(editor)).map(membershipKey);
+ if (!chosen.length) return;
+ const model = tabGroups(storage);
+ model.assign(String(target.id), id, name, chosen);
+ const members = new Set(model.groups(String(target.id)).find(group => group.id === id)!.keys);
+ makeContiguous(target, target.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => members.has(membershipKey(editor))));
+ saveTabGroups(storage);
+}
 CommandsRegistry.registerCommand('_library.createTabGroup', async (accessor, context?: TabContext) => {
- const selection=groupSelection(accessor.get(IEditorGroupsService), context);
+ const groups = accessor.get(IEditorGroupsService);
+ const selection = groupSelection(groups, context);
  if (!selection) return;
- const group = selection.group; const quick = accessor.get(IQuickInputService); const storage = accessor.get(IStorageService);
- const editors = group.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => !!tabIdentity(editor));
- const picks = editors.map(editor => ({label:editor.getName(), description:editor.getDescription(), picked:selection.editors.includes(editor), editor}));
- const selected = await quick.pick(picks, {canPickMany:true, title:'Select tabs for a new group'});
+ const target = selection.group;
+ const quick = accessor.get(IQuickInputService);
+ const storage = accessor.get(IStorageService);
+ const selected = await pickOpenTabs(quick, groups.getPart(target).getGroups(GroupsOrder.GRID_APPEARANCE), target, selection.editors);
  if (!selected?.length) return;
  const name = (await quick.input({title:'Name tab group', validateInput:async value => value.trim() ? undefined : 'Enter a name'}))?.trim();
- if (!name) return;
- const chosen = selected.map(item => item.editor); makeContiguous(group, chosen);
- tabGroups(storage).assign(String(group.id), generateUuid(), name, chosen.map(editor => tabIdentity(editor)!).filter(Boolean)); saveTabGroups(storage);
+ if (!name || !groups.getGroup(target.id)) return;
+ const options = groups.enforcePartOptions({closeEmptyGroups:false});
+ try {
+  for (const {pane, editor} of selected) {
+   if (pane !== target && groups.getGroup(pane.id)?.contains(editor)) pane.moveEditor(editor,target,{pinned:true,preserveFocus:true});
+  }
+  addGroupMembers(storage, target, generateUuid(), name, selected.map(item => item.editor));
+ } finally { options.dispose(); }
 });
 CommandsRegistry.registerCommand('_library.addTabToGroup', async (accessor, context?: TabContext) => {
  const groups = accessor.get(IEditorGroupsService);
@@ -92,7 +168,7 @@ CommandsRegistry.registerCommand('_library.addTabToGroup', async (accessor, cont
  const selection = groupSelection(groups, context);
  if (!selection) return;
  const model = tabGroups(storage);
- const options = groups.getGroups(GroupsOrder.GRID_APPEARANCE).flatMap((pane,index) =>
+ const options = groups.getPart(selection.group).getGroups(GroupsOrder.GRID_APPEARANCE).flatMap((pane,index) =>
   model.groups(String(pane.id)).map(group => ({label:group.name,description:`Pane ${index+1}`,group,pane})));
  const selected = await quick.pick(options, {title:'Add selected tabs to a group'});
  if (!selected) return;
@@ -100,17 +176,13 @@ CommandsRegistry.registerCommand('_library.addTabToGroup', async (accessor, cont
  for (const editor of [...selection.editors]) {
   if (source !== target && source.contains(editor)) await source.moveEditor(editor,target,{pinned:true,preserveFocus:true});
  }
- const keys = selection.editors.filter(editor => target.contains(editor)).map(tabIdentity).filter((key): key is string => !!key);
- if (!keys.length) return;
- const members = new Set([...selected.group.keys, ...keys]);
- const editors = target.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => { const key = tabIdentity(editor); return !!key && members.has(key); });
- makeContiguous(target, editors); model.assign(String(target.id), selected.group.id, selected.group.name, keys); saveTabGroups(storage);
+ addGroupMembers(storage, target, selected.group.id, selected.group.name, selection.editors);
 });
 CommandsRegistry.registerCommand('_library.removeTabFromGroup', (accessor, context?: TabContext) => {
  const selection=groupSelection(accessor.get(IEditorGroupsService), context);
  if (!selection) return;
  const group = selection.group; const storage = accessor.get(IStorageService);
- const keys = selection.editors.map(tabIdentity).filter((key): key is string => !!key);
+ const keys = selection.editors.map(membershipKey);
  tabGroups(storage).remove(String(group.id), keys); saveTabGroups(storage);
 });
 

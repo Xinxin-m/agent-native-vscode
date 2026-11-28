@@ -1,31 +1,41 @@
-# Agent Native VS Code
+# Library Code
 
-**Your agents. Your workspaces. One VS Code.**
+**Pick up where your agents left off.**
 
-Think VS Code + Claude Code + Codex, with tab groups and a UI you can shape. Keep chats from all your connected accounts and working folders together, automatically organized into projects. Open several conversations beside your code and documents, and switch providers as the work changes.
+Library Code brings Claude Code and Codex into one workspace. Search and resume chats across accounts, find them by project, and open the files they worked on beside the conversation.
 
-The regular **Library Code** desktop uses its own chat interface backed by the provider CLIs. This repository ships that desktop source in `desktop/` and its shared backend and browser client in `app/`. It does not distribute Library Code Official or proprietary provider extensions.
-
-Start the shared service with the quick start below, then follow [Build Library Code](desktop/docs/build-and-update.md) to reconstruct and build the pinned Code-OSS desktop. macOS Apple Silicon is the verified desktop target. The browser client also runs on Linux.
+[Start in your browser](#quick-start) on macOS or Linux. [Build the Code-OSS desktop](desktop/docs/build-and-update.md) on Apple Silicon for the native editor and terminal.
 
 ![Library with a Claude chat and a Codex chat open side by side](docs/screenshots/hero.png)
 
-## Work across projects and agents
+## Quick start
 
-Pick up a project without hunting through separate apps and terminal sessions. Find its Claude and Codex conversations together, search the history, and see which agents are still working. Keep a research chat beside a PDF, open another project's files in the next pane, or continue the work with a different provider.
+Use macOS or Linux with Git, Python 3.11+, and a browser. Install and sign in to [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), or both when you want to run agents. The bundled browser interface runs without Node.js.
 
-Use the desktop when you want the VS Code workspace tree, editor, terminal and commands around your chats. Use the browser when you want to focus on conversations and view their files. Both use the same chat history, and you can use either on its own.
+```sh
+git clone https://github.com/Xinxin-m/agent-native-vscode.git
+cd agent-native-vscode
+./install.sh --no-refresh
+python3 app/pipeline.py --parse-only
+./run.sh
+```
 
-The interface is yours to change. Ask an agent to move search into the sidebar header or adjust the layout; the repository includes the source and working rules it needs to make that change in your copy.
+Open [Library Workbench](http://127.0.0.1:8744/workbench). The import reads local CLI transcripts with zero model calls. The installer creates private configuration, adds refresh hooks, and installs a Claude Code helper skill. For a first look without installing hooks or a skill, use the [manual setup](docs/AGENT-ONBOARDING.md#first-local-launch).
+
+To install with an agent, clone the repository, open it in Claude Code or Codex, and say:
+
+> Read README.md and docs/AGENT-ONBOARDING.md. Set up Library, import my chats without model calls, and help me connect my accounts. Install any optional skills I name from the Skills section.
+
+Use `./install.sh --help` for optional login-service setup and uninstall. Private history stays under `app/data/`. If port 8744 is taken, set `port` in `app/data/config.json` and open `/workbench` on that port.
 
 ## Features
 
-- **One chat library.** Claude Code and Codex conversations from all your accounts, searchable by title or by full message text.
+- **One chat library.** Search Claude Code and Codex conversations across configured accounts by title or full message text. Resume a conversation with its original provider and account.
 - **Automatic project organization.** Sessions are grouped into projects by working folder, with no model calls. You can rename, merge, pin and archive projects, and opt in to model labeling that groups chats by topic.
 - **Switch providers as you work.** Move from Claude Code to Codex or back through a linked handoff. Review the context before sending; the original native session stays intact, and the new provider starts its own session.
 - **Live sessions.** See which agents are running on your machine and on remote hosts you connect over SSH, their status and last message, and stop the ones you no longer need.
 - **Panes and tabs.** Any chat or file opens in any pane. Split, drag and rearrange panes, and keep several projects open in one window. A Files tab shows one workspace. Create, move and copy files there, and drag them from one workspace to another, including between this computer and a connected cluster.
-- **Documents beside your chats.** View PDFs, Markdown and HTML alongside a conversation. Edit Markdown and HTML source beside the rendered view, save, and compare the file with its last Git commit.
+- **Documents beside your chats.** Open PDFs, Markdown and HTML next to a conversation. Edit prose, leave a quoted comment, and review changes. The desktop also plays supported local audio files in the file pane.
 - **Run controls.** Continue a conversation through the native CLI, answer the agent's questions and approve its tools. While the agent is working, queue a message for the end of its turn or steer it with a message it reads at its next step. A steer appears in the conversation where it was sent, and the live reply continues below it. Runs are hosted by a small process of their own (`app/provider_host.py`), so restarting the server, for example with `python3 app/scripts/restart_server.py`, does not interrupt them: the new server reattaches to each running agent.
 - **Prompt navigation.** While you scroll a long chat, your current prompt stays pinned at the top. The agent tree has a second tab, My prompts, that lists every prompt in the chat and jumps to it.
 - **Subagent tree.** See a chat’s recorded subagents and open their available conversations.
@@ -50,12 +60,20 @@ The interface is yours to change. Ask an agent to move search into the sidebar h
 | --- | --- | --- |
 | Command-B | Ctrl+B | Show or hide the primary sidebar with chats and files. |
 | Command-L | Ctrl+L | Show or hide the Notifications sidebar. In a browser that reserves this shortcut for its address bar, use the secondary sidebar button. |
+| Command-F | Ctrl+F | Find text in the current chat. |
+| Command-T | | Toggle the Library Code terminal. |
+| Command-Option-L | | Open the Library sidebar in Library Code. |
+| Command-Option-G | Ctrl+Alt+G | Group chats by project. Add Shift to group chats and files. |
+| Command-Shift-E | Ctrl+Shift+E | Open a Files tab in browser Workbench. |
+| Command-Backslash | Ctrl+Backslash | Open a new Workbench chat to the right. |
 
 - **Group conversations.** Right-click a chat tab to create a named group or add the chat to an existing group. Choosing a group in another pane moves the chat there. Right-click the group name to rename it or choose a color. Click the group name to collapse or expand its tabs. In the browser, use **Tab Groups** beside the pane’s **+** button or in **Recent chats** to revisit a group. Choose **Arrange automatically** in the pane menu to group open tabs by agent or project.
 - **Reveal navigation on hover.** In Settings → Appearance, set **Activity icon bar** to **Auto-hide**. Move the pointer to the left edge to reveal the icons. The open sidebar keeps its place.
 - **Choose where utility pages open.** In Settings → Appearance → Panes and tabs, **Open utility pages in a pop-up window** controls Settings, Accounts, Notifications, Recent chats and Projects. It starts enabled. Turn it off to open those pages in your current pane.
 - **Open a file beside a conversation.** The default file action reuses a pane on the right or left. With one pane, it splits to the right. Under **When I click a file**, choose **New Tab in This Pane** to keep files in the current pane. HTML previews run chart scripts in an isolated frame. For a report that loads a plotting library from the web, enable **Allow web assets** in its preview.
+- **Copy or open a file explicitly.** **Copy Path** gives you the plain filesystem path. Websites use **Copy Link**. Choose **Open in Default Browser** when you want a separate browser view.
 - **Renew an open file.** Open previews pick up changes from disk, including edits made by a chat. Choose **Renew** to check immediately. Following a file link again brings its open tab forward in the same window. For editable HTML and Markdown, Library keeps the current contents and one previous observed version. In the browser, open the file’s **···** menu and choose **Rewind to previous version**. In Library Code, open **Diff** to compare and rewind.
+- **Play local audio.** Library Code uses FFmpeg when the desktop player needs to decode a format it cannot play directly.
 
 ## Choose your interface
 
@@ -68,29 +86,11 @@ The interface is yours to change. Ask an agent to move search into the sidebar h
 
 You can use either interface independently. The desktop needs the backend service, but no browser window needs to stay open. The browser needs no desktop installation. Both use the same backend and conversation history; their window layouts and drafts are client state.
 
-### Desktop setup
+### Native desktop and VS Code
 
-Start the backend using the commands below, then follow [Build Library Code](desktop/docs/build-and-update.md) to check out the pinned upstream source, apply the patch, build and install the regular desktop. Keep the backend running at `http://127.0.0.1:8744`, or set `library.endpoint` to another supported loopback endpoint. You can then close the browser and use the desktop on its own.
+Start the backend with the [quick start](#quick-start), then follow [Build Library Code](desktop/docs/build-and-update.md) to build and install the macOS Apple Silicon app from the pinned Code-OSS source. GitHub distributes the desktop as source. Keep the backend running at `http://127.0.0.1:8744`, or set `library.endpoint` to your configured loopback endpoint.
 
-### Browser setup
-
-You need macOS or Linux, Python 3.11 or newer first on your PATH (the system Python on macOS is too old), a browser, and Claude Code, Codex or both, installed and signed in. Windows is not supported. Node.js is needed only to rebuild the interface, because the built client is in the repository.
-
-```sh
-git clone https://github.com/Xinxin-m/agent-native-vscode.git
-cd agent-native-vscode
-./install.sh --no-refresh
-python3 app/pipeline.py --parse-only
-./run.sh
-```
-
-Bookmark [the local Workbench](http://127.0.0.1:8744/workbench). The plain address works across reloads and releases while your local service is running. `install.sh` creates your private configuration, adds session hooks to your Claude Code and Codex settings without replacing existing hooks, and installs a helper skill. `./install.sh --help` lists the options, including `--service` to start Library at login and `--uninstall`, which removes the hooks and keeps your library. The import step reads your local transcripts and makes no model calls. If another program already uses port 8744, set `port` in `app/data/config.json`.
-
-You can also hand the setup to your agent. Open Claude Code or Codex in the cloned folder and say:
-
-> Read README.md and docs/AGENT-ONBOARDING.md, then install Library for me. Import my chats without model calls, help me connect my accounts, and tell me what still needs my input.
-
-To use Library chats inside VS Code, build the extension with `cd app/vscode-library && python3 package.py`, then run **Extensions: Install from VSIX** on the file it prints. It needs VS Code 1.85 or newer and the Library server running.
+For VS Code 1.85+, build the optional extension with `cd app/vscode-library && python3 package.py`, then run **Extensions: Install from VSIX** on the file it prints. It uses the same backend.
 
 ## Connect Claude and Codex accounts
 
@@ -105,6 +105,21 @@ If you want several subscriptions to share requests, set up the optional pool fo
 
 Fresh installations use your connected accounts directly. After configuring the pools for the providers you use, set `auto_switch.pools` to `true` in your local `app/data/config.json`. Pool routing then applies to both providers.
 
+## Skills
+
+| Skill | What your agent can do with it |
+| --- | --- |
+| [chat-dashboard](app/skill/SKILL.md) | Set up Library, import chats without model calls, and troubleshoot the local index. The installer adds it to Claude Code. Codex can read the bundled file directly. |
+| [Writing guidelines](skills/writing-guidelines/SKILL.md) | Turn analysis into a findings-first report with traceable numbers, units, figures, and caveats. |
+| [Research paper writing](skills/research-paper-writing/SKILL.md) | Draft a paper section around a claim and its evidence, from the introduction through the exhibits. |
+| [Q&A note](skills/qa-note/SKILL.md) | Turn questions about results into a readable note, with the answer up front and definitions and methods within reach. |
+| [Style review](skills/style-review/SKILL.md) | Review a report, paper, or deck for clarity and fidelity before sharing it. |
+| [Slide making](https://github.com/Xinxin-m/slide-making-skill) | Build and check HTML/Reveal.js or Beamer decks. Install separately using that repository's instructions. |
+
+The four research skills are optional. Copy the full `skills/<name>/` folder, including its references, into `~/.claude/skills/` for Claude Code or `~/.agents/skills/` for Codex. Install **Writing guidelines** and **Style review** alongside the paper and Q&A skills so their cross-references resolve. An agent can do this from the checkout and preserve any skill you already have installed.
+
+The [workspace prompts](prompts/README.md) and [agent roles](agents/README.md) are also reusable. They cover how to delegate work, verify results, preserve edits, and turn feedback into rules.
+
 ## What is in the repository
 
 ```
@@ -116,6 +131,7 @@ app/vscode-library/  Library Chat extension for VS Code
 app/project-map/     read-only project graph
 prompts/        general operating rules for agents in a long-lived workspace
 agents/         agent roles: what each one does and when to use it
+skills/         optional research writing and review skills
 docs/           onboarding, release checks and screenshots
 scripts/        release packager with an allowlist and privacy scan
 AGENTS.md       instructions for an agent working on this repository

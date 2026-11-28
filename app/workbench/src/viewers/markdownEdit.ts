@@ -12,6 +12,7 @@ export function editMarkdown(original:string,normalized:string,edited:string){
  let result=original;for(const edit of edits.reverse())result=result.slice(0,edit.start)+edit.text+result.slice(edit.end);return result;
 }
 export function imageUrl(src:string,rootId:string,relativePath:string){
+ if(/^data:image\/(?:png|jpeg|gif|webp|avif);base64,[a-z0-9+/=]+$/i.test(src))return src;
  if(/^https?:\/\//i.test(src))return src;
  if(!rootId||!src||/^(?:[a-z][\w+.-]*:|\/|#)/i.test(src))return '';
  const parts=relativePath.split('/').slice(0,-1);for(const part of src.split('/')){if(!part||part==='.')continue;if(part==='..'){if(!parts.length)return '';parts.pop();}else parts.push(part);}

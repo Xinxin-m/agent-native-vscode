@@ -4,9 +4,19 @@ The export contains the Library client and changes to Code-OSS. It does not cont
 
 ## Reconstruct the source
 
-Extract the source archive into a new directory. Check out `microsoft/vscode` into `vscode/` at the exact commit in `docs/upstream.json`. Apply `upstream.patch` from inside that checkout, then copy the contents of `native-additions/` into it, if present. The patch includes the custom package destination used by variant builds.
+Start the Library backend using the repository quick start. From `desktop/` in the GitHub checkout, or the root of an extracted desktop source archive, run these commands once:
 
-Install the Node version in `vscode/.nvmrc`, the package-manager version in `vscode/package.json`, and the upstream macOS build prerequisites. Keep Node and the package manager on PATH.
+```sh
+git init vscode
+git -C vscode remote add origin https://github.com/microsoft/vscode.git
+upstream_commit=$(python3 -c 'import json; print(json.load(open("docs/upstream.json"))["commit"])')
+git -C vscode fetch --depth=1 origin "$upstream_commit"
+git -C vscode checkout --detach FETCH_HEAD
+git -C vscode apply ../upstream.patch
+cp -R native-additions/. vscode/
+```
+
+Install Xcode Command Line Tools (`xcode-select --install`), the Node version in `vscode/.nvmrc`, and the `pnpm` version in `vscode/package.json`. Keep `node`, `npm`, and `pnpm` on PATH.
 
 1. In `vscode/`, run `pnpm install --frozen-lockfile`.
 2. In `integration/ui/`, run `npm ci`.

@@ -103,7 +103,7 @@ if(m.type==='projectMap'){await projectMaps.open();return;}if(m.type==='ready'){
   const columns=(groups?.all||[]).map(g=>g.viewColumn).sort((a,b)=>a-b);
   const viewColumn=columns.find(c=>c>active)||columns.filter(c=>c<active).at(-1)||vscode.ViewColumn.Beside;
   const shown=stat?.isFile()&&groups?.all.flatMap(group=>group.tabs.map(tab=>({tab,group}))).find(({tab})=>tab.input?.uri?.scheme==='file'&&tab.input.uri.fsPath===target.path);
-  if(shown){
+  if(shown&&!m.livePreview){
    await vscode.commands.executeCommand('vscode.openWith',shown.tab.input.uri,shown.tab.input.viewType||'default',{viewColumn:shown.group.viewColumn,preserveFocus:false,...(target.line>1?{selection:new vscode.Range(target.line-1,0,target.line-1,0)}:{})});
    return;
   }
@@ -127,6 +127,11 @@ if(m.type==='projectMap'){await projectMaps.open();return;}if(m.type==='ready'){
     return Buffer.from(await response.arrayBuffer());
    }
    const file=resource?.path||target.path;
+   if(!m.livePreview&&stat?.isFile()&&vscode.workspace.isTrusted&&(resource?.document_editable??true)){
+    const document=await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+    const scriptedReport=/\.html?$/i.test(file)&&/<script[\s>]|\son(?:click|load)\s*=/i.test(document.getText());
+    if(!scriptedReport){await vscode.window.showTextDocument(document,{viewColumn,preview:false});return;}
+   }
    let scope=resource?.root_id?{root_id:resource.root_id,path:resource.relative_path}:resource?.file_id?{file_id:resource.file_id}:null;
    if(!scope?.root_id&&stat?.isFile()){
     const roots=await api('/api/files/roots').then(result=>result.roots||[],()=>[]);
@@ -205,6 +210,11 @@ if(m.type==='projectMap'){await projectMaps.open();return;}if(m.type==='ready'){
  panel.webview.onDidReceiveMessage(m=>enqueue(()=>message(m)),null,context.subscriptions);const timer=setInterval(()=>{if(disposed||polling||!selected)return;polling=true;enqueue(refresh).finally(()=>{polling=false;});},1700);panel.onDidDispose(()=>{disposed=true;clearInterval(timer);panel=undefined;});}
  for(const [field,label]of [['reference','Copy reference for an agent'],['session_id','Copy session ID'],['transcript_path','Copy transcript path'],['resume_command','Copy resume command']])context.subscriptions.push(vscode.commands.registerCommand('library.copy.'+field,async()=>{if(!selected)return;try{const value=await api('/api/session/reference?key='+encodeURIComponent(nativeKey||selected));if(typeof value[field]!=='string'||!value[field])throw Error('Session reference is unavailable');await vscode.env.clipboard.writeText(value[field]);void vscode.window.showInformationMessage('Copied')}catch(e){void vscode.window.showErrorMessage(e.message)}}));
  const projectMaps=require('./project-map.cjs').create({vscode,context,openSession:key=>open(key),theme:()=>vscode.window.activeColorTheme?.kind===1?'light':'dark'});
+ context.subscriptions.push(vscode.commands.registerCommand('library.newNote',async()=>{trusted();return require('./notes.cjs').createNote(vscode,context,false);}));
+ context.subscriptions.push(vscode.commands.registerCommand('library.livePreview',uri=>{
+  const file=uri?.scheme==='file'?uri:vscode.window.activeTextEditor?.document.uri;
+  if(file?.scheme==='file')return message({type:'openFile',href:file.fsPath,livePreview:true});
+ }));
  context.subscriptions.push(vscode.commands.registerCommand('library.openProjectMap',()=>projectMaps.open().catch(e=>vscode.window.showErrorMessage(e.message))));
  context.subscriptions.push(vscode.commands.registerCommand('library.open',()=>open()),vscode.window.registerUriHandler({handleUri(uri){if(uri.path==='/open')open(new URLSearchParams(uri.query).get('key')||undefined);}}),vscode.workspace.onDidGrantWorkspaceTrust(publish));
 }

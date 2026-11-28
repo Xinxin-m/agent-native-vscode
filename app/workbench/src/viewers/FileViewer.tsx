@@ -17,12 +17,13 @@ import {RecoveryPanel} from './RecoveryPanel';
 import {reloadOnStaleChunk} from '../ui/chunkReload';
 import type {HtmlParagraph,HtmlParagraphEditor} from './RenderedHtmlEditor';
 import type {MarkdownParagraphEditor} from './RenderedMarkdownEditor';
+import {selectedPreviewQuote,type PreviewParagraph} from './previewReview';
 const SourceEditor=lazy(()=>reloadOnStaleChunk(()=>import('./SourceEditor')).then(m=>({default:m.SourceEditor})));
 const RenderedMarkdownEditor=lazy(()=>reloadOnStaleChunk(()=>import('./RenderedMarkdownEditor')).then(m=>({default:m.RenderedMarkdownEditor})));
 const RenderedHtmlEditor=lazy(()=>reloadOnStaleChunk(()=>import('./RenderedHtmlEditor')).then(m=>({default:m.RenderedHtmlEditor})));
 const PdfViewer=lazy(()=>reloadOnStaleChunk(()=>import('./PdfViewer')).then(m=>({default:m.PdfViewer})));
 type Mode='render'|'source'|'split'|'diff';
-type ParagraphTarget={right:number;top:number;quote:string;target:HtmlParagraph|HTMLElement;deletable:boolean};
+type ParagraphTarget={right:number;top:number;quote:string;target:HtmlParagraph|HTMLElement|null;deletable:boolean;selection?:boolean};
 function savedMode(resource:Resource):Mode{try{const value=resource.mode||sessionStorage.getItem('file-mode:'+fileViewIdentity(resource));if(['render','source','split','diff'].includes(value))return value as Mode;}catch{}return 'render';}
 export function FileViewer({resource,onNavigate}:{resource:Resource;onNavigate?:(target:Resource)=>void}){
  const wb=useWorkbench();
@@ -55,9 +56,9 @@ export function FileViewer({resource,onNavigate}:{resource:Resource;onNavigate?:
  </div>;
 }
 function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.RefObject<boolean>}){
- const [editingMarkdown,setEditingMarkdown]=useState(false),[markdownBlocked,setMarkdownBlocked]=useState(false),[editingHtml,setEditingHtml]=useState(false),[htmlBlocked,setHtmlBlocked]=useState(false),[htmlFindNext,setHtmlFindNext]=useState(0),[renderedRecovery,setRenderedRecovery]=useState<RenderedRecovery[]>([]);
+ const [editingMarkdown,setEditingMarkdown]=useState(true),[markdownBlocked,setMarkdownBlocked]=useState(false),[editingHtml,setEditingHtml]=useState(true),[htmlBlocked,setHtmlBlocked]=useState(false),[htmlFindNext,setHtmlFindNext]=useState(0),[renderedRecovery,setRenderedRecovery]=useState<RenderedRecovery[]>([]);
  useEffect(()=>{blocked.current=markdownBlocked||htmlBlocked;return()=>{blocked.current=false}},[blocked,markdownBlocked,htmlBlocked]);
- const [interactiveChoice,setInteractiveHtml]=useState<boolean|null>(null),[commentsOpen,setCommentsOpen]=useState(false),[quote,setQuote]=useState('');
+ const [interactiveChoice,setInteractiveHtml]=useState<boolean|null>(null),[reviewUnavailable,setReviewUnavailable]=useState(false),[commentsOpen,setCommentsOpen]=useState(false),[quote,setQuote]=useState('');
  const [hoveredParagraph,setHoveredParagraph]=useState<ParagraphTarget|null>(null);
  const [paragraphUndo,setParagraphUndo]=useState<{before:string;after:string}|null>(null);
  const lastParagraph=useRef<ParagraphTarget|null>(null),htmlSelection=useRef(''),hoverTimeout=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -71,7 +72,7 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
  useEffect(()=>{
   if(resource.meta?.panelVisible!==false&&!blocked.current)void refreshLocalDocument(resource);
  },[id,resource.meta?.panelVisible]);
- useEffect(()=>{setPreviewUrl('');setInteractiveHtml(null);setEditingMarkdown(false);setMarkdownBlocked(false);setEditingHtml(false);setHtmlBlocked(false);setCompare(false);setCopyOpen(false);setMode(savedMode(resource));setAllowNetwork(false);setDiff(null);setDiffError('');},[id]);
+ useEffect(()=>{setPreviewUrl('');setInteractiveHtml(null);setEditingMarkdown(true);setMarkdownBlocked(false);setEditingHtml(true);setHtmlBlocked(false);setCompare(false);setCopyOpen(false);setMode(savedMode(resource));setAllowNetwork(false);setDiff(null);setDiffError('');},[id]);
  const viewId=fileViewIdentity(resource);
  const [small,setSmall]=useState(()=>matchMedia('(max-width:699px)').matches);
  useEffect(()=>{const media=matchMedia('(max-width:699px)'),update=()=>setSmall(media.matches);media.addEventListener('change',update);return()=>media.removeEventListener('change',update)},[]);
@@ -79,13 +80,22 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
  function resizeSplit(event:React.PointerEvent){event.preventDefault();const parent=content.current;if(!parent)return;const rect=parent.getBoundingClientRect(),vertical=matchMedia('(max-width:650px)').matches;const move=(e:PointerEvent)=>setSplitRatio(Math.max(15,Math.min(85,((vertical?e.clientY-rect.top:e.clientX-rect.left)/(vertical?rect.height:rect.width))*100)));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}
  const file=doc.file,kind=file?viewerKind(file.name,file.mime):'unsupported',rich=kind==='markdown'||kind==='html';
  const activeMode=mode==='diff'?'diff':rich?mode:'source';
- const interactiveHtml=interactiveChoice??(kind==='html'&&!doc.dirty&&(/<script[\s>]|\son(?:click|load)\s*=|\btarget\s*=\s*["']?_blank\b|\\[[(]|\$\$|\$[^\s$<][^$<\n]*\$/i.test(doc.text)||Boolean(doc.error&&!doc.text)));
- const showInteractiveHtml=kind==='html'&&interactiveHtml&&(activeMode==='render'||activeMode==='split');
  const editorUnavailable=Boolean(doc.error&&!doc.text);
+ const scriptedHtml=/<script[\s>]|\son(?:click|load)\s*=/i.test(doc.text);
+ const linkedOrMathHtml=/\btarget\s*=\s*["']?_blank\b|\\[[(]|\$\$|\$[^\s$<][^$<\n]*\$/i.test(doc.text);
+ const defaultInteractive=kind==='html'&&(!reviewUnavailable||editorUnavailable)&&!doc.dirty&&(
+  scriptedHtml||editorUnavailable||linkedOrMathHtml&&(!editingHtml||!file?.document_editable)
+ );
+ const interactiveHtml=interactiveChoice??defaultInteractive;
+ const showInteractiveHtml=kind==='html'&&interactiveHtml&&(activeMode==='render'||activeMode==='split');
  const useInteractiveFallback=editorUnavailable&&showInteractiveHtml&&!doc.dirty;
  const renderedWritable=file?.document_editable===true;
- const renderedEditing=kind==='html'?editingHtml:editingMarkdown;
+ const renderedEditing=renderedWritable&&(kind==='html'?editingHtml&&!interactiveHtml:editingMarkdown);
  const canReview=Boolean(rich&&file?.document_editable!==undefined);
+ function previewReviewUnavailable(){
+  setReviewUnavailable(true);
+  if(interactiveChoice===null&&!editorUnavailable)setEditingHtml(false);
+ }
  function hideParagraphActions(){
   clearTimeout(hoverTimeout.current);
   hoverTimeout.current=setTimeout(()=>setHoveredParagraph(null),450);
@@ -97,7 +107,13 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
   setHoveredParagraph(paragraph);
  }
  function hoverHtml(paragraph:HtmlParagraph|null){
-  updateParagraph(paragraph?{...paragraph,target:paragraph,deletable:true}:null);
+  if(!htmlSelection.current)updateParagraph(paragraph?{...paragraph,target:paragraph,deletable:true}:null);
+ }
+ function htmlReview(selection:string,paragraph:PreviewParagraph|null,comment=false){
+  htmlSelection.current=selection;
+  if(!canReview)return;
+  if(comment&&selection.trim())openComment(selection);
+  else if(paragraph||!lastParagraph.current?.target)updateParagraph(paragraph?{...paragraph,target:null,deletable:false,selection:Boolean(selection)}:null);
  }
  function hoverMarkdown(event:React.PointerEvent<HTMLDivElement>){
   const block=(event.target as Element).closest<HTMLElement>('.workbench-markdown p,.tiptap p');
@@ -107,14 +123,15 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
   if(hoveredParagraph&&previous?.target===block&&previous.right===right&&previous.top===top){clearTimeout(hoverTimeout.current);return}
   updateParagraph({right,top,quote:block.innerText,target:block,deletable:!!block.parentElement?.matches('.tiptap')});
  }
- function startComment(paragraph=lastParagraph.current,useSelection=true){
-  let selection='';
-  if(useSelection){
-   const range=window.getSelection();
-   selection=kind==='html'?htmlSelection.current:range?.anchorNode&&content.current?.contains(range.anchorNode)?range.toString():'';
-  }
+ function startComment(paragraph=lastParagraph.current,wholePreview=true){
+  const selection=kind==='html'?(wholePreview?htmlSelection.current:''):
+   selectedPreviewQuote(wholePreview?rendered.current:paragraph?.target instanceof HTMLElement?paragraph.target:null);
   const excerpt=paragraph?.target instanceof HTMLElement&&paragraph.target.isConnected?paragraph.target.innerText:paragraph?.quote;
-  setQuote((selection.trim()||excerpt||'').trim().slice(0,2000));
+  openComment(selection.trim()||excerpt||'');
+ }
+ function openComment(excerpt:string){
+  if(!canReview)return;
+  setQuote(excerpt.trim().slice(0,2000));
   setCommentsOpen(true);
   setHoveredParagraph(null);
   requestAnimationFrame(()=>frame.current?.querySelector<HTMLTextAreaElement>('.document-comments textarea')?.focus());
@@ -122,7 +139,7 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
  function deleteParagraph(paragraph:ParagraphTarget){
   if(!renderedEditing||!renderedWritable||markdownBlocked||htmlBlocked||doc.conflict)return;
   if(paragraph.target instanceof HTMLElement)markdownEditor.current?.deleteParagraph(paragraph.target);
-  else{
+  else if(paragraph.target){
    const next=htmlEditor.current?.deleteParagraph(paragraph.target,doc.text);
    if(next!=null)setParagraphUndo({before:doc.text,after:next});
   }
@@ -165,12 +182,13 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
  useEffect(()=>{if(activeMode!=='diff'||!file||canReview)return;let active=true;setDiff(null);setDiffError('');loadGitDiff(resource).then(value=>{if(active)setDiff(value);}).catch(e=>{if(active)setDiffError(e.message);});return()=>{active=false;};},[id,activeMode,file?.version,refresh,canReview]);
  const current:Resource={...resource,root_id:file?.root_id||resource.root_id,file_id:file?.file_id||resource.file_id};
  useEffect(()=>{if(file)wb.updateTitle?.(resource,file.name);},[id,file?.name]);
- useEffect(()=>{const root=rendered.current;if(!root||kind!=='markdown'||editingMarkdown)return;root.querySelectorAll('mark[data-file-find]').forEach(mark=>mark.replaceWith(document.createTextNode(mark.textContent||'')));root.normalize();if(!showFind||!search.trim()){setMatches(0);return;}const term=search.toLocaleLowerCase(),walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes:Text[]=[];while(walker.nextNode())nodes.push(walker.currentNode as Text);let count=0;for(const node of nodes){const value=node.data,lower=value.toLocaleLowerCase();let index=lower.indexOf(term),start=0;if(index<0)continue;const fragment=document.createDocumentFragment();while(index>=0){fragment.append(value.slice(start,index));const mark=document.createElement('mark');mark.dataset.fileFind='';mark.textContent=value.slice(index,index+term.length);fragment.append(mark);count++;start=index+term.length;index=lower.indexOf(term,start);}fragment.append(value.slice(start));node.replaceWith(fragment);}setMatches(count);matchIndex.current=0;root.querySelector('mark[data-file-find]')?.scrollIntoView({block:'center'});},[search,showFind,doc.text,mode,kind,editingMarkdown]);
- useEffect(()=>{const highlights=(CSS as any).highlights,HighlightType=(window as any).Highlight;highlights?.delete(highlightName);editableRanges.current=[];if(!renderedEditorFind(activeMode,editingMarkdown)||!showFind||!search.trim())return;const root=rendered.current?.querySelector('.tiptap');if(!root)return;const ranges=findRanges(root,search);editableRanges.current=ranges;matchIndex.current=0;setMatches(ranges.length);let style:HTMLStyleElement|undefined;if(highlights&&HighlightType&&ranges.length){highlights.set(highlightName,new HighlightType(...ranges));style=document.createElement('style');style.textContent='::highlight('+highlightName+'){background:#f5d85e;color:#111}';document.head.append(style)}return()=>{highlights?.delete(highlightName);style?.remove()}},[editingMarkdown,showFind,search,doc.text,highlightName,activeMode]);
+ useEffect(()=>{const root=rendered.current;if(!root||kind!=='markdown'||renderedEditing)return;root.querySelectorAll('mark[data-file-find]').forEach(mark=>mark.replaceWith(document.createTextNode(mark.textContent||'')));root.normalize();if(!showFind||!search.trim()){setMatches(0);return;}const term=search.toLocaleLowerCase(),walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes:Text[]=[];while(walker.nextNode())nodes.push(walker.currentNode as Text);let count=0;for(const node of nodes){const value=node.data,lower=value.toLocaleLowerCase();let index=lower.indexOf(term),start=0;if(index<0)continue;const fragment=document.createDocumentFragment();while(index>=0){fragment.append(value.slice(start,index));const mark=document.createElement('mark');mark.dataset.fileFind='';mark.textContent=value.slice(index,index+term.length);fragment.append(mark);count++;start=index+term.length;index=lower.indexOf(term,start);}fragment.append(value.slice(start));node.replaceWith(fragment);}setMatches(count);matchIndex.current=0;root.querySelector('mark[data-file-find]')?.scrollIntoView({block:'center'});},[search,showFind,doc.text,mode,kind,editingMarkdown]);
+ useEffect(()=>{const highlights=(CSS as any).highlights,HighlightType=(window as any).Highlight;highlights?.delete(highlightName);editableRanges.current=[];if(!renderedEditorFind(activeMode,editingMarkdown&&renderedWritable)||!showFind||!search.trim())return;const root=rendered.current?.querySelector('.tiptap');if(!root)return;const ranges=findRanges(root,search);editableRanges.current=ranges;matchIndex.current=0;setMatches(ranges.length);let style:HTMLStyleElement|undefined;if(highlights&&HighlightType&&ranges.length){highlights.set(highlightName,new HighlightType(...ranges));style=document.createElement('style');style.textContent='::highlight('+highlightName+'){background:#f5d85e;color:#111}';document.head.append(style)}return()=>{highlights?.delete(highlightName);style?.remove()}},[editingMarkdown,showFind,search,doc.text,highlightName,activeMode]);
  useEffect(()=>{if(activeMode==='source'||activeMode==='diff'){setShowFind(false);editableRanges.current=[]}},[activeMode]);
  useEffect(()=>{if(!markdownBlocked&&!htmlBlocked)return;const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=''};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[markdownBlocked,htmlBlocked]);
  useEffect(()=>{if(resource.anchor)rendered.current?.querySelector('#'+CSS.escape(resource.anchor))?.scrollIntoView({block:'start'});},[resource.anchor,doc.loading,mode]);
  async function refreshFile(){
+  setReviewUnavailable(false);
   try{
    if(!doc.file||doc.error&&!doc.dirty)await loadDocument(resource,true);
    else await refreshLocalDocument(resource);
@@ -183,13 +201,13 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
   finally{setRewinding(false);}
  }
  async function copy(){setCopyBusy(true);setCopyError('');try{const copied=await saveCopy(resource,copyPath);setCopyOpen(false);wb.open({...resource,path:copied.path,root_id:copied.root_id,file_id:copied.file_id,title:copied.name},'tab');wb.notify('Saved a copy. The original draft is still available.');}catch(e){setCopyError((e as Error).message);}finally{setCopyBusy(false);}}
- function find(){if(kind==='html'&&interactiveHtml&&activeMode==='render'){wb.notify('Find is available in rendered or source view.');return}if(kind==='html'&&!interactiveHtml&&['render','split'].includes(activeMode)){setShowFind(v=>!v);return}if(renderedEditorFind(activeMode,editingMarkdown)){setShowFind(v=>!v);return}if(activeMode==='source'||activeMode==='split'||activeMode==='diff')setFindToken(v=>v+1);else setShowFind(v=>!v);}
+ function find(){if(kind==='html'&&interactiveHtml&&activeMode==='render'){wb.notify('Find is available in rendered or source view.');return}if(kind==='html'&&!interactiveHtml&&['render','split'].includes(activeMode)){setShowFind(v=>!v);return}if(renderedEditorFind(activeMode,editingMarkdown&&renderedWritable)){setShowFind(v=>!v);return}if(activeMode==='source'||activeMode==='split'||activeMode==='diff')setFindToken(v=>v+1);else setShowFind(v=>!v);}
  function downloadDraft(){const blob=new Blob([doc.text],{type:'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(file?.name||'file')+'.draft';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  const actions=<><button title="Renew from disk" aria-label="Renew" disabled={doc.loading||doc.saving||markdownBlocked||htmlBlocked||rewinding} onClick={refreshFile}>Renew</button><details className="fv-menu"><summary aria-label="File actions" title="File actions">···</summary><div>{rich&&file?.document_editable&&<button disabled={!file.has_previous||doc.dirty||doc.saving||markdownBlocked||htmlBlocked||rewinding} onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');void rewind();}}>Rewind to previous version</button>}{rich&&<button disabled={markdownBlocked||htmlBlocked} onClick={event=>{changeMode(activeMode==='split'?'render':'split');event.currentTarget.closest('details')?.removeAttribute('open')}}>{activeMode==='split'?'Exit split view':'Split source and preview'}</button>}<a href={file?contentUrl(file,true):undefined} download={file?.name}>Download file</a>{doc.dirty&&<button onClick={downloadDraft}>Download draft</button>}<button onClick={()=>wb.open(current,'tab')}>Open as workspace tab</button><button onClick={()=>wb.open(current,'default-browser-window')}>Open in default browser window</button><button onClick={()=>wb.open(current,'editor')}>Open in editor</button>{previewUrl&&<a href={previewUrl} target="_blank" rel="noopener noreferrer">Open running preview</a>}{file?.editable&&<button onClick={()=>{setCopyOpen(true);setCopyPath((file.relative_path||file.name).replace(/(\.[^./]+)?$/,'.copy$1'));}}>Save a copy…</button>}</div></details></>;
  if(doc.loading)return <div ref={frame} className="fv-root"><div className="fv-empty" role="status">Opening file…</div></div>;
  if(!file)return <div ref={frame} className="fv-root"><div className="fv-empty" role="alert"><p>{doc.error||'This file is unavailable.'}</p><button onClick={refreshFile}>Try again</button><button onClick={()=>wb.open(resource,'editor')}>Open in editor</button></div></div>;
- const source=<Suspense fallback={<div className="fv-empty" role="status">Opening editor…</div>}><SourceEditor identity={id} name={file.name} text={doc.text} readOnly={!(file.editable||renderedWritable)} onChange={value=>changeText(resource,value)} onSave={()=>saveDocument(resource)} line={resource.line} theme={wb.preferences.theme} fontSize={wb.preferences.codeFontSize||14} findToken={findToken} original={compare?doc.conflict?.text:activeMode==='diff'?diff?.original:undefined}/></Suspense>;
- const preview=kind==='markdown'?<div className="fv-markdown" ref={rendered} onPointerMove={hoverMarkdown} onPointerLeave={hideParagraphActions} onScroll={hideParagraphActions} style={{fontSize:14,lineHeight:wb.preferences.lineHeight}}><div style={{maxWidth:wb.preferences.readingWidth||860}}>{editingMarkdown?<Suspense fallback={<p>Opening rendered editor…</p>}><RenderedMarkdownEditor ref={markdownEditor} text={doc.text} file={file} onChange={value=>changeRenderedText(resource,value)} onBlocked={setMarkdownBlocked} onRecovery={()=>setRenderedRecovery(listRenderedRecoveries(renderedRecoveryKey(file.host_id,file.path),recoveryStorage()))} onOpen={(target,external)=>wb.open({...target,meta:{chat_key:resource.key||resource.meta?.chat_key}},external?'browser-tab':undefined)}/></Suspense>:<Markdown text={doc.text} host_id={file.host_id} cwd={previewLocation(file.path).artifact_directory} chat_key={resource.key||resource.meta?.chat_key}/>}</div></div>:!interactiveHtml?<div className="fv-html-edit"><Suspense fallback={<p>Opening rendered editor…</p>}><RenderedHtmlEditor ref={htmlEditor} readOnly={!renderedWritable||!editingHtml} onSelection={value=>{htmlSelection.current=value}} onParagraph={hoverHtml} findVisible={showFind} findQuery={search} findNextToken={htmlFindNext} onFindToggle={()=>setShowFind(v=>!v)} onFindClose={()=>setShowFind(false)} onFindCount={(count,index)=>{setMatches(count);matchIndex.current=index}} text={doc.text} file={file} onChange={value=>changeRenderedText(resource,value)} onBlocked={setHtmlBlocked} onRecovery={()=>setRenderedRecovery(listRenderedRecoveries(renderedRecoveryKey(file.host_id,file.path),recoveryStorage()))} onOpen={(target,external)=>wb.open({...target,meta:{chat_key:resource.key||resource.meta?.chat_key}},external?'browser-tab':undefined)}/></Suspense></div>:<HtmlPreview host={file.host_id} path={file.path} refresh={refresh} allowNetwork={allowNetwork} version={file.version} registeredRoot={Boolean(file.root_id)} fileId={file.file_id} rootId={file.root_id} onUrl={setPreviewUrl}/>;
+ const source=<Suspense fallback={<div className="fv-empty" role="status">Opening editor…</div>}><SourceEditor identity={id} name={file.name} text={doc.text} pasteFile={kind==='markdown'?file:undefined} onError={wb.notify} readOnly={!(file.editable||renderedWritable)} onChange={value=>changeText(resource,value)} onSave={()=>saveDocument(resource)} line={resource.line} theme={wb.preferences.theme} fontSize={wb.preferences.codeFontSize||14} findToken={findToken} original={compare?doc.conflict?.text:activeMode==='diff'?diff?.original:undefined}/></Suspense>;
+ const preview=kind==='markdown'?<div className="fv-markdown" ref={rendered} onPointerMove={hoverMarkdown} onPointerLeave={hideParagraphActions} onScroll={hideParagraphActions} style={{fontSize:14,lineHeight:wb.preferences.lineHeight}}><div style={{maxWidth:wb.preferences.readingWidth||860}}>{editingMarkdown&&renderedWritable?<Suspense fallback={<p>Opening rendered editor…</p>}><RenderedMarkdownEditor ref={markdownEditor} text={doc.text} file={file} onChange={value=>changeRenderedText(resource,value)} onBlocked={setMarkdownBlocked} onRecovery={()=>setRenderedRecovery(listRenderedRecoveries(renderedRecoveryKey(file.host_id,file.path),recoveryStorage()))} onOpen={(target,external)=>wb.open({...target,meta:{chat_key:resource.key||resource.meta?.chat_key}},external?'browser-tab':undefined)}/></Suspense>:<Markdown text={doc.text} host_id={file.host_id} cwd={previewLocation(file.path).artifact_directory} chat_key={resource.key||resource.meta?.chat_key}/>}</div></div>:!interactiveHtml?<div className="fv-html-edit"><Suspense fallback={<p>Opening rendered editor…</p>}><RenderedHtmlEditor ref={htmlEditor} readOnly={!renderedWritable||!editingHtml} onSelection={htmlReview} onComment={openComment} onParagraph={hoverHtml} findVisible={showFind} findQuery={search} findNextToken={htmlFindNext} onFindToggle={()=>setShowFind(v=>!v)} onFindClose={()=>setShowFind(false)} onFindCount={(count,index)=>{setMatches(count);matchIndex.current=index}} text={doc.text} file={file} onChange={value=>changeRenderedText(resource,value)} onBlocked={setHtmlBlocked} onRecovery={()=>setRenderedRecovery(listRenderedRecoveries(renderedRecoveryKey(file.host_id,file.path),recoveryStorage()))} onOpen={(target,external)=>wb.open({...target,meta:{chat_key:resource.key||resource.meta?.chat_key}},external?'browser-tab':undefined)}/></Suspense></div>:<HtmlPreview host={file.host_id} path={file.path} refresh={refresh} allowNetwork={allowNetwork} version={file.version} registeredRoot={Boolean(file.root_id)} fileId={file.file_id} rootId={file.root_id} onUrl={setPreviewUrl} onReview={canReview?htmlReview:undefined} onReviewUnavailable={previewReviewUnavailable}/>;
  const frameBounds=hoveredParagraph&&frame.current?.getBoundingClientRect();
  const previewBounds=hoveredParagraph&&content.current?.getBoundingClientRect();
  return <div ref={frame} className="fv-root" data-viewer={kind} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='f'){event.preventDefault();event.stopPropagation();find()}else if(event.key==='Escape'&&showFind){event.preventDefault();event.stopPropagation();setShowFind(false)}}}>
@@ -199,14 +217,15 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
      <button key={value} aria-pressed={mode===value} disabled={markdownBlocked||htmlBlocked} onClick={()=>changeMode(value)}>{label}</button>)}
    </div>:kind==='source'&&<button aria-pressed={activeMode==='diff'} onClick={()=>{setShowFind(false);setMode(mode==='diff'?'source':'diff')}}>Diff</button>}
    {rich&&(renderedWritable?<button type="button" className="fv-edit-toggle" aria-pressed={renderedEditing}
-    title={renderedEditing?'Switch to Read Only':'Edit rendered text'} disabled={markdownBlocked||htmlBlocked} onClick={toggleEditing}>
+   title={renderedEditing?'Switch to Read Only':'Edit rendered text'} disabled={markdownBlocked||htmlBlocked} onClick={toggleEditing}>
     <Pencil size={13} aria-hidden="true"/>{renderedEditing?'Edit':'Read Only'}
    </button>:<span className="fv-status" title={canReview?'This file is read-only.':'This Library server does not have rendered editing yet.'}>Read Only</span>)}
    {['source','markdown','html'].includes(kind)&&!(kind==='html'&&interactiveHtml&&activeMode==='render')&&<button onClick={find} title="Find in this document">Find</button>}
    {kind==='markdown'&&<details className="fv-menu"><summary>Outline</summary><div>{doc.text.split('\n').filter(line=>/^#{1,6}\s/.test(line)).slice(0,100).map((line,index)=><button key={index} onClick={()=>{if(mode==='source')setMode('render');setTimeout(()=>{const headings=[...(rendered.current?.querySelectorAll('h1,h2,h3,h4,h5,h6')||[])];headings[index]?.scrollIntoView({block:'start',behavior:'smooth'});},0);}}>{line.replace(/^#+\s*/,'')}</button>)}</div></details>}
    {activeMode==='diff'&&diff&&<span className="fv-status">{diff.label} → open buffer</span>}
-   {kind==='html'&&['render','split'].includes(activeMode)&&<button aria-pressed={interactiveHtml} disabled={htmlBlocked} onClick={()=>{setInteractiveHtml(!interactiveHtml);setEditingHtml(false);setShowFind(false)}}>Interactive preview</button>}
+   {kind==='html'&&['render','split'].includes(activeMode)&&<button aria-pressed={interactiveHtml} disabled={htmlBlocked} onClick={()=>{setInteractiveHtml(!interactiveHtml);setEditingHtml(false);setReviewUnavailable(false);setShowFind(false)}}>Interactive preview</button>}
    {showInteractiveHtml&&<label className="fv-network"><input type="checkbox" checked={allowNetwork} onChange={e=>setAllowNetwork(e.target.checked)}/>Allow web assets</label>}
+   {showInteractiveHtml&&reviewUnavailable&&!editorUnavailable&&<span className="fv-status" role="status">Turn off Interactive preview to review text.</span>}
    {canReview&&<button aria-expanded={commentsOpen} onMouseDown={event=>event.preventDefault()} onClick={()=>startComment()}>Comment{review?.comments.length?' ('+review.comments.length+')':''}</button>}
    {(file.editable||renderedWritable)&&<button className={doc.dirty?'fv-save':''} disabled={!doc.dirty||doc.saving||!!doc.conflict||markdownBlocked||htmlBlocked} onClick={()=>saveDocument(resource)}>
     {doc.saving?'Saving…':doc.error&&doc.dirty?'Retry save':doc.dirty?(file.document_editable&&renderedEditing&&activeMode!=='source'?'Autosaving…':'Save changes'):'Saved'}
@@ -223,7 +242,7 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
   {renderedRecovery.map(recovery=><div className="fv-conflict" role="status" key={recovery.owner}><span>An unsupported rendered edit is available for recovery{recovery.persisted?'':' in this window only'}. The source draft was not replaced.</span><button type="button" onClick={()=>navigator.clipboard.writeText(recovery.text)}>Copy rendered draft</button><button type="button" onClick={()=>{const url=URL.createObjectURL(new Blob([recovery.text],{type:'text/markdown'}));const a=document.createElement('a');a.href=url;a.download=file.name+'.rendered-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}}>Download rendered draft</button><button type="button" onClick={()=>{try{const key=renderedRecoveryKey(file.host_id,file.path);discardRenderedRecovery(key,recovery.owner,recoveryStorage());setRenderedRecovery(listRenderedRecoveries(key,recoveryStorage()))}catch{wb.notify('Could not remove the saved recovery draft.')}}}>Discard recovery</button></div>)}
   {doc.conflict&&<div className="fv-conflict" role="alert"><span>The file changed on disk. Your draft is preserved.</span><button onClick={()=>{setCompare(c=>!c);setMode('source');}}>{compare?'Back to draft':'Compare'}</button><button onClick={()=>{if(window.confirm('Replace your draft with the current disk version? Your unsaved draft will be discarded.')){reloadConflict(resource);setCompare(false);}}}>Reload disk version</button><button disabled={!file.editable} onClick={()=>{setCopyOpen(true);setCopyPath((file.relative_path||file.name).replace(/(\.[^./]+)?$/,'.copy$1'));}}>Save a copy…</button></div>}
   {copyOpen&&<form className="fv-copy" onSubmit={e=>{e.preventDefault();copy();}}><label>New path in this folder root<input value={copyPath} onChange={e=>setCopyPath(e.target.value)} required autoFocus aria-label="Save copy path"/></label><button disabled={copyBusy||!copyPath.trim()}>{copyBusy?'Saving…':'Save copy'}</button><button type="button" onClick={()=>setCopyOpen(false)}>Cancel</button>{copyError&&<span role="alert">{copyError}</span>}</form>}
-  {showFind&&(kind==='markdown'||kind==='html'&&!interactiveHtml)&&<form className="fv-findbar" onSubmit={e=>{e.preventDefault();if(kind==='html'&&!interactiveHtml){setHtmlFindNext(v=>v+1);return}if(renderedEditorFind(activeMode,editingMarkdown)){const ranges=editableRanges.current;if(ranges.length){matchIndex.current=(matchIndex.current+1)%ranges.length;const range=ranges[matchIndex.current],selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);range.startContainer.parentElement?.scrollIntoView({block:'center'});}return}const marks=rendered.current?.querySelectorAll('mark[data-file-find]');if(marks?.length){matchIndex.current=(matchIndex.current+1)%marks.length;marks[matchIndex.current].scrollIntoView({block:'center'});}}}><input type="search" aria-label="Find in document" placeholder="Find in document" autoFocus value={search} onChange={e=>setSearch(e.target.value)}/><span role="status">{matches} matches</span><button>Next</button><button type="button" onClick={()=>setShowFind(false)}>Close</button></form>}
+  {showFind&&(kind==='markdown'||kind==='html'&&!interactiveHtml)&&<form className="fv-findbar" onSubmit={e=>{e.preventDefault();if(kind==='html'&&!interactiveHtml){setHtmlFindNext(v=>v+1);return}if(renderedEditorFind(activeMode,editingMarkdown&&renderedWritable)){const ranges=editableRanges.current;if(ranges.length){matchIndex.current=(matchIndex.current+1)%ranges.length;const range=ranges[matchIndex.current],selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);range.startContainer.parentElement?.scrollIntoView({block:'center'});}return}const marks=rendered.current?.querySelectorAll('mark[data-file-find]');if(marks?.length){matchIndex.current=(matchIndex.current+1)%marks.length;marks[matchIndex.current].scrollIntoView({block:'center'});}}}><input type="search" aria-label="Find in document" placeholder="Find in document" autoFocus value={search} onChange={e=>setSearch(e.target.value)}/><span role="status">{matches} matches</span><button>Next</button><button type="button" onClick={()=>setShowFind(false)}>Close</button></form>}
   <div ref={content} className={'fv-content'+(rich&&activeMode==='split'&&!editorUnavailable?' fv-split':'')}>
    {activeMode==='diff'&&canReview?(reviewError?<div className="fv-empty" role="alert">{reviewError}</div>:doc.conflict||review?.previous!=null?<RenderedDocumentDiff previous={doc.conflict?.text??review!.previous!} current={doc.text} markdown={kind==='markdown'}/>:<div className="fv-empty">{review?'The previous version will appear after the file changes.':'Loading previous version…'}</div>):activeMode==='diff'?(diffError?<div className="fv-empty" role="alert">{diffError}</div>:diff?<div className="fv-source">{source}</div>:<div className="fv-empty" role="status">Loading Git comparison…</div>):editorUnavailable?(
     useInteractiveFallback?<div className="fv-preview">{preview}</div>:
@@ -234,10 +253,10 @@ function FileViewerContent({resource,blocked}:{resource:Resource;blocked:React.R
    <div className="document-paragraph-actions" role="group" aria-label="Paragraph actions"
     style={{left:Math.max(0,Math.min(hoveredParagraph.right+6,previewBounds.right-63)-frameBounds.left),top:Math.max(previewBounds.top,hoveredParagraph.top)-frameBounds.top}}
     onPointerEnter={()=>clearTimeout(hoverTimeout.current)} onPointerLeave={hideParagraphActions}>
-    <button type="button" title="Comment on paragraph" aria-label="Comment on paragraph" onMouseDown={event=>event.preventDefault()} onClick={()=>startComment(hoveredParagraph,false)}><MessageSquare size={14}/></button>
-    <button type="button" title={renderedEditing?'Delete paragraph':'Switch to Edit to delete paragraphs'} aria-label="Delete paragraph"
+    <button type="button" title={hoveredParagraph.selection?"Comment on selection (C)":"Comment on paragraph"} aria-label={hoveredParagraph.selection?"Comment on selection":"Comment on paragraph"} onMouseDown={event=>event.preventDefault()} onClick={()=>startComment(hoveredParagraph,false)}><MessageSquare size={14}/></button>
+    {hoveredParagraph.target&&<button type="button" title={renderedEditing?'Delete paragraph':'Switch to Edit to delete paragraphs'} aria-label="Delete paragraph"
      disabled={!hoveredParagraph.deletable||!renderedEditing||!renderedWritable||markdownBlocked||htmlBlocked||!!doc.conflict}
-     onMouseDown={event=>event.preventDefault()} onClick={()=>deleteParagraph(hoveredParagraph)}><Trash2 size={14}/></button>
+     onMouseDown={event=>event.preventDefault()} onClick={()=>deleteParagraph(hoveredParagraph)}><Trash2 size={14}/></button>}
    </div>}
   {commentsOpen&&canReview&&<><DocumentComments file={file} review={review} quote={quote} onClearQuote={()=>setQuote('')} onUpdate={value=>{setReview(value);setQuote('')}} onClose={()=>{setCommentsOpen(false);setQuote('')}}/>{reviewError&&<p className="fv-error" role="alert">{reviewError}</p>}</>}
  </div>;

@@ -5,12 +5,13 @@ import {RenderedHtmlEditor,type HtmlParagraph,type HtmlParagraphEditor} from '..
 import {RenderedMarkdownEditor,type MarkdownParagraphEditor} from '../viewers/RenderedMarkdownEditor';
 import {previewHtml,type HtmlModel} from '../viewers/htmlEdit';
 import {RenderedDocumentDiff} from '../viewers/RenderedDiff';
+import {connectPreviewReview,selectedPreviewQuote,type PreviewParagraph} from '../viewers/previewReview';
 import './review.css';
 declare const acquireVsCodeApi:any;
 const host=acquireVsCodeApi();
 type Comment={id:string;text:string;quote:string;created:number};
 type Review={previous:string|null;comments:Comment[]};
-type Paragraph={quote:string;right:number;top:number;target:HTMLElement|HtmlParagraph};
+type Paragraph={quote:string;right:number;top:number;target:HTMLElement|HtmlParagraph|null;selection?:boolean};
 const boot=(window as any).__DOCUMENT_REVIEW__;
 const pending=new Map<string,{resolve:(v:any)=>void;reject:(e:Error)=>void}>();
 function request(action:string,args:Record<string,any>={}):Promise<any>{
@@ -30,7 +31,9 @@ async function renderPreview(source:string,model:HtmlModel,token:string,readOnly
 }
 function Editor(){
  const restore=useRef(host.getState());
- const [text,setText]=useState<string>(boot.text),[editing,setEditing]=useState(false),[mode,setMode]=useState('Preview');
+ const scriptedReport=boot.format==='html'&&boot.previewUrl&&/<script[\s>]|\son(?:click|load)\s*=/i.test(boot.text);
+ const editOnOpen=!boot.readOnly&&!scriptedReport;
+ const [text,setText]=useState<string>(boot.text),[editing,setEditing]=useState(editOnOpen),[mode,setMode]=useState('Preview');
  const [review,setReview]=useState<Review>(),[error,setError]=useState(''),[status,setStatus]=useState('');
  const [blocked,setBlocked]=useState(false),[comments,setComments]=useState(false),[quote,setQuote]=useState(''),[message,setMessage]=useState(''),[posting,setPosting]=useState(false);
  const [stored,setStored]=useState<{writer:string,text:string}[]>(boot.recoveries||[]);
@@ -41,10 +44,12 @@ function Editor(){
  const latest=useRef(text),base=useRef<string>(boot.text),version=useRef(boot.version),revision=useRef(0),conflict=useRef(false);
  const hideTimer=useRef<ReturnType<typeof setTimeout>>(undefined);
  const last=useRef<Paragraph|null>(null),selection=useRef(''),commentId=useRef(''),composer=useRef<HTMLTextAreaElement>(null);
+ const previewFrame=useRef<HTMLIFrameElement>(null),body=useRef<HTMLElement>(null);
  const html=boot.format==='html';
  const [assets,setAssets]=useState(boot.assets),[renewal,setRenewal]=useState(0),[busy,setBusy]=useState(false);
  const [interactive,setInteractive]=useState<boolean|null>(null),[webAssets,setWebAssets]=useState(false);
  const livePreview=html&&boot.previewUrl&&!editing&&(interactive??/<script[\s>]|\son(?:click|load)\s*=|\btarget\s*=\s*["']?_blank\b|\\[[(]|\$\$|\$[^\s$<][^$<\n]*\$/i.test(text));
+ const liveUrl=livePreview&&mode==='Preview'?boot.previewUrl+'?version='+encodeURIComponent(version.current)+'&renewal='+renewal+'&network='+Number(webAssets):'';
  const fail=(e:Error)=>{setError(e.message);};
  function reviewNow(){request('review').then(setReview).catch(fail);}
  function persist(){
@@ -80,12 +85,28 @@ function Editor(){
   return()=>{window.removeEventListener('message',sync);window.removeEventListener('keydown',shortcut);};
  },[]);
  useEffect(()=>{if(comments||mode==='Diff')reviewNow();},[comments,mode,status,renewal]);
- useEffect(()=>{last.current=null;selection.current='';setParagraph(null);},[mode]);
+ useEffect(()=>{
+  last.current=null;selection.current='';setParagraph(null);
+  return()=>clearTimeout(hideTimer.current);
+ },[mode,editing,liveUrl]);
+ useEffect(()=>{
+  if(liveUrl&&previewFrame.current)return connectPreviewReview(previewFrame.current,liveUrl,htmlReview);
+ },[liveUrl]);
  function hide(){clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setParagraph(null),400);}
  function point(p:Paragraph|null){if(!p){hide();return;}clearTimeout(hideTimer.current);last.current=p;setParagraph(p);}
- function comment(p=last.current,preferSelection=true){
-  const selected=preferSelection?(html?selection.current:window.getSelection()?.toString()):'';
-  setQuote((selected?.trim()||p?.quote||'').slice(0,2000));setComments(true);setParagraph(null);
+ function htmlReview(quote:string,target:PreviewParagraph|null,comment=false){
+  selection.current=quote;
+  if(comment&&quote.trim())openComment(quote);
+  else if(target||!last.current?.target)point(target?{...target,target:null,selection:Boolean(quote)}:null);
+ }
+ function comment(p=last.current,wholePreview=true){
+  const selected=html?(wholePreview?selection.current:''):
+   selectedPreviewQuote(wholePreview?body.current:p?.target instanceof HTMLElement?p.target:null);
+  const excerpt=p?.target instanceof HTMLElement&&p.target.isConnected?p.target.innerText:p?.quote;
+  openComment(selected.trim()||excerpt||'');
+ }
+ function openComment(excerpt:string){
+  setQuote(excerpt.trim().slice(0,2000));setComments(true);setParagraph(null);
   requestAnimationFrame(()=>composer.current?.focus());
  }
  async function post(){
@@ -97,12 +118,12 @@ function Editor(){
  function remove(p:Paragraph){
   if(!editing||blocked||conflict.current)return;
   if(p.target instanceof HTMLElement)mdEditor.current?.deleteParagraph(p.target);
-  else {const before=latest.current,after=htmlEditor.current?.deleteParagraph(p.target,before);if(after!=null)setUndo({before,after});}
+  else if(p.target){const before=latest.current,after=htmlEditor.current?.deleteParagraph(p.target,before);if(after!=null)setUndo({before,after});}
   setParagraph(null);last.current=null;
  }
  async function fileAction(action:'renew'|'rewind'){
   setBusy(true);setError('');
-  try{await request(action,{version:version.current});setEditing(false);}
+  try{await request(action,{version:version.current});setEditing(editOnOpen);}
   catch(e){fail(e as Error);}finally{setBusy(false);}
  }
  function toggle(){
@@ -127,15 +148,15 @@ function Editor(){
   {recover!==undefined&&!stored.some(d=>d.text===recover)&&<div className="review-alert">A draft is available. <button onClick={()=>request('recover',{text:recover}).catch(fail)}>Open draft as a copy</button></div>}
   {html&&find&&mode==='Preview'&&<div className="review-bar"><input autoFocus aria-label="Find in document" value={search} onChange={e=>setSearch(e.target.value)}/><button onClick={()=>setNext(n=>n+1)}>Next</button><button onClick={()=>setFind(false)}>Close</button></div>}
   <div className="review-layout">
-  <section className="review-body" onScrollCapture={hide} onPointerMove={e=>{
+  <section ref={body} className="review-body" onScrollCapture={hide} onPointerMove={e=>{
    if(html||mode!=='Preview')return;
    const el=(e.target as Element).closest<HTMLElement>('.tiptap p');
    if(!el){hide();return;}
    const rect=el.getBoundingClientRect();point({target:el,quote:el.innerText,right:rect.right,top:rect.top});
   }} onPointerLeave={hide}>
-   {mode==='Source'?<pre tabIndex={0} aria-label="Document source">{text}</pre>:mode==='Diff'?review?review.previous===null?<p className="empty">The previous version will be kept after the file changes.</p>:<RenderedDocumentDiff previous={review.previous} current={text} markdown={!html}/>:<p className="empty">Loading previous version…</p>:livePreview?<iframe className="review-live-preview" title="Interactive HTML preview" src={boot.previewUrl+'?version='+encodeURIComponent(version.current)+'&renewal='+renewal+'&network='+Number(webAssets)} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer"/>:html?
-    <RenderedHtmlEditor {...props} ref={htmlEditor} renderPreview={renderPreview} readOnly={!editing} onSelection={s=>selection.current=s} onParagraph={p=>point(p?{...p,target:p}:null)} findVisible={find} findQuery={search} findNextToken={next} onFindToggle={()=>setFind(v=>!v)} onFindClose={()=>setFind(false)}/>:
-    <RenderedMarkdownEditor {...props} ref={mdEditor} readOnly={!editing} assets={assets}/>}
+   {mode==='Source'?<pre tabIndex={0} aria-label="Document source">{text}</pre>:mode==='Diff'?review?review.previous===null?<p className="empty">The previous version will be kept after the file changes.</p>:<RenderedDocumentDiff previous={review.previous} current={text} markdown={!html}/>:<p className="empty">Loading previous version…</p>:liveUrl?<iframe ref={previewFrame} className="review-live-preview" title="Interactive HTML preview" src={liveUrl} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer"/>:html?
+    <RenderedHtmlEditor {...props} ref={htmlEditor} renderPreview={renderPreview} readOnly={!editing} onSelection={htmlReview} onComment={openComment} onParagraph={p=>{if(!selection.current)point(p?{...p,target:p}:null)}} findVisible={find} findQuery={search} findNextToken={next} onFindToggle={()=>setFind(v=>!v)} onFindClose={()=>setFind(false)}/>:
+    <RenderedMarkdownEditor {...props} ref={mdEditor} readOnly={!editing} assets={assets} focusOnOpen={boot.text===''} pasteImage={(data,mime)=>request('paste-image',{data,mime})}/>}
   </section>
   {comments&&<aside className="review-comments"><header><strong>Comments</strong><button aria-label="Close comments" onClick={()=>setComments(false)}>×</button></header>
    {review?.comments.map(c=><article key={c.id}>{c.quote&&<blockquote>{c.quote}</blockquote>}<p>{c.text}</p></article>)}
@@ -145,8 +166,8 @@ function Editor(){
    </form></aside>}
   </div>
   {mode==='Preview'&&paragraph&&<div className="review-paragraph" style={{left:Math.max(2,Math.min(innerWidth-(editing?64:32),paragraph.right-2)),top:Math.max(40,Math.min(innerHeight-30,paragraph.top))}} onPointerEnter={()=>clearTimeout(hideTimer.current)} onPointerLeave={hide}>
-   <button aria-label="Comment on paragraph" onMouseDown={e=>e.preventDefault()} onClick={()=>comment(paragraph,false)}><MessageSquare size={15}/></button>
-   {editing&&(!(paragraph.target instanceof HTMLElement)||paragraph.target.parentElement?.matches('.tiptap'))&&<button aria-label="Delete paragraph" onClick={()=>remove(paragraph)}><Trash2 size={15}/></button>}
+   <button title={paragraph.selection?"Comment on selection (C)":"Comment on paragraph"} aria-label={paragraph.selection?"Comment on selection":"Comment on paragraph"} onMouseDown={e=>e.preventDefault()} onClick={()=>comment(paragraph,false)}><MessageSquare size={15}/></button>
+   {editing&&paragraph.target&&(!(paragraph.target instanceof HTMLElement)||paragraph.target.parentElement?.matches('.tiptap'))&&<button title="Delete paragraph" aria-label="Delete paragraph" onMouseDown={e=>e.preventDefault()} onClick={()=>remove(paragraph)}><Trash2 size={15}/></button>}
   </div>}
  </>;
 }

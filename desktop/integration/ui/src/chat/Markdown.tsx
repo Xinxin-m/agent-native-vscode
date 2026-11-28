@@ -5,7 +5,7 @@ import MarkdownIt from 'markdown-it';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
 import {useWorkbench} from '../state/context';
-import {parseFileLink,parseRenderedLink,isInlineLink,copyableLink} from '../open/links';
+import {parseFileLink,parseRenderedLink,isInlineLink,linkClipboardText} from '../open/links';
 import {searchParts} from '../navigation/chats';
 import {api,query} from '../api/client';
 import type {Destination,Resource} from '../state/types';
@@ -64,10 +64,11 @@ export function Markdown({text,host_id='mac',cwd='',chat_key,searchQuery=''}:{te
   const el=e.target as HTMLElement,copy=el.closest('[data-copy-code]');if(copy){const code=copy.closest('.chat-code')?.querySelector('code')?.textContent||'';try{await navigator.clipboard.writeText(code);wb?.notify('Code copied')}catch{wb?.notify('Clipboard is unavailable')}return}
   const image=el.closest('img[data-local-image]');if(image){const file=parseFileLink(image.getAttribute('data-local-image')||'',cwd,host_id);if(file){e.preventDefault();wb?.open({...file,meta:{chat_key}})}return;}
   const a=el.closest('a');if(!a)return;const href=a.getAttribute('href')||'';if(href.startsWith('#')){e.preventDefault();let anchor=href.slice(1);try{anchor=decodeURIComponent(anchor);}catch{}if(anchor)container.current?.querySelector('#'+CSS.escape(anchor))?.scrollIntoView({block:'start'});else container.current?.scrollIntoView({block:'start'});return;}const resource=renderedLink(href);if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);if(e.metaKey||e.ctrlKey)wb?.open(resource,'browser-tab');else if(e.detail<2)openTimer.current=setTimeout(()=>wb?.open(resource),Number((wb as any)?.doubleClickMs)||550)}
- }} onDoubleClick={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);wb?.open(resource,'default-browser-window')}}} onContextMenu={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();setMenu({resource,x:e.clientX,y:e.clientY})}}}/>{menu&&<div ref={menuRef} className="chat-link-menu" role="menu" style={{left:Math.min(menu.x,window.innerWidth-200),top:Math.min(menu.y,window.innerHeight-250)}}><button role="menuitem" onClick={async()=>{
-  try{await navigator.clipboard.writeText(copyableLink(menu.resource,endpoint||location.origin));wb?.notify('Link copied')}
+ }} onDoubleClick={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);wb?.open(resource,'default-browser-window')}}} onContextMenu={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();setMenu({resource,x:e.clientX,y:e.clientY})}}}/>{menu&&<div ref={menuRef} className="chat-link-menu" role="menu" style={{left:Math.min(menu.x,window.innerWidth-200),top:Math.min(menu.y,window.innerHeight-250)}}><button role="menuitem" disabled={!linkClipboardText(menu.resource)} onClick={async()=>{
+  const value=linkClipboardText(menu.resource);if(!value)return;
+  try{await navigator.clipboard.writeText(value);wb?.notify(menu.resource.kind==='file'?'Path copied':'Link copied')}
   catch{wb?.notify('Clipboard is unavailable')}
   setMenu(null);
- }}>Copy link</button>{([['tab','Open in current pane'],['right','Open in pane to the right'],['below','Open in pane below'],['default-browser-window','Open in default browser window']] as [Destination,string][]).map(([destination,label])=><button role="menuitem" key={destination} onClick={()=>{wb?.open(menu.resource,destination);setMenu(null)}}>{label}</button>)}</div>}</>;
+ }}>{menu.resource.kind==='file'?'Copy path':'Copy link'}</button>{([['tab','Open in current pane'],['right','Open in pane to the right'],['below','Open in pane below'],['default-browser-window','Open in default browser window']] as [Destination,string][]).map(([destination,label])=><button role="menuitem" key={destination} onClick={()=>{wb?.open(menu.resource,destination);setMenu(null)}}>{label}</button>)}</div>}</>;
 }
 export default Markdown;

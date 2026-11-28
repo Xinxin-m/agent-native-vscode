@@ -3,6 +3,7 @@ const vscode=require('vscode');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {randomUUID,randomBytes}=require('node:crypto');
+const {createWorkspaceTrustGuard}=require('./workspace-trust.cjs');
 const bridge=require('./bridge.cjs');const {tabTitle,tabIcon}=require('./tab-title.cjs');
 const {createReadCache,createDispatcher,scopeState}=require('./rpc-flow.cjs');
 const {utilityDestination,targetColumn,resourceKey,besideFileColumn}=require('./panes.cjs');
@@ -78,7 +79,6 @@ function activate(context){
  const chatNavigationViews=new Set();
  const workspaceChoice=createWorkspaceChoice(context.workspaceState,choice=>{for(const w of chatNavigationViews)void w.postMessage({type:'workspaceChoice',choice});});
  const base=()=>bridge.endpoint(vscode.workspace.getConfiguration('library').get('endpoint'));
- const trusted=()=>{if(!vscode.workspace.isTrusted)throw Error('Trust this workspace before running agents or changing accounts.');};
  // A new chat list tells every view to ask for its part at once instead of at its next poll.
  const reads=createReadCache(bridge.request,{sendState:bridge.requestState,onState:()=>{for(const w of views)void w.postMessage({type:'stateChanged'});}});
  const api=(p,b,options)=>reads.request(base(),p,b,options);
@@ -86,6 +86,7 @@ function activate(context){
  void Promise.resolve().then(()=>api('/api/sync',{})).catch(()=>{});
  const projectMaps=require('./project-map.cjs').create({vscode,context,openSession:key=>open({kind:'chat',key,title:'Conversation'}),theme:()=>preferences.theme==='system'?(vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Dark?'dark':'light'):preferences.theme});
  const showError=e=>vscode.window.showErrorMessage(e.message||String(e));
+ const trusted=createWorkspaceTrustGuard(vscode,showError);
  const notificationPoller=require('./notifications.cjs').create({vscode,api,canAct:()=>vscode.workspace.isTrusted});notificationPoller.start();context.subscriptions.push({dispose:()=>notificationPoller.stop()});
  if(preferences.openDefault==='preview')preferences.openDefault='tab';
  if(!preferences.interfaceScaleVersion){preferences={...preferences,fontSize:14,interfaceScaleVersion:1};void context.globalState.update('preferences',preferences).catch(showError);}
@@ -255,7 +256,10 @@ function activate(context){
    if(m.action==='api'){
     bridge.route(m.path,m.body===undefined?'GET':'POST');
     const inboxAction=(m.path==='/api/notices'&&['read','archive'].includes(m.body?.action))||m.path==='/api/seen';
-    if(m.body!==undefined&&!inboxAction)trusted();
+    if(m.body!==undefined&&!inboxAction){
+     const route=m.path.split('?')[0];
+     trusted(['/api/runs','/api/run/control','/api/run/queue','/api/hosts/probe'].includes(route)||route.startsWith('/api/accounts/'));
+    }
     if(m.path==='/api/conversation/folder'){
      if(m.body?.host_id!=='mac')return api(m.path,m.body);
      const found=await vscode.window.showOpenDialog({canSelectFiles:false,canSelectFolders:true,canSelectMany:false,defaultUri:m.body.path?vscode.Uri.file(m.body.path):undefined});return {path:found?.[0]?.fsPath||''};
@@ -294,7 +298,7 @@ function activate(context){
     if(panels.get(key)===view)panels.delete(key);release();panels.set(nextKey,view);view.title=tabTitle(next.title);connect(view,'chat',next,nextKey);return true;}
    if(m.action==='title'){if('title' in view&&typeof m.title==='string')view.title=kind==='chat'?tabTitle(m.title):m.title.slice(0,150);if(kind==='chat'&&'iconPath' in view&&'status' in m)view.iconPath=tabIcon(vscode,m.status);return true;}
    if(m.action==='preferences'){const previous=preferences,next={...preferences,...m.value};require('./interface-scale.cjs').zoomLevel(next.fontSize);try{if(previous.fontSize!==next.fontSize)await require('./interface-scale.cjs').apply(vscode,next.fontSize);if(previous.theme!==next.theme)await require('./themes.cjs').apply(vscode,next.theme);await context.globalState.update('preferences',next);}catch(error){await require('./interface-scale.cjs').apply(vscode,previous.fontSize).catch(()=>{});throw error;}preferences=next;for(const w of views)void w.postMessage({type:'preferences',value:preferences});projectMaps.setTheme(preferences.theme==='system'?(vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Dark?'dark':'light'):preferences.theme);return true;}
-   if(m.action==='githubAccounts'){if(kind!=='accounts'&&kind!=='settings')throw Error('Account actions are only available in Accounts.');if(m.connect)trusted();return require('./github-accounts.cjs').list(vscode,Boolean(m.connect));}
+   if(m.action==='githubAccounts'){if(kind!=='accounts'&&kind!=='settings')throw Error('Account actions are only available in Accounts.');if(m.connect)trusted(true);return require('./github-accounts.cjs').list(vscode,Boolean(m.connect));}
    if(m.action==='rename'){trusted();if(typeof m.key!=='string'||!m.key)throw Error('Conversation is unavailable');if(typeof m.title!=='string'||!m.title.trim()||m.title.length>200)throw Error('Enter a title between 1 and 200 characters');const result=await api('/api/chat_state',{action:'rename',key:m.key,title:m.title.trim()});for(const w of views)void w.postMessage({type:'refresh'});return result.title;}
    if(m.action==='sessionDetails'){const session=(await api('/api/live')).sessions?.find(s=>s.id===m.id);if(!session)throw Error('This session is no longer observed');const owner=session.where==='vscode'?'Visual Studio Code':session.where||'its original app';const options=session.where==='vscode'?['Open Visual Studio Code','Refresh Library']:['Refresh Library'];const choice=await vscode.window.showInformationMessage(`${session.name||'This session'} is running in ${owner}. Its conversation is not indexed in Library yet.`,...options);if(choice==='Open Visual Studio Code')await require('node:util').promisify(require('node:child_process').execFile)('/usr/bin/open',['-b','com.microsoft.VSCode']);if(choice==='Refresh Library')for(const w of views)void w.postMessage({type:'refresh'});return;}
    if(m.action==='imageResource')return bridge.imageResource(base(),m.path);
@@ -391,6 +395,7 @@ function activate(context){
  // The tab-bar plus starts a chat with the active chat's provider, else the default provider, else asks.
  const newChatSources=new Map(),activeLibraryProvider=()=>{for(const [key,panel] of panels)if(panel.active&&panel.viewColumn===vscode.window.tabGroups.activeTabGroup?.viewColumn)return /^chat:(claude|codex)-/.exec(key)?.[1]||newChatSources.get(key);};
  command('library.new',async()=>{const source=await agentTabs.chooseProvider(vscode,context.globalState,activeLibraryProvider());if(!source)return;const draftId=randomUUID();newChatSources.set('chat:'+draftId,source);return open({kind:'chat',draftId,title:'New chat',meta:{source}});});
+ command('library.newNote',async()=>{trusted();return require('./notes.cjs').createNote(vscode,context);});
  command('library.openChat',()=>choosePaneChat(vscode,api,open,context.globalState));
  command('library.show',()=>layout(false));command('library.development',()=>layout(true));
  command('library.openProjectMap',(project,title)=>chooseProjectMap(vscode,api,open,project,title));
@@ -409,6 +414,7 @@ function activate(context){
   void vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').catch(()=>{});
   void showInitialChats(vscode,context.workspaceState,()=>{if(!officialChats.enabled())return open({kind:'chat',draftId:randomUUID(),title:'New chat'});}).catch(showError);
  }
+ require('./audio.cjs').register(vscode,context);
  if(require('node:fs').existsSync(path.join(__dirname,'documents.cjs')))require('./documents.cjs').register(context);
 }
 module.exports={activate,deactivate:()=>require('./document-review.cjs').flushEditors()};

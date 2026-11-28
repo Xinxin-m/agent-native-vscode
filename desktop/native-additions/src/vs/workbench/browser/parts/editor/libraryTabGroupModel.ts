@@ -9,12 +9,26 @@ export class TabGroupModel {
    const value: unknown = JSON.parse(serialized);
    if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const [pane, groups] of Object.entries(value)) {
-     if (Array.isArray(groups)) this.panes[pane] = groups.filter(g => g && typeof g.id === 'string' && typeof g.name === 'string' && Array.isArray(g.keys)).map(g => ({id:g.id,name:g.name,color:Object.hasOwn(libraryGroupColors,g.color)?g.color:undefined,collapsed:!!g.collapsed,keys:g.keys.filter((key: unknown) => typeof key === 'string')}));
+     if (Array.isArray(groups)) this.panes[pane] = groups.filter(g => g && typeof g.id === 'string' && typeof g.name === 'string' && Array.isArray(g.keys)).map(g => ({id:g.id,name:g.name,color:Object.hasOwn(libraryGroupColors,g.color)?g.color:undefined,collapsed:!!g.collapsed,keys:g.keys.filter((key: unknown) => typeof key === 'string')})).filter(g => g.keys.length);
     }
    }
   } catch { /* Ignore corrupt saved state. */ } }
  }
- serialize(): string { return JSON.stringify(this.panes); }
+ replaceKey(previous: string, next: string): boolean {
+  let changed = false;
+  for (const [pane, groups] of Object.entries(this.panes)) {
+   const group = groups.find(candidate => candidate.keys.includes(previous));
+   if (!group) continue;
+   this.assign(pane, group.id, group.name, [next]);
+   this.remove(pane, [previous]);
+   changed = true;
+  }
+  return changed;
+ }
+ serialize(): string {
+  // A renderer-only identity cannot resolve to a tab after a restart.
+  return JSON.stringify(this.panes, (key, value) => key === 'keys' ? value.filter((member: string) => !member.startsWith('open-tab:')) : value);
+ }
  groups(pane: string): readonly LibraryTabGroup[] { return this.panes[pane] || []; }
  groupFor(pane: string, key: string): LibraryTabGroup | undefined { return this.groups(pane).find(group => group.keys.includes(key)); }
  remove(pane: string, keys: readonly string[]): void {

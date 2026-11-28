@@ -1,6 +1,11 @@
 import type {Resource} from '../state/types';
 export function resourceId(r:Resource){return r.kind==='project'?'project:'+r.projectId:r.kind==='url'?'url:'+r.url:r.kind==='chat'?'chat:'+(r.key||r.draftId||'new'):r.kind==='file'?'file:'+(r.host_id||'mac')+':'+(r.path||r.file_id):r.kind==='files'?'files:'+(r.root_id||''):r.kind;}
 export function encodeResource(r:Resource){return '#resource='+encodeURIComponent(JSON.stringify(r));}
+export function linkClipboardText(resource:Resource){
+ if(resource.kind==='file')return resource.path||'';
+ if(resource.kind==='url')return resource.url||'';
+ return '';
+}
 export function copyableLink(resource:Resource,origin:string){
  if(resource.kind==='url')return resource.url||'';
  const {meta,...file}=resource;

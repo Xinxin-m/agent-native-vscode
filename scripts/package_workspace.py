@@ -42,7 +42,7 @@ def files_to_ship(root=ROOT):
     names=list(EXACT)
     names += [str(p.relative_to(root)) for p in (root/'workbench/src').rglob('*') if p.is_file() and p.suffix in SOURCE_SUFFIXES]
     names += [str(p.relative_to(root)) for p in bundled_files(root)]
-    extension_files = ['package.py','bundle_project_map.py','artifact-preview.cjs','live-document.cjs','project-map.cjs','package.json','extension.js','core.js','README.md','media/panel.js','media/auth-recovery.js','media/notification-center.js','media/notification-center.css','media/session-reference-menu.js','media/state.js','media/run-phase.js','media/resume-cost.js','media/native-commands.json','media/panel.css','media/markdown-it.min.js','media/purify.min.js','media/markdown-it.LICENSE','media/dompurify.LICENSE']
+    extension_files = ['package.py','bundle_project_map.py','notes.cjs','artifact-preview.cjs','live-document.cjs','project-map.cjs','package.json','extension.js','core.js','README.md','media/panel.js','media/auth-recovery.js','media/notification-center.js','media/notification-center.css','media/session-reference-menu.js','media/state.js','media/run-phase.js','media/resume-cost.js','media/native-commands.json','media/panel.css','media/markdown-it.min.js','media/purify.min.js','media/markdown-it.LICENSE','media/dompurify.LICENSE']
     extension_files += ['media/preview/'+name for name in ('katex.min.js','auto-render.min.js','runtime.js','katex.LICENSE')]
     extension_files += ['media/project-map/'+name for name in ['index.html','style.css','markdown-it.min.js','purify.min.js','graph_state.js','content.js','layout.js','display.js','bridge.js','app.js','bundle.json']]
     names += ['vscode-library/'+name for name in extension_files]
@@ -55,10 +55,15 @@ def files_to_ship(root=ROOT):
     for folder in ('prompts','agents'):  # shared agent harness: top-level Markdown folders
         base=REPO if root == ROOT else root
         names += [str(p.relative_to(base)) for p in sorted((base/folder).glob('*.md'))]
+    base=REPO if root == ROOT else root
+    for skill in ('writing-guidelines','research-paper-writing','qa-note','style-review'):
+        folder=base/'skills'/skill
+        names.append(str((folder/'SKILL.md').relative_to(base)))
+        names += [str(p.relative_to(base)) for p in sorted((folder/'references').glob('*.md'))]
     names += [str(p.relative_to(base)) for p in sorted((base/'scripts/harness').glob('*')) if p.suffix in ('.py','.md','.json')]  # harness scripts and their tests
     names += [str(p.relative_to(root)) for p in sorted((root/'tests').glob('*.py')) if (p.name.startswith('test_') or p.name in TEST_HELPERS) and p.name not in TESTS_NOT_SHIPPED]
     for name in sorted(set(names)):
-        path=(REPO/name) if root == ROOT and (name in {"README.md","CONTRIBUTING.md","AGENTS.md","CLAUDE.md","LICENSE","docs/RELEASE.md","docs/AGENT-ONBOARDING.md",".gitignore","package_workspace.py"} or name.startswith(("prompts/","agents/","docs/screenshots/","scripts/harness/"))) else root/name
+        path=(REPO/name) if root == ROOT and (name in {"README.md","CONTRIBUTING.md","AGENTS.md","CLAUDE.md","LICENSE","docs/RELEASE.md","docs/AGENT-ONBOARDING.md",".gitignore","package_workspace.py"} or name.startswith(("prompts/","agents/","skills/","docs/screenshots/","scripts/harness/"))) else root/name
         if name == "package_workspace.py" and ROOT != REPO:
             path=REPO/"scripts/package_workspace.py"
         if name in ("AGENTS.md","CLAUDE.md") and ROOT == REPO:
@@ -77,7 +82,7 @@ SANITIZE={
   (r"^POLICY = '/(?:Users|home)/[^']*/\.claude/hooks/approval_policy\.py'$","POLICY = str(Path.home() / '.claude' / 'hooks' / 'approval_policy.py')")],
  'notifications.py':[
   (r"^MONITOR = '/(?:Users|home)/[^']*'$","MONITOR = os.environ.get('LIBRARY_MONITOR_DIR', str(Path.home() / '.library-monitor'))"),
-  (r"^(MONITOR_URL = .*)$",r"\1\nOWNER_STATE = os.environ.get('LIBRARY_MONITOR_OWNER_STATE', 'for_owner')  # monitor card state that means "+'"waiting on the owner"'),
+  (r"^(MONITOR_URL = .*)$(?!\nOWNER_STATE\b)",r"\1\nOWNER_STATE = os.environ.get('LIBRARY_MONITOR_OWNER_STATE', 'for_owner')  # monitor card state that means "+'"waiting on the owner"'),
   (r"card\.get\('state'\) == 'for_[a-z]+'","card.get('state') == OWNER_STATE")],
  'tests/test_notifications.py':[(r"'for_(?!owner')[a-z]+'","'for_owner'")]}
 
@@ -175,7 +180,8 @@ name: chat-dashboard
 description: Install and operate a local Library Workspace and keep its data private.
 ---
 
-Read {{TOOL_ROOT}}/../README.md and {{TOOL_ROOT}}/../docs/AGENT-ONBOARDING.md.
+From the Library checkout, read README.md and docs/AGENT-ONBOARDING.md.
+In a locally installed copy of this skill, the app directory is {{TOOL_ROOT}}.
 Preserve existing private configuration, transcripts and curated projects.
 Use Python 3.11+ and parse-only indexing for installation. Automatic model labeling requires explicit user opt-in.
 Do not send paid chat messages, stop sessions, delete transcripts, or expose the local server publicly during installation QA.
@@ -194,7 +200,7 @@ Before restarting a running service, inspect /api/runs and data/execution/ for a
     for name,raw in entries:
         if name == 'package_workspace.py':
             arranged.append(('scripts/'+name,raw))
-        elif name in ('README.md','CONTRIBUTING.md','AGENTS.md','CLAUDE.md','LICENSE','.gitignore','THIRD-PARTY-LICENSES.txt') or name.startswith(('docs/','prompts/','agents/','scripts/harness/','desktop/')):
+        elif name in ('README.md','CONTRIBUTING.md','AGENTS.md','CLAUDE.md','LICENSE','.gitignore','THIRD-PARTY-LICENSES.txt') or name.startswith(('docs/','prompts/','agents/','skills/','scripts/harness/','desktop/')):
             arranged.append((name,raw))
         else:
             arranged.append(('app/'+name,raw))

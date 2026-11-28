@@ -1,5 +1,6 @@
 'use strict';
 const path=require('node:path').posix;
+const {audioEditorFor}=require('./audio.cjs');
 
 // Tabs include restored editors that have not loaded their document or webview yet.
 async function revealFileTab(vscode,uri,api,options={}){
@@ -21,8 +22,8 @@ async function revealFileTab(vscode,uri,api,options={}){
   match=target&&candidates.find(candidate=>key(candidate.uri)===target);
  }
  if(!match)return false;
- // Preserve a custom editor or source view, including a tab restored lazily by Code.
- const viewType=match.tab.input.viewType||'default';
+ // Upgrade a stale binary tab when opening an audio link. Preserve other custom editors.
+ const viewType=match.tab.input.viewType||audioEditorFor(match.uri.path)||'default';
  await vscode.commands.executeCommand('vscode.openWith',match.uri,viewType,{...options,viewColumn:match.group.viewColumn,preserveFocus:false});
  return true;
 }

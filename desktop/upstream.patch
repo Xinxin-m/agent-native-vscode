@@ -146,6 +146,46 @@ index 43db795ae04..9bb5e6e3396 100644
  	/**
  	 * The id of the notification. If provided, will be used to compare
  	 * notifications with others to decide whether a notification is
+diff --git a/src/vs/platform/webview/common/webviewManagerService.ts b/src/vs/platform/webview/common/webviewManagerService.ts
+index d4f6f72ac37..28fb2eea60f 100644
+--- a/src/vs/platform/webview/common/webviewManagerService.ts
++++ b/src/vs/platform/webview/common/webviewManagerService.ts
+@@ -34,6 +34,8 @@ export interface IWebviewManagerService {
+ 
+ 	readonly onFoundInFrame: Event<FoundInFrameResult>;
+ 
++	playLibraryAudio(id: WebviewWebContentsId | WebviewWindowId, frameName: string): Promise<void>;
++
+ 	setIgnoreMenuShortcuts(id: WebviewWebContentsId | WebviewWindowId, enabled: boolean): Promise<void>;
+ 
+ 	/** Requests for unavailable hosts or frames are ignored. */
+diff --git a/src/vs/platform/webview/electron-main/webviewMainService.ts b/src/vs/platform/webview/electron-main/webviewMainService.ts
+index 83039e3dc16..f7cc396a387 100644
+--- a/src/vs/platform/webview/electron-main/webviewMainService.ts
++++ b/src/vs/platform/webview/electron-main/webviewMainService.ts
+@@ -29,6 +29,22 @@ export class WebviewMainService extends Disposable implements IWebviewManagerSer
+ 		this._register(instantiationService.createInstance(WebviewProtocolProvider));
+ 	}
+ 
++	public async playLibraryAudio(id: WebviewWebContentsId | WebviewWindowId, frameName: string): Promise<void> {
++		const outer = this.getFrameByName(id, frameName);
++		if (!outer?.url.startsWith('vscode-webview://')) {
++			return;
++		}
++		const url = new URL(outer.url);
++		if (url.pathname !== '/index.html' || url.searchParams.get('extensionId') !== 'library.library-code' || url.searchParams.get('id') !== frameName) {
++			return;
++		}
++		const inner = outer.frames?.find(frame => !frame.isDestroyed() && !frame.detached && frame.url.startsWith(`${url.protocol}//${url.host}/fake.html?`));
++		if (inner) {
++			// Use a gesture only in the bundled audio editor. Never run code supplied by a webview.
++			await inner.executeJavaScript(`void document.querySelector('audio[data-library-player]')?.play().catch(() => {});`, true);
++		}
++	}
++
+ 	public async setIgnoreMenuShortcuts(id: WebviewWebContentsId | WebviewWindowId, enabled: boolean): Promise<void> {
+ 		const contents = this.getWebContents(id);
+ 		if (!contents) {
 diff --git a/src/vs/workbench/api/browser/viewsExtensionPoint.ts b/src/vs/workbench/api/browser/viewsExtensionPoint.ts
 index 833787070f3..dbb901f82e0 100644
 --- a/src/vs/workbench/api/browser/viewsExtensionPoint.ts
@@ -665,7 +705,7 @@ index 19346c2741b..cec4b6c16d6 100644
  			icon: maximizeIcon,
  			toggled: {
 diff --git a/src/vs/workbench/browser/parts/editor/editor.contribution.ts b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
-index 5a31ed48c37..9d01fa2e0dd 100644
+index 5a31ed48c37..ae55ab823cb 100644
 --- a/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 +++ b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 @@ -3,6 +3,7 @@
@@ -676,7 +716,7 @@ index 5a31ed48c37..9d01fa2e0dd 100644
  import { Registry } from '../../../../platform/registry/common/platform.js';
  import { localize, localize2 } from '../../../../nls.js';
  import { IEditorPaneRegistry, EditorPaneDescriptor } from '../../editor.js';
-@@ -510,8 +511,8 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
+@@ -510,11 +511,11 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
  	when: EditorContextKeys.diffEditorTemporaryInlineMode,
  });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: SHOW_EDITORS_IN_GROUP, title: localize('showOpenedEditors', "Show Opened Editors") }, group: '3_open', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
@@ -685,8 +725,13 @@ index 5a31ed48c37..9d01fa2e0dd 100644
 +MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeAll', "Close All") }, group: '0_close', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 +MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_SAVED_EDITORS_COMMAND_ID, title: localize('closeAllSaved', "Close Saved") }, group: '0_close', order: 20, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_KEEP_EDITORS_COMMAND_ID, title: localize('togglePreviewMode', "Enable Preview Editors"), toggled: ContextKeyExpr.has('config.workbench.editor.enablePreview') }, group: '7_settings', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
- MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('maximizeGroup', "Maximize Group") }, group: '8_group_operations', order: 5, when: ContextKeyExpr.and(EditorPartMaximizedEditorGroupContext.negate(), EditorPartMultipleEditorGroupsContext) });
- MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('unmaximizeGroup', "Unmaximize Group") }, group: '8_group_operations', order: 5, when: EditorPartMaximizedEditorGroupContext });
+-MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('maximizeGroup', "Maximize Group") }, group: '8_group_operations', order: 5, when: ContextKeyExpr.and(EditorPartMaximizedEditorGroupContext.negate(), EditorPartMultipleEditorGroupsContext) });
+-MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('unmaximizeGroup', "Unmaximize Group") }, group: '8_group_operations', order: 5, when: EditorPartMaximizedEditorGroupContext });
++MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('library.maximizePane', "Maximize Pane") }, group: '8_group_operations', order: 5, when: ContextKeyExpr.and(EditorPartMaximizedEditorGroupContext.negate(), EditorPartMultipleEditorGroupsContext) });
++MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_MAXIMIZE_EDITOR_GROUP, title: localize('library.restorePaneLayout', "Restore Pane Layout") }, group: '8_group_operations', order: 5, when: EditorPartMaximizedEditorGroupContext });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_LOCK_GROUP_COMMAND_ID, title: localize('lockGroup', "Lock Group"), toggled: ActiveEditorGroupLockedContext }, group: '8_group_operations', order: 10, when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorPartModalContext.toNegated()) /* already a primary action for aux windows, not applicable to modal editor */ });
+ MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: ConfigureEditorAction.ID, title: localize('configureEditors', "Configure Editors") }, group: '9_configure', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
+ 
 @@ -1258,3 +1259,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
  
  
@@ -694,11 +739,60 @@ index 5a31ed48c37..9d01fa2e0dd 100644
 +
 +// Library exposes the same pane-local add action in populated and empty groups.
 +for (const menu of [MenuId.EditorTitle, MenuId.EmptyEditorGroup]) {
-+	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneAdd', title: localize('library.paneAdd', "New chat"), icon: Codicon.add }, group: 'navigation', order: 1, when: ContextKeyExpr.has('config.library.layout') });
++	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneAdd', title: localize('library.paneAdd', "New chat or note"), icon: Codicon.add }, group: 'navigation', order: 1, when: ContextKeyExpr.has('config.library.layout') });
 +	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneMore', title: localize('library.paneMore', "Open in this pane"), icon: Codicon.chevronDown }, group: 'navigation', order: 1.5, when: ContextKeyExpr.has('config.library.layout') });
 +}
+diff --git a/src/vs/workbench/browser/parts/editor/editor.ts b/src/vs/workbench/browser/parts/editor/editor.ts
+index c6087f21b4d..bc9c4ba409e 100644
+--- a/src/vs/workbench/browser/parts/editor/editor.ts
++++ b/src/vs/workbench/browser/parts/editor/editor.ts
+@@ -64,7 +64,7 @@ export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
+ 	allowDropIntoGroup: true,
+ 	dragToOpenWindow: true,
+ 	centeredLayoutFixedWidth: false,
+-	doubleClickTabToToggleEditorGroupSizes: 'expand',
++	doubleClickTabToToggleEditorGroupSizes: 'off',
+ 	editorActionsLocation: 'default',
+ 	wrapTabs: false,
+ 	enablePreviewFromQuickOpen: false,
+diff --git a/src/vs/workbench/browser/parts/editor/editorActions.ts b/src/vs/workbench/browser/parts/editor/editorActions.ts
+index 6293ab9c585..b265e85f963 100644
+--- a/src/vs/workbench/browser/parts/editor/editorActions.ts
++++ b/src/vs/workbench/browser/parts/editor/editorActions.ts
+@@ -1201,7 +1201,7 @@ export class ToggleMaximizeEditorGroupAction extends Action2 {
+ 	constructor() {
+ 		super({
+ 			id: TOGGLE_MAXIMIZE_EDITOR_GROUP,
+-			title: localize2('toggleMaximizeEditorGroup', 'Toggle Maximize Editor Group'),
++			title: localize2('toggleMaximizeEditorGroup', 'Maximize Pane'),
+ 			f1: true,
+ 			category: Categories.View,
+ 			precondition: ContextKeyExpr.or(EditorPartMultipleEditorGroupsContext, EditorPartMaximizedEditorGroupContext),
+@@ -1213,18 +1213,19 @@ export class ToggleMaximizeEditorGroupAction extends Action2 {
+ 				id: MenuId.EditorTitle,
+ 				order: -10000, // towards the front
+ 				group: 'navigation',
+-				when: EditorPartMaximizedEditorGroupContext
++				when: ContextKeyExpr.or(EditorPartMultipleEditorGroupsContext, EditorPartMaximizedEditorGroupContext)
+ 			},
+ 			{
+ 				id: MenuId.EmptyEditorGroup,
+ 				order: -10000, // towards the front
+ 				group: 'navigation',
+-				when: EditorPartMaximizedEditorGroupContext
++				when: ContextKeyExpr.or(EditorPartMultipleEditorGroupsContext, EditorPartMaximizedEditorGroupContext)
+ 			}],
+ 			icon: Codicon.screenFull,
+ 			toggled: {
+ 				condition: EditorPartMaximizedEditorGroupContext,
+-				title: localize('unmaximizeGroup', "Unmaximize Group")
++				title: localize('restorePaneLayout', "Restore Pane Layout"),
++				icon: Codicon.screenNormal
+ 			},
+ 		});
+ 	}
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
-index df8bd3f41d7..78605e0e9a4 100644
+index df8bd3f41d7..9b94f7c7fc4 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorCommands.ts
 @@ -1,3 +1,4 @@
@@ -754,7 +848,7 @@ index df8bd3f41d7..78605e0e9a4 100644
  	});
  
  	// partial, renderer-side API command to open diff editor only supporting
-@@ -1764,3 +1782,89 @@ export function setup(): void {
+@@ -1764,3 +1782,93 @@ export function setup(): void {
  	registerFocusEditorGroupWihoutWrapCommands();
  	registerModalEditorCommands();
  }
@@ -764,9 +858,9 @@ index df8bd3f41d7..78605e0e9a4 100644
 + return accessor.get(ICommandService).executeCommand('library.arrangeAutomatically', data);
 +});
 +
-+// The plus starts a new chat in its pane; the caret beside it lists the other things a pane can open.
++// Pane-local creation and opening use the group that owns the clicked control.
 +// Keep the target group stable while the picker or file dialog has focus.
-+function libraryPaneCommand(choices: () => { label: string; command: string }[] | undefined) {
++function libraryPaneCommand(choices: () => { label: string; command: string }[]) {
 +	return async (accessor: ServicesAccessor, ...args: unknown[]) => {
 +		const context = args.find((arg): arg is { groupId: number } => !!arg && typeof arg === 'object' && 'groupId' in arg && typeof arg.groupId === 'number');
 +		const groups = accessor.get(IEditorGroupsService);
@@ -774,13 +868,17 @@ index df8bd3f41d7..78605e0e9a4 100644
 +		const group = typeof context?.groupId === 'number' ? groups.getGroup(context.groupId) : groups.activeGroup;
 +		if (!group) { return; }
 +		const items = choices();
-+		const choice = items ? await accessor.get(IQuickInputService).pick(items, { placeHolder: localize('library.paneMore', "Open in this pane") }) : { command: 'library.new' };
++		const choice = await accessor.get(IQuickInputService).pick(items, { placeHolder: localize('library.paneMore', "Open in this pane") });
 +		if (!choice || groups.getGroup(group.id) !== group) { return; }
 +		group.focus();
 +		await commands.executeCommand(choice.command);
 +	};
 +}
-+CommandsRegistry.registerCommand('_library.paneAdd', libraryPaneCommand(() => undefined));
++CommandsRegistry.registerCommand('_library.paneAdd', libraryPaneCommand(() => [
++	{ label: localize('library.createChat', "New chat"), command: 'library.new' },
++	{ label: localize('library.createNote', "Create new note"), command: 'library.newNote' },
++	{ label: localize('library.createTabGroup', "Create tab group"), command: '_library.createTabGroup' }
++]));
 +CommandsRegistry.registerCommand('_library.paneMore', libraryPaneCommand(() => [
 +	{ label: localize('library.openChat', "Open chat…"), command: 'library.openChat' },
 +	{ label: localize('library.files', "Files"), command: 'library.openFiles' },
@@ -1130,10 +1228,10 @@ index 7be217ea174..2cd2634aea5 100644
 +	height: 3px;
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-index 3d6d8ebfc80..635eecd9ff9 100644
+index 3d6d8ebfc80..5788ca2be99 100644
 --- a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
 +++ b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-@@ -617,3 +617,10 @@
+@@ -617,3 +617,37 @@
  .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(:last-child)::after {
  	right: 0;
  }
@@ -1144,22 +1242,57 @@ index 3d6d8ebfc80..635eecd9ff9 100644
 +.monaco-workbench .part.editor .tabs-container > .tab.library-group-header-only > :not(.library-tab-group) { display: none !important; }
 +.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group { position: relative; z-index: 5; flex: 0 0 auto; border: 0; border-radius: 5px; padding: 3px 8px; margin: 0 5px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); cursor: pointer; font: inherit; }
 +.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
++
++.library-group-outline { display: none; }
++.monaco-workbench .part.editor .tabs-container > .tab[data-library-group-id] > .library-group-outline {
++	display: block !important; position: absolute; inset: 0; z-index: 6; pointer-events: none;
++	box-shadow: inset var(--library-group-start, 0px) 0 var(--library-group-color),
++		inset var(--library-group-end, 0px) 0 var(--library-group-color),
++		inset 0 -3px var(--library-group-color), inset 0 1px var(--library-group-color) !important;
++}
++.tab.library-group-first { --library-group-start: 1px; }
++.tab.library-group-last, .tab.library-group-header-only { --library-group-end: -1px; }
++.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group {
++	align-self: center; background: var(--library-group-color); color: white; line-height: 18px;
++	max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
++}
++.library-tab-group::before { content: '▾'; margin-right: 4px; }
++.library-tab-group[aria-expanded=false]::before { content: '▸'; }
++.library-group-popover {
++	padding: 10px; background: var(--vscode-menu-background); color: var(--vscode-menu-foreground);
++	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent)); border-radius: 6px; box-shadow: var(--vscode-shadow-lg);
++}
++.library-group-popover input {
++	box-sizing: border-box; width: 100%; padding: 4px 6px; border: 1px solid var(--vscode-input-border, transparent);
++	color: var(--vscode-input-foreground); background: var(--vscode-input-background);
++}
++.library-group-palette { display: flex; gap: 5px; margin-top: 9px; }
++.library-group-palette button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
++.library-group-palette button[aria-pressed=true] { outline: 2px solid var(--vscode-menu-foreground); outline-offset: 1px; }
 diff --git a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-index b67d48d0768..01bdb304125 100644
+index b67d48d0768..93cc19b1719 100644
 --- a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,9 @@
   *--------------------------------------------------------------------------------------------*/
  
  import './media/multieditortabscontrol.css';
 +import { IStorageService } from '../../../../platform/storage/common/storage.js';
-+import { toAction } from '../../../../base/common/actions.js';
-+import { libraryGroupColors, type LibraryGroupColor } from './libraryTabGroupModel.js';
-+import { onDidChangeLibraryTabGroups, reconcileTabMove, saveTabGroups, tabGroups, tabIdentity } from './libraryTabGroups.js';
++import { libraryGroupColors, type LibraryGroupColor, type LibraryTabGroup } from './libraryTabGroupModel.js';
++import { addGroupMembers, membershipKey, onDidChangeLibraryTabGroups, reconcileTabMove, saveTabGroups, tabGroups, tabIdentity } from './libraryTabGroups.js';
  import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
  import { shorten } from '../../../../base/common/labels.js';
  import { EditorResourceAccessor, Verbosity, IEditorPartOptions, SideBySideEditor, DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, IUntypedEditorInput, preventEditorClose, EditorCloseMethod, EditorsOrder, IToolbarActions } from '../../../common/editor.js';
-@@ -32,7 +36,8 @@ import { activeContrastBorder, contrastBorder, editorBackground } from '../../..
+@@ -14,7 +17,7 @@ import { EventType as TouchEventType, GestureEvent, Gesture } from '../../../../
+ import { KeyCode } from '../../../../base/common/keyCodes.js';
+ import { ResourceLabels, IResourceLabel, DEFAULT_LABELS_CONTAINER } from '../../labels.js';
+ import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
+-import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
++import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+ import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+ import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+@@ -32,7 +35,8 @@ import { activeContrastBorder, contrastBorder, editorBackground } from '../../..
  import { ResourcesDropHandler, DraggedEditorIdentifier, DraggedEditorGroupIdentifier, extractTreeDropData, isWindowDraggedOver } from '../../dnd.js';
  import { Color } from '../../../../base/common/color.js';
  import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -1169,17 +1302,27 @@ index b67d48d0768..01bdb304125 100644
  import { addDisposableListener, EventType, EventHelper, Dimension, scheduleAtNextAnimationFrame, findParentWithClass, clearNode, DragAndDropObserver, isMouseEvent, getWindow, ModifierKeyEmitter, $, isHTMLElement, getTotalWidth, getContentWidth } from '../../../../base/browser/dom.js';
  import { localize } from '../../../../nls.js';
  import { CONNECTED_EDITOR_TABS_SELECTOR, IEditorGroupMenuIds, IEditorGroupsView, EditorServiceImpl, IEditorGroupView, IInternalEditorOpenOptions, IEditorPartsView, prepareMoveCopyEditors } from './editor.js';
-@@ -174,9 +179,19 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -49,7 +53,7 @@ import { isHighContrast } from '../../../../platform/theme/common/theme.js';
+ import { isSafari } from '../../../../base/browser/browser.js';
+ import { equals } from '../../../../base/common/objects.js';
+ import { EditorActivation, IEditorOptions } from '../../../../platform/editor/common/editor.js';
+-import { UNLOCK_GROUP_COMMAND_ID } from './editorCommands.js';
++import { TOGGLE_MAXIMIZE_EDITOR_GROUP, UNLOCK_GROUP_COMMAND_ID } from './editorCommands.js';
+ import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
+ import { ITreeViewsDnDService } from '../../../../editor/common/services/treeViewsDndService.js';
+ import { DraggedTreeItemsIdentifier } from '../../../../editor/common/services/treeViewsDnd.js';
+@@ -174,9 +178,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		@IHostService hostService: IHostService,
  		@IMenuService menuService: IMenuService,
  		@IModelService modelService: IModelService,
 +		@IStorageService private readonly libraryStorage: IStorageService,
++		@IContextViewService private readonly libraryGroupPopover: IContextViewService,
  	) {
  		super(parent, editorPartsView, groupsView, groupView, tabsModel, menuIds, breadcrumbsInHeader, useModernUITabs, contextMenuService, instantiationService, contextKeyService, keybindingService, notificationService, quickInputService, themeService, editorResolverService, hostService, menuService, modelService);
  
 +		this._register(onDidChangeLibraryTabGroups(() => this.redraw()));
 +		this._register(groupView.onWillMoveEditor(event => {
-+			const key = tabIdentity(event.editor);
++			const key = membershipKey(event.editor);
 +			if (key && event.target !== event.groupId && tabGroups(this.libraryStorage).groupFor(String(event.groupId), key)) {
 +				tabGroups(this.libraryStorage).transfer(String(event.groupId), String(event.target), key);
 +				saveTabGroups(this.libraryStorage);
@@ -1239,7 +1382,15 @@ index b67d48d0768..01bdb304125 100644
  
  		// Redraw tabs in the range of the move
  		this.forEachTab((editor, tabIndex, tabContainer, tabLabelWidget, tabLabel, tabActionBar) => {
-@@ -1288,6 +1305,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1025,6 +1042,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 		tabContainer.appendChild(tabFillContainer);
+ 		const tabConnectedEdgeContainer = $('.tab-connected-edge', { 'aria-hidden': true });
+ 		tabContainer.appendChild(tabConnectedEdgeContainer);
++		tabContainer.appendChild($('.library-group-outline', { 'aria-hidden': true }));
+ 		const tabDivider = $('.tab-divider', { 'aria-hidden': true });
+ 		tabContainer.appendChild(tabDivider);
+ 
+@@ -1288,6 +1306,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  		// Context menu
  		disposables.add(addDisposableListener(tab, EventType.CONTEXT_MENU, e => {
@@ -1247,7 +1398,16 @@ index b67d48d0768..01bdb304125 100644
  			EventHelper.stop(e, true);
  
  			const editor = this.tabsModel.getEditorByIndex(tabIndex);
-@@ -1450,7 +1468,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1411,7 +1430,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 					targetIndex++;
+ 				}
+ 
+-				this.onDrop(e, targetIndex, tabsContainer);
++				this.onDrop(e, targetIndex, tabsContainer, tab.dataset.libraryGroupId);
+ 			}
+ 		}));
+ 
+@@ -1450,7 +1469,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (isTab) {
  				dropTarget = this.computeDropTarget(e, tabIndex, element);
  			} else {
@@ -1258,24 +1418,91 @@ index b67d48d0768..01bdb304125 100644
  			}
  		} else {
  			dropTarget = undefined;
-@@ -1789,7 +1809,59 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1789,7 +1810,112 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		}
  	}
  
++	private editLibraryGroup(anchor: HTMLElement, pane: string, group: LibraryTabGroup): void {
++		const model = tabGroups(this.libraryStorage);
++		let input: HTMLInputElement;
++		let cancelName = false;
++		this.libraryGroupPopover.showContextView({
++			getAnchor: () => anchor,
++			render: container => {
++				const doc = container.ownerDocument;
++				const form = doc.createElement('div');
++				form.className = 'library-group-popover';
++				form.setAttribute('role', 'dialog');
++				form.setAttribute('aria-label', 'Edit tab group');
++				input = doc.createElement('input');
++				input.setAttribute('aria-label', 'Group name');
++				input.value = group.name;
++				form.append(input);
++				const palette = doc.createElement('div');
++				palette.className = 'library-group-palette';
++				form.append(palette);
++				for (const color of Object.keys(libraryGroupColors) as LibraryGroupColor[]) {
++					const button = doc.createElement('button');
++					button.title = color;
++					button.setAttribute('aria-label', color);
++					button.setAttribute('aria-pressed', String(color === (group.color ?? 'Blue')));
++					button.style.backgroundColor = libraryGroupColors[color];
++					button.onclick = () => {
++						model.update(pane, group.id, {color});
++						saveTabGroups(this.libraryStorage);
++						for (const child of palette.children) child.setAttribute('aria-pressed', String(child === button));
++					};
++					palette.append(button);
++				}
++				form.onkeydown = event => {
++					if (event.key === 'Escape' || (event.key === 'Enter' && event.target === input)) {
++						event.stopPropagation(); event.preventDefault();
++						cancelName = event.key === 'Escape';
++						this.libraryGroupPopover.hideContextView();
++						anchor.focus();
++					}
++				};
++				container.append(form);
++				return combinedDisposable(addDisposableListener(doc, EventType.POINTER_DOWN, event => {
++					if (!event.composedPath().includes(form)) this.libraryGroupPopover.hideContextView();
++				}, true), toDisposable(() => form.remove()));
++			},
++			focus: () => { input.focus(); input.select(); },
++			onHide: () => {
++				const name = input?.value.trim();
++				if (!cancelName && name && name !== group.name) {
++					model.update(pane, group.id, {name});
++					saveTabGroups(this.libraryStorage);
++				}
++			}
++		}, anchor.closest<HTMLElement>('.monaco-workbench') ?? undefined);
++	}
++
 +	private redrawLibraryTabGroup(editor: EditorInput, index: number, tab: HTMLElement): void {
 +		const pane = String(this.groupView.id);
 +		const model = tabGroups(this.libraryStorage);
-+		const key = tabIdentity(editor);
++		const key = membershipKey(editor);
 +		const group = key ? model.groupFor(pane, key) : undefined;
 +		const editors = this.tabsModel.getEditors(EditorsOrder.SEQUENTIAL);
-+		const previousKey = index > 0 ? tabIdentity(editors[index - 1]) : undefined;
++		const previousKey = index > 0 ? membershipKey(editors[index - 1]) : undefined;
 +		const first = !!group && (!previousKey || model.groupFor(pane, previousKey)?.id !== group.id);
++		const next = editors[index + 1];
++		tab.classList.toggle('library-group-first', first);
++		tab.classList.toggle('library-group-last', !!group && (!next || model.groupFor(pane, membershipKey(next))?.id !== group.id));
++		if (group) {
++			tab.dataset.libraryGroupId = group.id;
++			tab.style.setProperty('--library-group-color', libraryGroupColors[group.color ?? 'Blue']);
++		} else {
++			delete tab.dataset.libraryGroupId;
++			tab.style.removeProperty('--library-group-color');
++		}
 +		let header = tab.querySelector<HTMLButtonElement>(':scope > .library-tab-group');
 +		if (first && group) {
 +			if (!header) {
 +				header = document.createElement('button');
 +				header.className = 'library-tab-group';
 +				header.addEventListener('mousedown', e => e.stopPropagation());
++				header.addEventListener('dblclick', e => e.stopPropagation());
 +				header.addEventListener('mouseup', e => e.stopPropagation());
 +				header.addEventListener('keydown', e => { if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || e.key === ' ')) { e.stopPropagation(); } });
 +				header.addEventListener('click', e => { e.stopPropagation(); const id = header?.dataset.groupId; if (id) { model.toggle(pane, id); saveTabGroups(this.libraryStorage); } });
@@ -1284,27 +1511,13 @@ index b67d48d0768..01bdb304125 100644
 +					const id = header!.dataset.groupId;
 +					const selected = model.groups(pane).find(item => item.id === id);
 +					if (!selected) return;
-+					this.contextMenuService.showContextMenu({
-+						getAnchor: () => header!,
-+						getActions: () => [
-+							toAction({id:'library.renameGroup',label:'Rename group',run:async () => {
-+								const name = (await this.quickInputService.input({title:'Rename tab group',value:selected.name,validateInput:async value => value.trim() ? undefined : 'Enter a name'}))?.trim();
-+								if (name) { model.update(pane, selected.id, {name}); saveTabGroups(this.libraryStorage); }
-+							}}),
-+							toAction({id:'library.colorGroup',label:'Set group color',run:async () => {
-+								const colors = Object.keys(libraryGroupColors) as LibraryGroupColor[];
-+								const color = await this.quickInputService.pick(colors.map(label => ({label})), {title:'Set tab group color'});
-+								if (color) { model.update(pane, selected.id, {color:color.label}); saveTabGroups(this.libraryStorage); }
-+							}})
-+						]
-+					});
++					this.editLibraryGroup(header!, pane, selected);
 +				});
 +				tab.prepend(header);
 +			}
 +			header.dataset.groupId = group.id;
 +			header.textContent = group.name;
-+			header.style.backgroundColor = group.color ? libraryGroupColors[group.color] : '';
-+			header.style.color = group.color ? '#fff' : '';
++			header.title = [group.name, ...editors.filter(item => model.groupFor(pane, membershipKey(item))?.id === group.id).map(item => item.getName())].join('\n');
 +			header.setAttribute('aria-expanded', String(!group.collapsed));
 +			header.setAttribute('aria-label', `${group.name}, ${group.collapsed ? 'expand' : 'collapse'} tab group`);
 +		} else { header?.remove(); }
@@ -1318,7 +1531,7 @@ index b67d48d0768..01bdb304125 100644
  		const isTabSticky = this.tabsModel.isSticky(tabIndex);
  		const options = this.groupsView.partOptions;
  
-@@ -1851,6 +1923,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1851,6 +1977,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			description = tabLabel.description || '';
  		}
  
@@ -1330,16 +1543,16 @@ index b67d48d0768..01bdb304125 100644
  		if (tabLabel.ariaLabel) {
  			tabContainer.setAttribute('aria-label', tabLabel.ariaLabel);
  			// Set aria-description to empty string so that screen readers would not read the title as well
-@@ -1998,7 +2075,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1998,7 +2129,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Inactive: only show "Unlock" and secondary actions
  		else {
  			return {
 -				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID),
-+				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID || action.id === '_library.paneAdd' || action.id === '_library.paneMore'),
++				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID || action.id === '_library.paneAdd' || action.id === '_library.paneMore' || action.id === TOGGLE_MAXIMIZE_EDITOR_GROUP),
  				secondary: editorActions.secondary
  			};
  		}
-@@ -2485,10 +2562,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2485,10 +2616,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this.connectedTabOverflowEdge?.classList.toggle('connected-tab-adjacent-sticky', stickyTabsWidth > 0);
  
  		this.clearConnectedTabClipping();
@@ -1353,7 +1566,7 @@ index b67d48d0768..01bdb304125 100644
  			// DOM bounds reflect native scroll clamping before the custom scrollbar dimensions update.
  			const scrollLeft = tabsContainer.scrollLeft;
  			const tabsBounds = tabsContainer.getBoundingClientRect();
-@@ -2496,7 +2574,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2496,7 +2628,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			const scrollableBounds = tabsScrollbar.getDomNode().getBoundingClientRect();
  			const targetWindow = getWindow(activeTabFill);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-border', targetWindow.getComputedStyle(activeTab).getPropertyValue('--modern-ui-connected-tab-border'));
@@ -1362,7 +1575,42 @@ index b67d48d0768..01bdb304125 100644
  			overflowEdge.classList.toggle('connected-tab-square-left', edgeStyle.borderTopLeftRadius === '0px');
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-border', edgeStyle.borderTopColor);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-background', edgeStyle.backgroundImage);
-@@ -2848,6 +2926,18 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2749,13 +2881,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 		return !!findParentWithClass(element, 'action-item', 'tab');
+ 	}
+ 
+-	private async onDrop(e: DragEvent, targetTabIndex: number, tabsContainer: HTMLElement): Promise<void> {
++	private async onDrop(e: DragEvent, targetTabIndex: number, tabsContainer: HTMLElement, namedGroupId?: string): Promise<void> {
+ 		EventHelper.stop(e, true);
+ 
+ 		this.updateDropFeedback(tabsContainer, false, e, targetTabIndex);
+ 		tabsContainer.classList.remove('scroll');
+ 
+ 		let targetEditorIndex = this.tabsModel instanceof UnstickyEditorGroupModel ? targetTabIndex + this.groupView.stickyCount : targetTabIndex;
++		const namedGroup = namedGroupId ? tabGroups(this.libraryStorage).groups(String(this.groupView.id)).find(group => group.id === namedGroupId) : undefined;
+ 		const options: IEditorOptions = {
+ 			sticky: this.tabsModel instanceof StickyEditorGroupModel && this.tabsModel.stickyCount === targetEditorIndex,
+ 			index: targetEditorIndex
+@@ -2796,6 +2929,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 			if (Array.isArray(data) && data.length > 0) {
+ 				const sourceGroup = this.editorPartsView.getGroup(data[0].identifier.groupId);
+ 				if (sourceGroup) {
++					const moved: EditorInput[] = [];
+ 					for (const de of data) {
+ 						const editor = de.identifier.editor;
+ 
+@@ -2820,8 +2954,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 							sourceGroup.copyEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
+ 						}
+ 
++						if (this.groupView.contains(editor)) moved.push(editor);
+ 						targetEditorIndex++;
+ 					}
++					if (namedGroup) addGroupMembers(this.libraryStorage, this.groupView, namedGroup.id, namedGroup.name, moved);
+ 				}
+ 			}
+ 
+@@ -2848,6 +2984,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
  		}
  
@@ -1373,7 +1621,24 @@ index b67d48d0768..01bdb304125 100644
 +			try { resource = payload.length <= 20000 ? JSON.parse(payload) : undefined; } catch { resource = undefined; }
 +			if (resource && typeof resource === 'object' && ((resource.kind === 'chat' && (typeof resource.key === 'string' || typeof resource.draftId === 'string')) || (resource.kind === 'file' && typeof resource.path === 'string'))) {
 +				const column = this.groupsView.getGroups(GroupsOrder.GRID_APPEARANCE).indexOf(this.groupView) + 1;
-+				await this.instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('library.openResource', resource, column));
++				const key = resource.kind === 'chat' ? resource.key ? 'chat:' + resource.key : 'draft:' + resource.draftId : undefined;
++				const findChat = () => key && this.groupsView.getGroups(GroupsOrder.GRID_APPEARANCE)
++					.flatMap(pane => pane.getEditors(EditorsOrder.SEQUENTIAL).map(editor => ({editor,pane})))
++					.find(({editor}) => tabIdentity(editor) === key);
++				const existing = namedGroup && findChat();
++				if (!existing) {
++					const prior = new Set(this.groupView.getEditors(EditorsOrder.SEQUENTIAL));
++					await this.instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('library.openResource', resource, column));
++					if (namedGroup) {
++						const chat = findChat();
++						if (chat && chat.pane !== this.groupView) chat.pane.moveEditor(chat.editor, this.groupView, {pinned:true,index:targetEditorIndex});
++						const editor = chat ? chat.editor : this.groupView.activeEditor;
++						if (editor && (chat || !prior.has(editor))) addGroupMembers(this.libraryStorage, this.groupView, namedGroup.id, namedGroup.name, [editor]);
++					}
++				} else {
++					existing.pane.moveEditor(existing.editor, this.groupView, {pinned:true,index:targetEditorIndex});
++					addGroupMembers(this.libraryStorage, this.groupView, namedGroup!.id, namedGroup!.name, [existing.editor]);
++				}
 +				this.groupView.focus();
 +			}
 +		}
@@ -2160,6 +2425,19 @@ index 9c530bfbee3..adb243f696a 100644
  			}
  
  			// --- Global Actions (after layout so e.g. notification bell appears to the right of layout controls).
+diff --git a/src/vs/workbench/browser/workbench.contribution.ts b/src/vs/workbench/browser/workbench.contribution.ts
+index e94429e8cbf..74a55f9f23c 100644
+--- a/src/vs/workbench/browser/workbench.contribution.ts
++++ b/src/vs/workbench/browser/workbench.contribution.ts
+@@ -462,7 +462,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
+ 			'workbench.editor.doubleClickTabToToggleEditorGroupSizes': {
+ 				'type': 'string',
+ 				'enum': ['maximize', 'expand', 'off'],
+-				'default': 'expand',
++				'default': 'off',
+ 				'markdownDescription': localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'doubleClickTabToToggleEditorGroupSizes' }, "Controls how the editor group is resized when double clicking on a tab. This value is ignored when {0} is not set to {1}.", '`#workbench.editor.showTabs#`', '`multiple`'),
+ 				'enumDescriptions': [
+ 					localize('workbench.editor.doubleClickTabToToggleEditorGroupSizes.maximize', "All other editor groups are hidden and the current editor group is maximized to take up the entire editor area."),
 diff --git a/src/vs/workbench/common/editor/editorGroupModel.ts b/src/vs/workbench/common/editor/editorGroupModel.ts
 index 1e0507653bd..dc5a7afd956 100644
 --- a/src/vs/workbench/common/editor/editorGroupModel.ts
@@ -3213,6 +3491,25 @@ index 6740d6b6d72..a4c7cd124f2 100644
  }
  
  /**
+diff --git a/src/vs/workbench/contrib/webview/electron-browser/webviewElement.ts b/src/vs/workbench/contrib/webview/electron-browser/webviewElement.ts
+index 5246064170e..5abc09400ae 100644
+--- a/src/vs/workbench/contrib/webview/electron-browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/electron-browser/webviewElement.ts
+@@ -67,6 +67,14 @@ export class ElectronWebviewElement extends WebviewElement {
+ 
+ 		this._webviewMainService = ProxyChannel.toService<IWebviewManagerService>(mainProcessService.getChannel('webview'));
+ 
++		if (initInfo.providedViewType === 'library.audio') {
++			this._register(this.onMessage(({ message }) => {
++				if (message?.type === 'libraryAudioAutoplay' && this.extension?.id.value === 'library.library-code' && this.element?.isConnected) {
++					void this._webviewMainService.playLibraryAudio(this.findTarget, this.id).catch(onUnexpectedError);
++				}
++			}));
++		}
++
+ 		if (initInfo.options.enableFindWidget) {
+ 			this._register(this.onDidHtmlChange((newContent) => {
+ 				if ((this._findStarted || this._findSelectionRetained) && this._cachedHtmlContent !== newContent) {
 diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/vs/workbench/services/commands/common/commandService.ts
 index 9e38f1ff9d2..950f8d7011a 100644
 --- a/src/vs/workbench/services/commands/common/commandService.ts

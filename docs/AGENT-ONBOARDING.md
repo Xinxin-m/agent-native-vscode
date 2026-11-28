@@ -46,7 +46,7 @@ The Files sidebar uses registered file roots. Add only folders the user wants th
 
 Open Workspace settings, then **Accounts**. Existing signed-in native profiles are discovered locally. Connected accounts show verified provider identity; incomplete sign-ins remain separate.
 
-To add an account, choose **Connect account**, select Claude or Codex, and enter the account email. Finish the provider's login in the opened Terminal window, then choose **Check sign-in**. On a system without native Terminal integration, run the exact setup command shown by the interface as the intended user. Credentials stay in the provider's native credential stores and profile directories.
+To add an account, choose **Add account**, select Claude or Codex, and follow the provider's sign-in. Use **Continue in browser** when offered. If the app shows a setup command instead, run that command as the intended user. Credentials stay in the provider's native credential stores and profile directories.
 
 Each extra account uses its own Claude or Codex profile directory. Keep these directories private. Use the profile ID returned by the account APIs when configuring routing. A provider's internal user UUID is a different identity and cannot substitute for a configured profile ID.
 
@@ -55,6 +55,8 @@ Existing sessions resume with their native provider, host, and owner profile. Ch
 ## Optional setup and development
 
 Read `./install.sh --help` before installing session hooks, an agent skill, or a login service. These actions change the user's native client configuration. Verify the installed refresh path stays parse-only unless the user opts into model labeling. Service installation is optional; `./run.sh` works directly from a terminal.
+
+For optional account pooling and reusable report or slide skills, follow the [account setup](../README.md#connect-claude-and-codex-accounts) and [skills](../README.md#skills) sections. Install only the integrations and skills the user chooses, and leave existing skill folders in place.
 
 Rebuild the frontend only when source changes require it:
 

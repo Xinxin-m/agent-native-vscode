@@ -3,7 +3,8 @@ name: chat-dashboard
 description: Install and operate a local Library Workspace and keep its data private.
 ---
 
-Read {{TOOL_ROOT}}/../README.md and {{TOOL_ROOT}}/../docs/AGENT-ONBOARDING.md.
+From the Library checkout, read README.md and docs/AGENT-ONBOARDING.md.
+In a locally installed copy of this skill, the app directory is {{TOOL_ROOT}}.
 Preserve existing private configuration, transcripts and curated projects.
 Use Python 3.11+ and parse-only indexing for installation. Automatic model labeling requires explicit user opt-in.
 Do not send paid chat messages, stop sessions, delete transcripts, or expose the local server publicly during installation QA.

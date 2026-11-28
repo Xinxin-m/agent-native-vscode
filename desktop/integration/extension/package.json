@@ -28,9 +28,18 @@
   "contributes": {
     "commands": [
       {
+        "command": "library.openAudioFile",
+        "title": "Open Audio File…",
+        "category": "Library"
+      },
+      {
         "command": "library.new",
         "title": "Library: New Conversation",
         "icon": "$(add)"
+      },
+      {
+        "command": "library.newNote",
+        "title": "Library: Create new note"
       },
       {
         "command": "library.openChat",
@@ -382,6 +391,59 @@
       "explorer.incrementalNaming": "simple"
     },
     "customEditors": [
+      {
+        "viewType": "library.audio",
+        "displayName": "Audio Player",
+        "selector": [
+          {"filenamePattern": "*.3ga"},
+          {"filenamePattern": "*.8svx"},
+          {"filenamePattern": "*.aac"},
+          {"filenamePattern": "*.ac3"},
+          {"filenamePattern": "*.adts"},
+          {"filenamePattern": "*.aif"},
+          {"filenamePattern": "*.aifc"},
+          {"filenamePattern": "*.aiff"},
+          {"filenamePattern": "*.alac"},
+          {"filenamePattern": "*.amr"},
+          {"filenamePattern": "*.ape"},
+          {"filenamePattern": "*.au"},
+          {"filenamePattern": "*.caf"},
+          {"filenamePattern": "*.dff"},
+          {"filenamePattern": "*.dsf"},
+          {"filenamePattern": "*.dts"},
+          {"filenamePattern": "*.eac3"},
+          {"filenamePattern": "*.flac"},
+          {"filenamePattern": "*.it"},
+          {"filenamePattern": "*.m4a"},
+          {"filenamePattern": "*.m4b"},
+          {"filenamePattern": "*.m4r"},
+          {"filenamePattern": "*.mka"},
+          {"filenamePattern": "*.mlp"},
+          {"filenamePattern": "*.mp2"},
+          {"filenamePattern": "*.mp3"},
+          {"filenamePattern": "*.mpc"},
+          {"filenamePattern": "*.oga"},
+          {"filenamePattern": "*.ogg"},
+          {"filenamePattern": "*.oma"},
+          {"filenamePattern": "*.opus"},
+          {"filenamePattern": "*.ra"},
+          {"filenamePattern": "*.s3m"},
+          {"filenamePattern": "*.shn"},
+          {"filenamePattern": "*.snd"},
+          {"filenamePattern": "*.spx"},
+          {"filenamePattern": "*.tak"},
+          {"filenamePattern": "*.thd"},
+          {"filenamePattern": "*.tta"},
+          {"filenamePattern": "*.voc"},
+          {"filenamePattern": "*.wav"},
+          {"filenamePattern": "*.wave"},
+          {"filenamePattern": "*.weba"},
+          {"filenamePattern": "*.wma"},
+          {"filenamePattern": "*.wv"},
+          {"filenamePattern": "*.xm"}
+        ],
+        "priority": "default"
+      },
       {
         "viewType": "library.markdown",
         "displayName": "Rendered Markdown",

@@ -31,6 +31,8 @@
         "command": "library.open",
         "title": "Library: Open Chat"
       },
+      {"command":"library.newNote","title":"Library: Create new note","icon":"$(add)"},
+      {"command":"library.livePreview","title":"Library: Open document preview","icon":"$(open-preview)"},
       {
         "command": "library.openProjectMap",
         "title": "Library: Open Project Map"
@@ -64,6 +66,10 @@
       }
     },
     "menus": {
+      "editor/title": [
+        {"command":"library.newNote","when":"activeWebviewPanelId == libraryChat","group":"navigation"},
+        {"command":"library.livePreview","when":"resourceScheme == file && (editorLangId == markdown || editorLangId == html)","group":"navigation"}
+      ],
       "editor/title/context": [
         {
           "command": "library.copy.reference",

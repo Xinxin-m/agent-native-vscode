@@ -64,7 +64,18 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
  const html=/\.html?$/i.test(uri.path);
  const file=metadata?.path ? metadata : {name:path.basename(uri.path),path:uri.fsPath,host_id:'mac'};
  const loader=await createAssetLoader({uri,...services});
- const assets=Object.create(null);
+ const localFile=uri.scheme==='file'?uri.fsPath:null;
+ const {pastedImageUri,savePastedImage}=require('./pasted-image.cjs');
+ async function markdownAssets(content){
+  const result=Object.create(null);
+  let remaining=32*1024*1024;
+  for(const src of new Set(markdownImageSources(content))){
+   const value=await loader.image(src)||await pastedImageUri(localFile,src,remaining);
+   if(value){result[src]=value;remaining-=value.length;}
+   if(remaining<=0)break;
+  }
+  return result;
+ }
  const readDisk=async()=>new TextDecoder('utf-8',{fatal:true}).decode(
   await services.bytes('/api/files/content?'+new URLSearchParams(target))
  );
@@ -78,10 +89,7 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
   if(document.isDirty) throw Error('Save the source editor’s pending changes before opening rendered editing.');
  }
  if (!shared&&!document.isDirty)local.observe(text);
- if (!html) for (const src of markdownImageSources(text)) {
-  const value=await loader.image(src);
-  if (value) assets[src]=value;
- }
+ const assets=html?{}:await markdownAssets(text);
  const readOnly=shared?!metadata.document_editable:uri.scheme!=='file'||vscode.workspace.fs.isWritableFileSystem(uri.scheme)===false;
  const nonce=randomBytes(24).toString('base64');
  const media=vscode.Uri.joinPath(context.extensionUri,'media');
@@ -110,6 +118,10 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
     return refresh(true);
    }
    case 'preview-network':preview?.network(m.enabled===true);return true;
+   case 'paste-image':{
+    if(readOnly||html)throw Error('This document does not accept pasted images.');
+    return savePastedImage(localFile,m.mime,m.data);
+   }
    case 'asset':{
     if(typeof m.value!=='string'||m.value.length>2*1024*1024) throw Error('Invalid document asset');
     if(m.kind==='image')return loader.image(m.value);
@@ -201,8 +213,7 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
    ownVersions=new Set([nextVersion]);editEpoch++;
   }
   version=nextVersion;text=fresh;
-  const assets=Object.create(null);
-  if(!html)for(const src of markdownImageSources(text)){const image=await loader.image(src);if(image)assets[src]=image;}
+  const assets=html?{}:await markdownAssets(text);
   await panel.webview.postMessage({type:'review-update',version,text,assets,force});
  }
  let checking=false;
