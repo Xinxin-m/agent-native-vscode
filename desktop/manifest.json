@@ -137,7 +137,7 @@
   "integration/extension/tab-cleanup.cjs": "d2a1fa91a2ffea687f23df7844174b713fed72fc60279647f6b348f9a57b5982",
   "integration/extension/tab-project-groups.cjs": "ea44cba45304d4bb369ed0e987c9d19587ba2867207fe64988bdee8d60a90037",
   "integration/extension/tab-title.cjs": "f9e647f962647af52f887ce840c8c2f0ae91d7a9938fd2145cf99db048832c52",
-  "integration/extension/test/activitybar-autohide.test.cjs": "5b4211bde8417643a0a8f1b38cda5118372eb7ced153862a2b962d2e45986d90",
+  "integration/extension/test/activitybar-autohide.test.cjs": "da759c8cdd6339d2be38486c6d3cfcf7ba65a679c81b514a4a0508a0e5fd7f5f",
   "integration/extension/test/advanced-editor.test.cjs": "15d8a40c99053a6807e34f472e4fce58faf1aa40ee664fb8d7fb0cd3dbd8ad26",
   "integration/extension/test/agent-tabs.test.cjs": "6dc961cb22dbb56a940cc1c8e9babc774cf06e284f5052b53bde6e1ff42f119a",
   "integration/extension/test/audio.test.cjs": "434e8622272d8b8f570d5fee312d8df763d18a6afced2e9982d6400c42249fac",
@@ -404,7 +404,7 @@
   "integration/ui/tsconfig.json": "d2d96e60e4b6fc98b287cbce45b44e1593db243b8b20409ab4f6e6c5555dda20",
   "integration/ui/vite.config.ts": "9b77bd4fb87d8edf8a06df28f65ff9990c5e3255fe6706e29caed28720e71639",
   "integration/variants.py": "8b42a8fc95cd10d9eb557c84bd3d87f1a09b0680f6c435052bf6fb25730a591d",
-  "native-additions/src/vs/workbench/browser/parts/activitybar/libraryAutoHide.ts": "ddc476873f7e6b1fea0e7975acb6762427a4910e0c120fff3d9fadd81398259b",
+  "native-additions/src/vs/workbench/browser/parts/activitybar/libraryAutoHide.ts": "3493c809e4b9e59b21f660208fc7adcfeb1f9d24816c18f77fd1110814243157",
   "native-additions/src/vs/workbench/browser/parts/editor/libraryChatIdentity.ts": "f450125f321fb6d3b438eca290478ca1319eb199f072a648cd00ac963a7e7b13",
   "native-additions/src/vs/workbench/browser/parts/editor/libraryPaneArrangement.ts": "a3b1eff09a016bf75db2ccce7663df3678476d9e1c361fe10590bae6e97f7d7a",
   "native-additions/src/vs/workbench/browser/parts/editor/libraryTabGroupModel.ts": "23db5df232ea56ac4dcec99f95b1d20caa1e75db2fa409ac0faf2b855f10a114",
@@ -413,5 +413,5 @@
   "native-additions/src/vs/workbench/contrib/webview/browser/libraryDragSource.ts": "7b4580989bdd8d6fccbb3651ae4046fdcdea1b16abb80556ce4b4b3adcf83fb6",
   "upstream-LICENSE.txt": "cce33203a80863c22499035b1cfb6aba5df5f02e4ea2669cf5bc5730c1864236",
   "upstream-ThirdPartyNotices.txt": "51b3fd6b279f33c324ba7d32ed9f8849bb51cc2d7c61eaf13c2e8eba5efdd523",
-  "upstream.patch": "7d663435e3faa17439268a2ce261245e4ead74d2c451dccc7724b93193f15f30"
+  "upstream.patch": "0d7e677c8eb39ad92ec6a76ae96b4eae7e6e457d416e6edde8cbb57a8716eb5b"
 }

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/** Pointer position, not CSS :hover, owns visibility while the bar animates. */
+/** Pointer position owns visibility as the grid adds or removes the rail's column. */
 export class LibraryAutoHide {
 	private shown = false;
 	private disposed = false;
@@ -44,7 +44,7 @@ export class LibraryAutoHide {
 			return;
 		}
 		const next = this.shown
-			? (this.protected || (this.x >= 0 && this.x <= this.width() + 40) ? undefined : 'hide')
+			? (this.protected || (this.x >= 0 && this.x < this.width()) ? undefined : 'hide')
 			: (this.x >= 0 && this.x <= 6 ? 'show' : undefined);
 		if (next === this.pending) { return; } // Outside motion must not restart the continuous-outside delay.
 		this.stopTimer();

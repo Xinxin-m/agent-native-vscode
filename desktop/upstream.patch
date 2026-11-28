@@ -348,7 +348,7 @@ index 2e7e9e7cb31..8fad7e43c51 100644
  		}
  	}
 diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
-index ae0a09c34ce..a3254e4a618 100644
+index ae0a09c34ce..417d5da4cb0 100644
 --- a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
 +++ b/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
 @@ -4,6 +4,7 @@
@@ -389,23 +389,25 @@ index ae0a09c34ce..a3254e4a618 100644
  
 -	get minimumWidth(): number { return this.baseWidth + this.floatingHorizontalGutter; }
 -	get maximumWidth(): number { return this.baseWidth + this.floatingHorizontalGutter; }
-+	get minimumWidth(): number { return this.autoHide ? 0 : this.baseWidth + this.floatingHorizontalGutter; }
-+	get maximumWidth(): number { return this.autoHide ? 0 : this.baseWidth + this.floatingHorizontalGutter; }
++	get minimumWidth(): number { return this.autoHide && !this.autoHideRevealed ? 0 : this.baseWidth + this.floatingHorizontalGutter; }
++	get maximumWidth(): number { return this.minimumWidth; }
  	readonly minimumHeight: number = 0;
  	readonly maximumHeight: number = Number.POSITIVE_INFINITY;
  
-@@ -179,6 +182,10 @@ export class ActivitybarPart extends Part {
+@@ -179,6 +182,12 @@ export class ActivitybarPart extends Part {
  	private _isCompact: boolean;
  	private activeWindowId: number | undefined;
  
-+	// Library Code: `library.iconBar: autoHide` takes the bar out of the layout and slides it over the content.
++	// Library Code: auto-hide reserves a grid column only while the icon rail is visible.
 +	private autoHide = false;
++	private autoHideRevealed = false;
++	private revealForFocus: (() => void) | undefined;
 +	private readonly autoHideListeners = this._register(new MutableDisposable<DisposableStore>());
 +
  	constructor(
  		private readonly location: ViewContainerLocation,
  		private readonly paneCompositePart: IPaneCompositePart,
-@@ -192,8 +199,14 @@ export class ActivitybarPart extends Part {
+@@ -192,8 +201,14 @@ export class ActivitybarPart extends Part {
  		super(Parts.ACTIVITYBAR_PART, { hasTitle: false }, themeService, storageService, layoutService);
  
  		this._isCompact = this.configurationService.getValue<boolean>(LayoutSettings.ACTIVITY_BAR_COMPACT) ?? false;
@@ -420,7 +422,7 @@ index ae0a09c34ce..a3254e4a618 100644
  			if (e.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_COMPACT)) {
  				this._isCompact = this.configurationService.getValue<boolean>(LayoutSettings.ACTIVITY_BAR_COMPACT) ?? false;
  				this.updateCompactStyle();
-@@ -245,6 +258,88 @@ export class ActivitybarPart extends Part {
+@@ -245,6 +260,106 @@ export class ActivitybarPart extends Part {
  		}
  	}
  
@@ -434,6 +436,7 @@ index ae0a09c34ce..a3254e4a618 100644
 +		element.classList.toggle('library-autohide', this.autoHide);
 +		if (!this.autoHide) {
 +			this.autoHideListeners.clear();
++			this.autoHideRevealed = false;
 +			element.classList.remove('library-revealed');
 +			return;
 +		}
@@ -441,34 +444,40 @@ index ae0a09c34ce..a3254e4a618 100644
 +			return;
 +		}
 +
-+		// Webviews have a separate event loop. Order their translated coordinates with native moves,
-+		// and keep the revealed bar stable while it slides underneath a stationary pointer.
++		// Webviews have a separate event loop. Order translated coordinates with native moves.
 +		const store = new DisposableStore();
-+		const edge = append(this.layoutService.mainContainer, $('.library-iconbar-edge'));
-+		const controller = new LibraryAutoHide(() => element.offsetWidth || this.baseWidth,
-+			shown => element.classList.toggle('library-revealed', shown));
++		const controller = new LibraryAutoHide(() => this.baseWidth + this.floatingHorizontalGutter, shown => {
++			this.autoHideRevealed = shown;
++			element.classList.toggle('library-revealed', shown);
++			this._onDidChange.fire(undefined);
++		});
 +		const document = element.ownerDocument;
++		const fromEdge = (x: number) => this.layoutService.getSideBarPosition() === Position.RIGHT ? mainWindow.innerWidth - x : x;
 +		let pointerOnBar = false;
 +		let popupOriginOnBar = false;
 +		let dragging = false;
 +		let nativeMenuOpen = false;
++		let keyboardFocus = true;
++		let windowFocused = true;
 +		const ownedPopups = new Set<Element>();
 +		const popupSelector = '.context-view .monaco-menu-container, .context-view .monaco-menu, .monaco-hover, .monaco-tooltip, [role="tooltip"]';
 +		let previousPopups = new Set<Element>(document.querySelectorAll(popupSelector));
 +		const visible = (node: Element) => node.isConnected && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
++		const hasKeyboardFocus = () => windowFocused && keyboardFocus && isAncestorOfActiveElement(element);
 +		const protect = () => {
 +			for (const node of ownedPopups) { if (!visible(node)) { ownedPopups.delete(node); } }
-+			controller.protect(isAncestorOfActiveElement(element), dragging || nativeMenuOpen || ownedPopups.size > 0);
++			controller.protect(hasKeyboardFocus(), windowFocused && (dragging || nativeMenuOpen || ownedPopups.size > 0));
 +		};
++		this.revealForFocus = () => { keyboardFocus = true; protect(); };
 +		const contextMenus = this.instantiationService.invokeFunction(accessor => accessor.get(IContextMenuService));
 +		store.add(contextMenus.onDidShowContextMenu(() => {
-+			if (pointerOnBar || popupOriginOnBar || isAncestorOfActiveElement(element)) { nativeMenuOpen = true; protect(); }
++			if (pointerOnBar || popupOriginOnBar || hasKeyboardFocus()) { nativeMenuOpen = true; protect(); }
 +		}));
 +		store.add(contextMenus.onDidHideContextMenu(() => { nativeMenuOpen = false; popupOriginOnBar = false; protect(); }));
 +		const observer = new mainWindow.MutationObserver(() => {
 +			const current = new Set<Element>(Array.from(document.querySelectorAll(popupSelector)).filter(visible));
 +			for (const node of current) {
-+				if (!previousPopups.has(node) && visible(node) && (pointerOnBar || popupOriginOnBar || isAncestorOfActiveElement(element))) {
++				if (!previousPopups.has(node) && (pointerOnBar || popupOriginOnBar || hasKeyboardFocus())) {
 +					ownedPopups.add(node);
 +					popupOriginOnBar = false;
 +				}
@@ -481,35 +490,46 @@ index ae0a09c34ce..a3254e4a618 100644
 +		store.add(addDisposableListener(document, 'mousemove', (event: MouseEvent) => {
 +			pointerOnBar = event.target instanceof mainWindow.Node && element.contains(event.target);
 +			if (!pointerOnBar) { popupOriginOnBar = false; }
-+			controller.pointer(event.clientX, stamp(event));
++			controller.pointer(fromEdge(event.clientX), stamp(event));
 +			protect();
 +		}, true));
 +		store.add(addDisposableListener(mainWindow, 'vscode-webview-mouse-activity', (event: CustomEvent<{ clientX?: number; timestamp?: number }>) => {
 +			if (Number.isFinite(event.detail.clientX) && Number.isFinite(event.detail.timestamp)) {
-+				if (controller.pointer(event.detail.clientX!, event.detail.timestamp!)) { pointerOnBar = false; popupOriginOnBar = false; }
++				if (controller.pointer(fromEdge(event.detail.clientX!), event.detail.timestamp!)) { pointerOnBar = false; popupOriginOnBar = false; }
 +			}
 +		}));
 +		store.add(addDisposableListener(document, 'mouseleave', (event: MouseEvent) => { pointerOnBar = false; popupOriginOnBar = false; controller.leave(stamp(event)); }));
-+		store.add(addDisposableListener(mainWindow, 'blur', (event: Event) => controller.leave(stamp(event))));
++		store.add(addDisposableListener(mainWindow, 'blur', (event: Event) => {
++			windowFocused = pointerOnBar = popupOriginOnBar = dragging = nativeMenuOpen = false;
++			ownedPopups.clear();
++			controller.leave(stamp(event));
++			protect();
++		}));
++		store.add(addDisposableListener(mainWindow, 'focus', () => { windowFocused = true; protect(); }));
 +		store.add(addDisposableListener(document, 'focusin', protect, true));
 +		store.add(addDisposableListener(document, 'focusout', () => { queueMicrotask(protect); }, true));
-+		for (const type of ['pointerdown', 'contextmenu']) {
-+			store.add(addDisposableListener(document, type, (event: Event) => { popupOriginOnBar = event.target instanceof mainWindow.Node && element.contains(event.target); }, true));
-+		}
++		store.add(addDisposableListener(document, 'keydown', () => { keyboardFocus = true; protect(); }, true));
++		const recordPopupOrigin = (event: Event) => { popupOriginOnBar = event.target instanceof mainWindow.Node && element.contains(event.target); };
++		store.add(addDisposableListener(document, 'contextmenu', recordPopupOrigin, true));
++		store.add(addDisposableListener(document, 'pointerdown', (event: Event) => {
++			keyboardFocus = false;
++			recordPopupOrigin(event);
++			protect();
++		}, true));
 +		for (const type of ['dragstart', 'drag']) {
 +			store.add(addDisposableListener(mainWindow, type, () => { dragging = true; protect(); }, true));
 +		}
 +		for (const type of ['dragend', 'drop']) {
 +			store.add(addDisposableListener(mainWindow, type, () => { dragging = false; protect(); }, true));
 +		}
-+		store.add(toDisposable(() => { observer.disconnect(); controller.dispose(); edge.remove(); }));
++		store.add(toDisposable(() => { observer.disconnect(); controller.dispose(); this.revealForFocus = undefined; }));
 +		this.autoHideListeners.value = store;
 +	}
 +
  	private recreateCompositeBar(): void {
  		if (!this.content || !this.compositeBar.value) {
  			return;
-@@ -298,6 +393,7 @@ export class ActivitybarPart extends Part {
+@@ -298,6 +413,7 @@ export class ActivitybarPart extends Part {
  		this.content = append(this.element, $('.content'));
  
  		this.updateCompactStyle();
@@ -517,51 +537,37 @@ index ae0a09c34ce..a3254e4a618 100644
  
  		if (this.layoutService.isVisible(Parts.ACTIVITYBAR_PART)) {
  			this.show();
-@@ -377,6 +473,9 @@ export class ActivitybarPart extends Part {
+@@ -320,6 +436,7 @@ export class ActivitybarPart extends Part {
+ 
+ 	focus(): void {
+ 		this.compositeBar.value?.focus();
++		this.revealForFocus?.();
  	}
  
- 	override layout(width: number, height: number): void {
-+		if (this.autoHide) {
-+			width = this.baseWidth; // the grid gives it no width; the bar still draws at full size
-+		}
- 		super.layout(width, height, 0, 0);
+ 	override updateStyles(): void {
+@@ -384,7 +501,8 @@ export class ActivitybarPart extends Part {
+ 		}
  
- 		if (!this.content) {
+ 		const { top, bottom } = this.getFloatingGutters();
+-		const contentWidth = Math.max(0, width - this.floatingHorizontalGutter);
++		// Keep the composites laid out while clipped so keyboard focus can reveal them from startup.
++		const contentWidth = this.autoHide && width === 0 ? this.baseWidth : Math.max(0, width - this.floatingHorizontalGutter);
+ 		const contentHeight = Math.max(0, height - top - bottom);
+ 
+ 		// Layout contents
 diff --git a/src/vs/workbench/browser/parts/activitybar/media/activitybarpart.css b/src/vs/workbench/browser/parts/activitybar/media/activitybarpart.css
-index a3d1701f9a5..34e85902ca9 100644
+index a3d1701f9a5..9220fe3643c 100644
 --- a/src/vs/workbench/browser/parts/activitybar/media/activitybarpart.css
 +++ b/src/vs/workbench/browser/parts/activitybar/media/activitybarpart.css
-@@ -77,3 +77,31 @@
+@@ -77,3 +77,9 @@
  	width: 100%;
  	height: 35px;
  }
 +
-+/* Library Code: auto-hidden icon bar slides over the content without taking layout width */
-+.monaco-workbench .part.activitybar.library-autohide {
-+	position: relative;
-+	z-index: 40;
-+	transform: translateX(calc(-100% - 8px));
-+	transition: transform 120ms ease-out;
-+}
-+
-+.monaco-workbench .part.activitybar.library-autohide.library-revealed {
-+	transform: none;
-+	box-shadow: var(--vscode-shadow-md);
-+}
-+
-+.monaco-workbench > .library-iconbar-edge {
-+	position: absolute;
-+	top: 0;
-+	bottom: 0;
-+	left: 0;
-+	width: 6px;
-+	z-index: 41;
-+}
-+
-+@media (prefers-reduced-motion: reduce) {
-+	.monaco-workbench .part.activitybar.library-autohide {
-+		transition: none;
-+	}
++/* The hidden rail takes no grid space but remains reachable by keyboard. */
++.monaco-workbench .part.activitybar.library-autohide:not(.library-revealed) {
++	clip-path: inset(100%);
++	pointer-events: none;
 +}
 diff --git a/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts b/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts
 index 19346c2741b..cec4b6c16d6 100644
