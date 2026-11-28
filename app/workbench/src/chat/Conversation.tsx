@@ -35,7 +35,7 @@ import './resumeCost.js';
 import './picker.css';
 import {useChatActivity,markChatViewed} from '../state/activity';
 import {groupToolEvents,activityEvents,sessionStatus} from './toolEvents';
-import {liveSegments,runView} from './runView';
+import {liveSegments,mergeCodexMessages,runView} from './runView';
 import {fetchQueue,queueAction,queueFromEvents,pendingItems,queueSupported,queueLabel,withSending,withoutItem,type Queue,type QueueItem} from './runQueue';
 import {steeringOutcome} from './steering';
 import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
@@ -142,7 +142,8 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  function editItem(item:QueueItem){if(conversations.get(id).text.trim())return;conversations.hydrate(id,{text:item.text});setEditingItem(item.id);setFolded(false);input.current?.focus()}
  async function queueItem(action:string,item:QueueItem){try{const result=await queueAction(action,{key:sharedKey,item_id:item.id});if(!result)return;setQueue(result.queue);if(action==='cancel')returnToDraft(result.item);if(result.run){ingestRun(result.run,[]);conversations.accepted(id,result.run)}}catch(e){patch({error:message(e)});void fetchQueue(sharedKey).then(v=>{if(v)setQueue(v)})}}
  function foldOnScroll(){const el=scroll.current;if(!el)return;if(wb.preferences.foldComposer===false)return setFolded(false);const gap=el.scrollHeight-el.scrollTop-el.clientHeight;if(gap>el.clientHeight/3&&!composerArea.current?.contains(document.activeElement))setFolded(true);else if(gap<el.clientHeight/8)setFolded(false)}
- const turns=state.forkSourceKey?(chat?.turns||[]).slice(0,(state.forkThroughTurn??-1)+1):chat?.turns||[];
+ const indexedTurns=state.forkSourceKey?(chat?.turns||[]).slice(0,(state.forkThroughTurn??-1)+1):chat?.turns||[];
+ const turns=run.run.provider==='codex'&&!state.forkSourceKey?mergeCodexMessages(indexedTurns,run.events,run.run.session_id,run.run.created_at):indexedTurns;
  const submitted=submittedMessages(turns,state.sent,run.run,run.events,state.steering),waitingSteers=submitted.filter((s:any)=>s.requestId&&s.delivery&&!s.resend);
  const handoffTitle=run.run.handoff&&(!chat||chat.key!==run.run.key)?run.run.title:undefined;
  const pendingTitle=handoffTitle||(!chat&&!known.title&&resource.draftId?run.run.title:undefined);

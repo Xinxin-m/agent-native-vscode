@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {runView,runThinking,liveSegments} from './runView';
+import {runView,runThinking,liveSegments,mergeCodexMessages} from './runView';
 import {submittedMessages} from './sharedRuns';
 import {runOutput} from '../state/runs';
 const e=(seq:number,event:string,data:any)=>({seq,event,data});
@@ -91,4 +91,21 @@ it('shows later live root progress beside earlier completed summaries and ignore
   event(3,'item/reasoning/summaryTextDelta',{threadId:'child',itemId:'c',delta:'Child.'}),
   event(4,'item/reasoning/summaryTextDelta',{threadId:'root',itemId:'b',delta:'Next.'})];
  expect(runThinking(events,'root')).toBe('First.\n\nNext.');
+});
+
+
+it('restores a streamed Codex progress item interrupted by a follow-up',()=>{
+ const event=(seq:number,method:string,params:any)=>({...e(seq,'provider_event',{event:{method,params}}),ts:'2026-11-28T19:00:0'+seq+'Z'});
+ const t=(second:number)=>'2026-11-28T19:00:0'+second+'Z';
+ const turns=[{role:'user',text:'Go',ts:t(0)},{role:'user',text:'Also check this',ts:t(3)},{role:'assistant',channel:'commentary',text:'Found it.',ts:t(6)}];
+ const events=[
+  event(1,'item/started',{threadId:'root',item:{id:'a',type:'agentMessage',phase:'commentary'}}),
+  {...e(2,'delta',{item_id:'a',text:'I’m checking.'}),ts:t(2)},
+  event(4,'item/started',{threadId:'child',item:{id:'child-a',type:'agentMessage',phase:'commentary'}}),
+  {...e(5,'delta',{item_id:'b',text:'Found it.'}),ts:t(5)},
+  event(6,'item/completed',{threadId:'root',item:{id:'b',type:'agentMessage',phase:'commentary',text:'Found it.'}}),
+ ];
+ const merged=mergeCodexMessages(turns,events,'root',t(0));
+ expect(merged.map(turn=>turn.text)).toEqual(['Go','I’m checking.','Also check this','Found it.']);
+ expect(runView(merged,events,'Found it.',t(0),'root').answer).toBe('');
 });

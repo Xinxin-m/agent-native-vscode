@@ -36,7 +36,7 @@ import {commandCatalog,commandName,matchingCommands,slashQuery,type SlashCommand
 import {SlashPicker} from './SlashPicker';
 import {useChatActivity,markChatViewed} from '../state/activity';
 import {groupToolEvents,activityEvents,sessionStatus} from './toolEvents';
-import {liveSegments,runView} from './runView';
+import {liveSegments,mergeCodexMessages,runView} from './runView';
 import {fetchQueue,queueAction,queueFromEvents,pendingItems,queueSupported,queueLabel,withSending,withoutItem,type Queue,type QueueItem} from './runQueue';
 import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
 import {firstLine,isPrompt,stickyPromptIndex,userPrompts} from './userPrompts';
@@ -147,7 +147,8 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const remoteTurnSeq=run.events.filter(e=>e.event==='remote_turn_done').at(-1)?.seq;
  useEffect(()=>{if(remoteTurnSeq){setReload(v=>v+1);void wb.refresh().catch(()=>{})}},[remoteTurnSeq]);
  useEffect(()=>{const outside=(e:PointerEvent)=>{if(!input.current?.closest('.chat-draft-wrap')?.contains(e.target as Node))setSlashDismissed(true)};document.addEventListener('pointerdown',outside,true);return()=>document.removeEventListener('pointerdown',outside,true)},[]);
- const turns=state.forkSourceKey?(chat?.turns||[]).slice(0,(state.forkThroughTurn??-1)+1):chat?.turns||[];
+ const indexedTurns=state.forkSourceKey?(chat?.turns||[]).slice(0,(state.forkThroughTurn??-1)+1):chat?.turns||[];
+ const turns=run.run.provider==='codex'&&!state.forkSourceKey?mergeCodexMessages(indexedTurns,run.events,run.run.session_id,run.run.created_at):indexedTurns;
  const submitted=submittedMessages(turns,state.sent,run.run,run.events,state.steering),waitingSteers=submitted.filter((s:any)=>s.requestId&&s.delivery&&!s.resend);
  const handoffTitle=run.run.handoff&&(!chat||chat.key!==run.run.key)?run.run.title:undefined;
  const pendingTitle=handoffTitle||(!chat&&!known.title&&resource.draftId?run.run.title:undefined);

@@ -32,6 +32,49 @@ export function runThinking(events:RunEvent[],rootId?:string){
  }
  return Array.from(blocks.values(),value=>Array.isArray(value)?value.join('\n\n'):value).filter(Boolean).join('\n\n').trim();
 }
+// Codex can stream a message and then accept a steer before sending item/completed.
+// The journal still has the text even when the broker snapshot and native history omit it.
+export function mergeCodexMessages(turns:any[],events:RunEvent[],rootId?:string,runStart?:string){
+ const items=new Map<string,{text:string;ts?:string;channel?:string;completed?:boolean}>();
+ for(const entry of events){
+  if(entry.event==='delta'&&entry.data?.item_id){
+   const item=items.get(entry.data.item_id);
+   if(item&&!item.completed)item.text+=entry.data.text||'';
+   continue;
+  }
+  if(entry.event!=='provider_event')continue;
+  const event=entry.data?.event,params=event?.params,record=params?.item;
+  if(!['item/started','item/completed'].includes(event?.method)||record?.type!=='agentMessage'||!record.id||
+     (rootId&&params.threadId!==rootId))continue;
+  const item=items.get(record.id)||{text:'',ts:entry.ts};
+  if(record.phase)item.channel=record.phase;
+  if(event.method==='item/completed'){
+   if(record.text)item.text=record.text;
+   item.completed=true;
+  }
+  items.set(record.id,item);
+ }
+ if(!items.size)return turns;
+ const normalize=(text:string)=>text.replace(/\s+/g,'').trim(),start=Date.parse(runStart||'');
+ const indexed=turns.filter(turn=>turn.role==='assistant'&&turn.channel!=='analysis'&&
+  !(Date.parse(turn.ts||'')<start-1000));
+ const merged=turns.slice();
+ for(const item of items.values()){
+  const text=normalize(item.text);
+  if(!text)continue;
+  const match=indexed.findIndex(turn=>{
+   const saved=normalize(String(turn.text||''));
+   return (!item.channel||!turn.channel||turn.channel===item.channel)&&
+    (saved===text||(!item.completed&&saved.startsWith(text)));
+  });
+  if(match>=0){indexed.splice(match,1);continue;}
+  const time=Date.parse(item.ts||'');
+  const next=merged.findIndex(turn=>Date.parse(turn.ts||'')>time);
+  merged.splice(next<0?merged.length:next,0,{role:'assistant',text:item.text.trim(),channel:item.channel,ts:item.ts});
+ }
+ return merged;
+}
+
 // What a run adds below the transcript. Tool calls fold into one group; the answer is never inside it.
 export function runView(turns:any[],events:RunEvent[],output:string,runStart?:string,rootId?:string){
  return {tools:groupToolEvents(events),thinking:runThinking(events,rootId),answer:unrecordedOutput(turns,events,output,runStart)};
