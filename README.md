@@ -3,9 +3,9 @@
 **AI-native VS Code, a place to co-work with your agent teams.**
 
 - **Edit slides and reports beside your agents.** Make them with your agents, edit supported HTML and Markdown in the rendered view, and compare your edits with the previous revision.
-- **Run your agent team from one workspace.** See your ongoing projects and pass context between Claude Code and Codex.
+- **Use one control board for your agent team.** See your ongoing projects, work with Claude Code and Codex side by side, and pass context between them.
 - **Keep several workspaces open.** Work across split panes and organize chats into named tab groups.
-- **Find and resume old chats.** Search Claude Code and Codex sessions across connected accounts. Resume a chat with its original provider and account.
+- **Find and resume old chats.** Search Claude Code and Codex sessions across connected accounts. Resume the original conversation in its provider.
 
 [Start in your browser](#quick-start) on macOS or Linux. [Build the Code-OSS desktop](desktop/docs/build-and-update.md) on Apple Silicon for the native editor and terminal.
 
