@@ -336,7 +336,7 @@
           ],
           "enumDescriptions": [
             "The icon bar is always shown.",
-            "The icon bar slides in over the content when the pointer reaches the left window edge.",
+            "The icon bar appears in its own column when the pointer reaches the window edge on its side.",
             "The icon bar is never shown. Use keyboard shortcuts or the command palette."
           ],
           "default": "visible",

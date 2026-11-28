@@ -186,6 +186,38 @@ index 83039e3dc16..f7cc396a387 100644
  	public async setIgnoreMenuShortcuts(id: WebviewWebContentsId | WebviewWindowId, enabled: boolean): Promise<void> {
  		const contents = this.getWebContents(id);
  		if (!contents) {
+diff --git a/src/vs/platform/window/common/window.ts b/src/vs/platform/window/common/window.ts
+index 694c171ba8f..dd4f0d0367e 100644
+--- a/src/vs/platform/window/common/window.ts
++++ b/src/vs/platform/window/common/window.ts
+@@ -16,6 +16,7 @@ import { NativeParsedArgs } from '../../environment/common/argv.js';
+ import { FileType } from '../../files/common/files.js';
+ import { ILoggerResource, LogLevel } from '../../log/common/log.js';
+ import { PolicyDefinition, PolicyValue } from '../../policy/common/policy.js';
++import product from '../../product/common/product.js';
+ import { IPartsSplash } from '../../theme/common/themeService.js';
+ import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
+ import { IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
+@@ -396,6 +397,10 @@ export const enum CustomTitleBarVisibility {
+ 	NEVER = 'never',
+ }
+ 
++export function getDefaultTitleBarStyle(): TitlebarStyle {
++	return isMacintosh && !isWeb && product.applicationName.startsWith('library-code') ? TitlebarStyle.NATIVE : TitlebarStyle.CUSTOM;
++}
++
+ export function hasCustomTitlebar(configurationService: IConfigurationService, titleBarStyle?: TitlebarStyle): boolean {
+ 	// Returns if it possible to have a custom title bar in the curren session
+ 	// Does not imply that the title bar is visible
+@@ -433,7 +438,7 @@ export function getTitleBarStyle(configurationService: IConfigurationService): T
+ 		}
+ 	}
+ 
+-	return TitlebarStyle.CUSTOM; // default to custom on all OS
++	return getDefaultTitleBarStyle();
+ }
+ 
+ export function getWindowControlsStyle(configurationService: IConfigurationService): WindowControlsStyle {
 diff --git a/src/vs/workbench/api/browser/viewsExtensionPoint.ts b/src/vs/workbench/api/browser/viewsExtensionPoint.ts
 index 833787070f3..dbb901f82e0 100644
 --- a/src/vs/workbench/api/browser/viewsExtensionPoint.ts
@@ -1252,10 +1284,10 @@ index 7be217ea174..2cd2634aea5 100644
 +	height: 3px;
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-index 3d6d8ebfc80..5788ca2be99 100644
+index 3d6d8ebfc80..e70ee19ef89 100644
 --- a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
 +++ b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-@@ -617,3 +617,37 @@
+@@ -617,3 +617,61 @@
  .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(:last-child)::after {
  	right: 0;
  }
@@ -1264,22 +1296,46 @@ index 3d6d8ebfc80..5788ca2be99 100644
 +.monaco-workbench .part.editor .tabs-container > .tab.library-group-hidden { display: none !important; }
 +.monaco-workbench .part.editor .tabs-container > .tab.library-group-header-only { width: auto !important; min-width: 0 !important; max-width: none !important; flex: 0 0 auto !important; }
 +.monaco-workbench .part.editor .tabs-container > .tab.library-group-header-only > :not(.library-tab-group) { display: none !important; }
-+.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group { position: relative; z-index: 5; flex: 0 0 auto; border: 0; border-radius: 5px; padding: 3px 8px; margin: 0 5px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); cursor: pointer; font: inherit; }
-+.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
-+
++.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.library-group-first {
++	--library-group-label-inset: 6px;
++	padding-inline-start: 0 !important;
++}
 +.library-group-outline { display: none; }
 +.monaco-workbench .part.editor .tabs-container > .tab[data-library-group-id] > .library-group-outline {
-+	display: block !important; position: absolute; inset: 0; z-index: 6; pointer-events: none;
-+	box-shadow: inset var(--library-group-start, 0px) 0 var(--library-group-color),
-+		inset var(--library-group-end, 0px) 0 var(--library-group-color),
-+		inset 0 -3px var(--library-group-color), inset 0 1px var(--library-group-color) !important;
++	display: block;
++	position: absolute;
++	inset: auto 0 0;
++	height: 2px;
++	z-index: 6;
++	background: var(--library-group-color);
++	pointer-events: none;
 +}
-+.tab.library-group-first { --library-group-start: 1px; }
-+.tab.library-group-last, .tab.library-group-header-only { --library-group-end: -1px; }
++.monaco-workbench .part.editor .tabs-container > .tab.library-group-first > .library-group-outline {
++	inset-inline-start: var(--library-group-label-inset);
++}
++.monaco-workbench .part.editor .tabs-container > .tab.library-group-last > .library-group-outline {
++	inset-inline-end: 4px;
++}
 +.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group {
-+	align-self: center; background: var(--library-group-color); color: white; line-height: 18px;
-+	max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
++	position: relative;
++	z-index: 5;
++	flex: 0 0 auto;
++	align-self: flex-end;
++	margin: 0 var(--library-group-label-inset);
++	padding: 3px 9px 4px;
++	border: 0;
++	border-radius: 6px 6px 0 0;
++	background: var(--library-group-color);
++	color: white;
++	cursor: pointer;
++	font: inherit;
++	line-height: 18px;
++	max-width: 16em;
++	overflow: hidden;
++	text-overflow: ellipsis;
++	white-space: nowrap;
 +}
++.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 +.library-tab-group::before { content: '▾'; margin-right: 4px; }
 +.library-tab-group[aria-expanded=false]::before { content: '▸'; }
 +.library-group-popover {
@@ -1294,7 +1350,7 @@ index 3d6d8ebfc80..5788ca2be99 100644
 +.library-group-palette button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
 +.library-group-palette button[aria-pressed=true] { outline: 2px solid var(--vscode-menu-foreground); outline-offset: 1px; }
 diff --git a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-index b67d48d0768..93cc19b1719 100644
+index b67d48d0768..b7099e45ead 100644
 --- a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 @@ -4,6 +4,9 @@
@@ -1379,7 +1435,7 @@ index b67d48d0768..93cc19b1719 100644
  		}));
  
  		// New file when double-clicking on tabs container (but not tabs)
-@@ -655,6 +668,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -655,17 +668,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  	openEditor(editor: EditorInput, options?: IInternalEditorOpenOptions): boolean {
  		const changed = this.handleOpenedEditors();
@@ -1387,7 +1443,11 @@ index b67d48d0768..93cc19b1719 100644
  
  		// Respect option to focus tab control if provided
  		if (options?.focusTabControl) {
-@@ -665,7 +679,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+-			this.withTab(editor, (editor, tabIndex, tabContainer) => tabContainer.focus());
++			this.withTab(editor, (editor, tabIndex, tabContainer) => (this.getCollapsedLibraryGroupLabel(tabContainer) ?? tabContainer).focus());
+ 		}
+ 
+ 		return changed;
  	}
  
  	openEditors(editors: EditorInput[]): boolean {
@@ -1442,7 +1502,7 @@ index b67d48d0768..93cc19b1719 100644
  			}
  		} else {
  			dropTarget = undefined;
-@@ -1789,7 +1810,112 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1789,7 +1810,129 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		}
  	}
  
@@ -1545,9 +1605,26 @@ index b67d48d0768..93cc19b1719 100644
 +			header.setAttribute('aria-expanded', String(!group.collapsed));
 +			header.setAttribute('aria-label', `${group.name}, ${group.collapsed ? 'expand' : 'collapse'} tab group`);
 +		} else { header?.remove(); }
-+		const hidden = !!group?.collapsed && !this.tabsModel.isActive(editor);
++		const hidden = !!group?.collapsed;
 +		tab.classList.toggle('library-group-header-only', hidden && first);
 +		tab.classList.toggle('library-group-hidden', hidden && !first);
++	}
++
++	private getCollapsedLibraryGroupLabel(tab: HTMLElement): HTMLButtonElement | undefined {
++		if (!tab.classList.contains('library-group-hidden') && !tab.classList.contains('library-group-header-only')) {
++			return undefined;
++		}
++
++		const group = tab.dataset.libraryGroupId;
++		let member: HTMLElement | null = tab;
++		while (member && member.dataset.libraryGroupId === group) {
++			const label = member.querySelector<HTMLButtonElement>(':scope > .library-tab-group');
++			if (label) {
++				return label;
++			}
++			member = member.previousElementSibling as HTMLElement | null;
++		}
++		return undefined;
 +	}
 +
  	private redrawTab(editor: EditorInput, tabIndex: number, tabContainer: HTMLElement, tabLabelWidget: IResourceLabel, tabLabel: IEditorInputLabel, tabActionBar: ActionBar): void {
@@ -1555,7 +1632,7 @@ index b67d48d0768..93cc19b1719 100644
  		const isTabSticky = this.tabsModel.isSticky(tabIndex);
  		const options = this.groupsView.partOptions;
  
-@@ -1851,6 +1977,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1851,6 +1994,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			description = tabLabel.description || '';
  		}
  
@@ -1567,7 +1644,7 @@ index b67d48d0768..93cc19b1719 100644
  		if (tabLabel.ariaLabel) {
  			tabContainer.setAttribute('aria-label', tabLabel.ariaLabel);
  			// Set aria-description to empty string so that screen readers would not read the title as well
-@@ -1998,7 +2129,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1998,7 +2146,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Inactive: only show "Unlock" and secondary actions
  		else {
  			return {
@@ -1576,12 +1653,20 @@ index b67d48d0768..93cc19b1719 100644
  				secondary: editorActions.secondary
  			};
  		}
-@@ -2485,10 +2616,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2463,6 +2611,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 
+ 		const activeTabAndIndex = this.tabsModel.activeEditor ? this.getTabAndIndex(this.tabsModel.activeEditor) : undefined;
+ 		const [activeTab, activeTabIndex] = activeTabAndIndex ?? [undefined, undefined];
++		const collapsedGroupLabel = activeTab && this.getCollapsedLibraryGroupLabel(activeTab);
+ 
+ 		// Figure out if active tab is positioned static which has an
+ 		// impact on whether to reveal the tab or not later
+@@ -2485,10 +2634,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this.connectedTabOverflowEdge?.classList.toggle('connected-tab-adjacent-sticky', stickyTabsWidth > 0);
  
  		this.clearConnectedTabClipping();
 -		const activeTabFill = activeTab?.firstElementChild;
-+		const activeTabFill = activeTab?.querySelector<HTMLElement>(':scope > .tab-fill');
++		const activeTabFill = collapsedGroupLabel ? undefined : activeTab?.querySelector<HTMLElement>(':scope > .tab-fill');
 +		const activeTabEdge = activeTab?.querySelector<HTMLElement>(':scope > .tab-connected-edge');
  		const overflowEdge = this.connectedTabOverflowEdge;
  		overflowEdge?.classList.toggle('connected-tab-top-row', !!activeTab?.classList.contains('connected-tab-top-row'));
@@ -1590,7 +1675,7 @@ index b67d48d0768..93cc19b1719 100644
  			// DOM bounds reflect native scroll clamping before the custom scrollbar dimensions update.
  			const scrollLeft = tabsContainer.scrollLeft;
  			const tabsBounds = tabsContainer.getBoundingClientRect();
-@@ -2496,7 +2628,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2496,7 +2646,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			const scrollableBounds = tabsScrollbar.getDomNode().getBoundingClientRect();
  			const targetWindow = getWindow(activeTabFill);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-border', targetWindow.getComputedStyle(activeTab).getPropertyValue('--modern-ui-connected-tab-border'));
@@ -1599,7 +1684,21 @@ index b67d48d0768..93cc19b1719 100644
  			overflowEdge.classList.toggle('connected-tab-square-left', edgeStyle.borderTopLeftRadius === '0px');
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-border', edgeStyle.borderTopColor);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-background', edgeStyle.backgroundImage);
-@@ -2749,13 +2881,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2523,9 +2673,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 		let activeTabPosX: number | undefined;
+ 		let activeTabWidth: number | undefined;
+ 
+-		if (!this.blockRevealActiveTab && activeTab) {
+-			activeTabPosX = activeTab.offsetLeft;
+-			activeTabWidth = activeTab.offsetWidth;
++		const visibleActiveTab = collapsedGroupLabel?.parentElement ?? activeTab;
++		if (!this.blockRevealActiveTab && visibleActiveTab) {
++			activeTabPosX = visibleActiveTab.offsetLeft;
++			activeTabWidth = visibleActiveTab.offsetWidth;
+ 		}
+ 
+ 		// Update scrollbar
+@@ -2749,13 +2900,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		return !!findParentWithClass(element, 'action-item', 'tab');
  	}
  
@@ -1615,7 +1714,7 @@ index b67d48d0768..93cc19b1719 100644
  		const options: IEditorOptions = {
  			sticky: this.tabsModel instanceof StickyEditorGroupModel && this.tabsModel.stickyCount === targetEditorIndex,
  			index: targetEditorIndex
-@@ -2796,6 +2929,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2796,6 +2948,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (Array.isArray(data) && data.length > 0) {
  				const sourceGroup = this.editorPartsView.getGroup(data[0].identifier.groupId);
  				if (sourceGroup) {
@@ -1623,7 +1722,7 @@ index b67d48d0768..93cc19b1719 100644
  					for (const de of data) {
  						const editor = de.identifier.editor;
  
-@@ -2820,8 +2954,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2820,8 +2973,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  							sourceGroup.copyEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
  						}
  
@@ -1634,7 +1733,7 @@ index b67d48d0768..93cc19b1719 100644
  				}
  			}
  
-@@ -2848,6 +2984,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2848,6 +3003,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
  		}
  
@@ -3580,6 +3679,36 @@ index d5fb7a6f2c4..417b9fd4cb0 100644
  		return webviewInput;
  	}
  
+diff --git a/src/vs/workbench/electron-browser/desktop.contribution.ts b/src/vs/workbench/electron-browser/desktop.contribution.ts
+index 0580fa6a273..330eb4a13e7 100644
+--- a/src/vs/workbench/electron-browser/desktop.contribution.ts
++++ b/src/vs/workbench/electron-browser/desktop.contribution.ts
+@@ -29,6 +29,7 @@ import { ModifierKeyEmitter } from '../../base/browser/dom.js';
+ import { applicationConfigurationNodeBase, securityConfigurationNodeBase } from '../common/configuration.js';
+ import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from '../../platform/window/electron-browser/window.js';
+ import product from '../../platform/product/common/product.js';
++import { CustomTitleBarVisibility, getDefaultTitleBarStyle, TitlebarStyle } from '../../platform/window/common/window.js';
+ 
+ // Actions
+ (function registerActions(): void {
+@@ -242,7 +243,7 @@ import product from '../../platform/product/common/product.js';
+ 			'window.titleBarStyle': {
+ 				'type': 'string',
+ 				'enum': ['native', 'custom'],
+-				'default': 'custom',
++				'default': getDefaultTitleBarStyle(),
+ 				'scope': ConfigurationScope.APPLICATION,
+ 				'description': localize('titleBarStyle', "Adjust the appearance of the window title bar to be native by the OS or custom. Changes require a full restart to apply."),
+ 			},
+@@ -262,7 +263,7 @@ import product from '../../platform/product/common/product.js';
+ 					localize(`window.customTitleBarVisibility.windowed`, "Hide custom titlebar in full screen. When not in full screen, automatically change custom title bar visibility."),
+ 					localize(`window.customTitleBarVisibility.never`, "Hide custom titlebar when {0} is set to `native`.", '`#window.titleBarStyle#`'),
+ 				],
+-				'default': 'auto',
++				'default': getDefaultTitleBarStyle() === TitlebarStyle.NATIVE ? CustomTitleBarVisibility.NEVER : CustomTitleBarVisibility.AUTO,
+ 				'scope': ConfigurationScope.APPLICATION,
+ 				'markdownDescription': localize('window.customTitleBarVisibility', "Adjust when the custom title bar should be shown. The custom title bar can be hidden when in full screen mode with `windowed`. The custom title bar can only be hidden in non full screen mode with `never` when {0} is set to `native`.", '`#window.titleBarStyle#`'),
+ 			},
 diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/vs/workbench/services/commands/common/commandService.ts
 index 9e38f1ff9d2..950f8d7011a 100644
 --- a/src/vs/workbench/services/commands/common/commandService.ts

@@ -124,7 +124,7 @@
   "integration/extension/notes.cjs": "f76252e9a96ad71e604be97fd2139b74ff57191463c71c3c4c1b123011d24ba1",
   "integration/extension/notifications.cjs": "0c0b544f1ce99e35ffad8f3b13ede03d1c12bac3f6acd3ef760cfc0139d43089",
   "integration/extension/official-recovery.cjs": "a82435fbcd1936064f08c55c5da3720ce2769e8e2fd5a318b89e8ed9c657e9b8",
-  "integration/extension/package.json": "3b8772645316afc3f27053615e7156053b06ea3dcc226d39761470b13997fcfb",
+  "integration/extension/package.json": "4d77d2892ca29ca6b3de4cb3c0fe617a7dfe850ad647d8d231912d7b36332c87",
   "integration/extension/panes.cjs": "74d0da9de1b6b10ba5b12650db45aa98c22100cbe152c1919def729d68b1774f",
   "integration/extension/pasted-image.cjs": "d3c0485733cbdd15e405b8502adbb74e046683a3da6a31c89c16ecb6c3609112",
   "integration/extension/project-map.cjs": "68f9bd90dbc57aa40bb21020cfacbcff2b6e6a8089a74319af34a32ce8baed30",
@@ -413,5 +413,5 @@
   "native-additions/src/vs/workbench/contrib/webview/browser/libraryDragSource.ts": "7b4580989bdd8d6fccbb3651ae4046fdcdea1b16abb80556ce4b4b3adcf83fb6",
   "upstream-LICENSE.txt": "cce33203a80863c22499035b1cfb6aba5df5f02e4ea2669cf5bc5730c1864236",
   "upstream-ThirdPartyNotices.txt": "51b3fd6b279f33c324ba7d32ed9f8849bb51cc2d7c61eaf13c2e8eba5efdd523",
-  "upstream.patch": "0d7e677c8eb39ad92ec6a76ae96b4eae7e6e457d416e6edde8cbb57a8716eb5b"
+  "upstream.patch": "5eea3d31727a9797ec5df32a0cda4221ef63ee8a0ed96d052f6366e37b5ed53e"
 }
