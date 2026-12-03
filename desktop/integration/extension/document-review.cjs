@@ -97,7 +97,9 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
  panel.webview.options={enableScripts:true,localResourceRoots:[media]};
  const preview=html?await require('./artifact-preview.cjs').artifactPreview({name:path.basename(file.path||uri.path),target,source:()=>text,...services}):null;
  if(preview)panel.onDidDispose(()=>preview.close());
- const boot=JSON.stringify({previewUrl:preview?.url,format:html?'html':'markdown',file,text,version,assets,nonce,readOnly,recoveries:local.drafts()}).replace(/</g,'\\u003c');
+ // Text size is remembered per document, so every pane showing the file and every reopen uses it.
+ const zoomKey=uri.toString(),zooms=()=>context.globalState.get('library.documentZoom',{});
+ const boot=JSON.stringify({previewUrl:preview?.url,format:html?'html':'markdown',file,text,version,assets,nonce,readOnly,recoveries:local.drafts(),zoom:zooms()[zoomKey]||100}).replace(/</g,'\\u003c');
  const src=panel.webview.cspSource;
  panel.webview.html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'nonce-'+nonce+'\' '+src+'; style-src '+src+' \'unsafe-inline\' data:; img-src '+src+' data:; font-src '+src+' data:; frame-src \'self\' about: '+(preview?.origin||'')+'; connect-src \'none\';"><link rel="stylesheet" href="'+asset('review.css')+'"></head><body><main id="root"></main><script nonce="'+nonce+'">window.__DOCUMENT_REVIEW__='+boot+';</script><script nonce="'+nonce+'" type="module" src="'+asset('review.js')+'"></script></body></html>';
  let queue=Promise.resolve(),applying=false,disposed=false;
@@ -118,6 +120,12 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
     return refresh(true);
    }
    case 'preview-network':preview?.network(m.enabled===true);return true;
+   case 'zoom':{
+    if(!Number.isInteger(m.value)||m.value<50||m.value>200||m.value%10)throw Error('Text size must be 50% to 200% in 10% steps.');
+    const {[zoomKey]:_,...others}=zooms();
+    if(m.value!==100)others[zoomKey]=m.value;
+    return context.globalState.update('library.documentZoom',Object.fromEntries(Object.entries(others).slice(-300)));
+   }
    case 'paste-image':{
     if(readOnly||html)throw Error('This document does not accept pasted images.');
     return savePastedImage(localFile,m.mime,m.data);

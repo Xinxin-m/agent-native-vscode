@@ -130,8 +130,8 @@ class ProviderHostRestartTests(unittest.TestCase):
         server.send_signal(signal.SIGKILL)
         server.wait()
 
-    def new_server(self):
-        guards = [patch.object(broker.Broker, '_launch', return_value=self.launch),
+    def new_server(self, **launch_patch):
+        guards = [patch.object(broker.Broker, '_launch', **(launch_patch or {'return_value': self.launch})),
                   patch.object(broker.Broker, '_persist'), patch.object(broker, 'IDLE_GRACE', 1)]
         for guard in guards:
             guard.start()
@@ -174,6 +174,28 @@ class ProviderHostRestartTests(unittest.TestCase):
         self.assert_each_line_journaled_once(rid)
         self.assertEqual([i['state'] for i in controller._queue_items(run['conversation_key'] or run['key'])], ['delivered'])
         self.assertFalse((self.dir / 'store' / 'runs' / rid / 'host').exists())
+
+    def test_recovery_reattaches_an_owned_provider_when_new_launch_is_refused(self):
+        rid = self.start_and_kill_after_first_turn()
+        store = broker.RunStore(self.dir / 'store')
+        run = store.get(rid)
+        host = dict(run['process_host'])
+        host.pop('transcript_home')
+        store.update(rid, status='interrupted', recovery_blocked=True, process_host=host,
+                     error='Prior recovery was blocked.')
+
+        with patch('host_connector.local_profile', side_effect=ValueError('Account was removed')):
+            controller = self.new_server(side_effect=ValueError('This conversation is busy in its original client'))
+        self.assertIn(rid, controller.active)
+        ctrl = controller.active[rid]
+        self.assertEqual(ctrl['proc'].pid, run['process_pid'])
+        self.assertFalse(controller.store.get(rid)['recovery_blocked'])
+        self.assertTrue(self.until(lambda: any(e['event'] == 'reattached' for e in self.journal(rid))))
+        (self.dir / 'go').write_text('go')
+        self.assertTrue(ctrl['finished'].wait(15))
+        self.assertEqual(controller.store.get(rid)['status'], 'completed')
+        self.assertEqual(self.deltas(rid), ['STARTED', 'BACKGROUND FINISHED'])
+        self.assert_each_line_journaled_once(rid)
 
     def test_provider_that_finished_during_restart_completes_from_its_output(self):
         (self.dir / 'exit-after-background').write_text('1')

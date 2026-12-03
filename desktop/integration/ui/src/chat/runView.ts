@@ -57,17 +57,32 @@ export function mergeCodexMessages(turns:any[],events:RunEvent[],rootId?:string,
  if(!items.size)return turns;
  const normalize=(text:string)=>text.replace(/\s+/g,'').trim(),start=Date.parse(runStart||'');
  const indexed=turns.filter(turn=>turn.role==='assistant'&&turn.channel!=='analysis'&&
-  !(Date.parse(turn.ts||'')<start-1000));
+  !(Date.parse(turn.ts||'')<start-1000)).map(turn=>{
+   // The index joins consecutive messages of the same channel with a blank line.
+   const boundaries=new Set([0]);
+   let text='';
+   for(const paragraph of String(turn.text||'').split(/\r?\n\r?\n/)){
+    text+=normalize(paragraph);
+    boundaries.add(text.length);
+   }
+   return {channel:turn.channel,text,boundaries,consumed:0};
+  });
  const merged=turns.slice();
  for(const item of items.values()){
   const text=normalize(item.text);
   if(!text)continue;
-  const match=indexed.findIndex(turn=>{
-   const saved=normalize(String(turn.text||''));
-   return (!item.channel||!turn.channel||turn.channel===item.channel)&&
-    (saved===text||(!item.completed&&saved.startsWith(text)));
+  const matched=indexed.some(saved=>{
+   if(item.channel&&saved.channel&&saved.channel!==item.channel)return false;
+   for(const from of saved.boundaries){
+    if(from<saved.consumed||!saved.text.startsWith(text,from))continue;
+    const end=from+text.length;
+    if(item.completed&&!saved.boundaries.has(end))continue;
+    saved.consumed=end;
+    return true;
+   }
+   return false;
   });
-  if(match>=0){indexed.splice(match,1);continue;}
+  if(matched)continue;
   const time=Date.parse(item.ts||'');
   const next=merged.findIndex(turn=>Date.parse(turn.ts||'')>time);
   merged.splice(next<0?merged.length:next,0,{role:'assistant',text:item.text.trim(),channel:item.channel,ts:item.ts});

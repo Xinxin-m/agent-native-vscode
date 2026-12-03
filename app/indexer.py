@@ -46,6 +46,10 @@ LINEAGE_FIELDS = ('agent_id', 'parent_agent_id', 'parent_session_id', 'parent_ke
 DESKTOP_LINEAGE_SOURCE = "claude_desktop_task"
 DESKTOP_LINEAGE_FIELDS = ("parent_key", "parent_session_id", "parent_agent_id",
                           "root_key", "is_child", "lineage_source")
+PROMPT_HEADER_SOURCE = "agent_prompt_header"
+_AGENT_HEADER = re.compile(r"\s*(Claude|Codex):")
+_HEADER_PARENT = re.compile(r"parent_session_id=([0-9A-Za-z][0-9A-Za-z_-]{7,})")
+_HEADER_PROVIDER = re.compile(r"parent_provider=(Claude|Codex)")
 EXECUTION_FIELDS = ('account_id', 'execution_host', 'host_id', 'conversation_key',
                     'source_key', 'source_session_id', 'source_provider', 'source_turn',
                     'context_omitted_chars', 'last_run_id', 'quota_failover_from')
@@ -946,6 +950,32 @@ def reconcile_desktop_lineage(index, desktop_parents):
                           is_child=True, lineage_source=DESKTOP_LINEAGE_SOURCE)
 
 
+def reconcile_agent_prompt_lineage(index):
+    """A session whose first prompt starts "Claude:" or "Codex:" was started by an agent.
+    With a known parent in the index it nests under it; otherwise it is still a child
+    (hidden from top-level lists) with no parent edge. Native lineage is never overwritten."""
+    for meta in index.values():
+        if meta.get("lineage_source") == PROMPT_HEADER_SOURCE:
+            for field in DESKTOP_LINEAGE_FIELDS:
+                meta.pop(field, None)
+    try:
+        with open(os.path.join(DATA, "visible_agent_sessions.json")) as handle:
+            visible = set(json.load(handle))
+    except FileNotFoundError:
+        visible = set()
+    for key, meta in index.items():
+        header = meta.get("first_prompt") or ""
+        if key in visible or not _AGENT_HEADER.match(header) or any(meta.get(f) for f in ("is_child", "parent_key", "parent_agent_id", "parent_session_id")):
+            continue
+        caller = _AGENT_HEADER.match(header).group(1).lower()
+        sid = _HEADER_PARENT.search(header)
+        provider = _HEADER_PROVIDER.search(header)
+        parent = (provider.group(1).lower() if provider else caller) + "-" + sid.group(1) if sid else None
+        meta.update(is_child=True, lineage_source=PROMPT_HEADER_SOURCE)
+        if parent in index and parent != key:
+            meta.update(parent_key=parent, parent_session_id=sid.group(1), parent_agent_id=sid.group(1))
+
+
 def configured_profiles():
     """Read profile paths only; credentials and quota are never inspected here."""
     try:
@@ -1185,6 +1215,7 @@ def main():
 
     desktop_titles, desktop_parents = claude_desktop_metadata()
     reconcile_desktop_lineage(index, desktop_parents)
+    reconcile_agent_prompt_lineage(index)
     resolve_lineage(index)
     # Keep drill-in transcripts consistent with the index after resolving
     # explicit intermediate parents (without rewriting turn bodies).

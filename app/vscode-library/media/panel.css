@@ -38,3 +38,8 @@
 #subagentTree .subagent-row,#subagentTree summary{padding:5px 8px;border:1px solid var(--vscode-panel-border);border-radius:5px}
 #subagentTree .subagent-row[data-state=finished],#subagentTree .subagent-row[data-state=stopped],#subagentTree summary{color:var(--vscode-descriptionForeground)}
 #subagentTree .subagent-row button{color:inherit}
+.md-live{-webkit-text-fill-color:transparent}.md-live::placeholder{-webkit-text-fill-color:var(--vscode-input-placeholderForeground)}
+.md-mirror{position:absolute;pointer-events:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box;z-index:1}
+.md-mirror .md-mark{opacity:.55}.md-mirror .md-b,.md-mirror .md-h{-webkit-text-stroke:.45px currentColor}.md-mirror .md-h{color:var(--vscode-textLink-foreground)}
+.md-mirror .md-i{color:var(--vscode-textLink-foreground)}.md-mirror .md-c,.md-mirror .md-fence{background:color-mix(in srgb,currentColor 11%,transparent);border-radius:3px}
+.md-mirror .md-q{opacity:.75;box-shadow:inset 2px 0 0 currentColor}

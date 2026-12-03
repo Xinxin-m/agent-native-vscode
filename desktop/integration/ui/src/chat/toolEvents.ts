@@ -22,8 +22,8 @@ export function sessionStatus(run:any,verifiedRunning:boolean,awaiting:boolean,t
  if(['cancelled','canceled','stopped','interrupted'].includes(run.status))return 'Stopped';
  if(run.status&& !['completed','complete','failed','cancelled','canceled','stopped','interrupted','unknown','disconnected','error'].includes(run.status))return 'Agent running';
  if(nativeStatus==='waiting')return 'Waiting for you';
- if(nativeStatus==='idle')return 'Idle';
  if(verifiedRunning)return 'Agent running';
+ if(nativeStatus==='idle')return 'Idle';
  if(run.status==='completed'||run.status==='complete'||transcriptStatus==='complete')return 'Finished';
  return 'Live status unavailable';
 }

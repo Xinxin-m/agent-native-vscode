@@ -1,7 +1,7 @@
 import {dismissPopover} from './dismissPopover';
 import {sessionReferenceMenu} from '../chat/sessionReference';
 import React,{useState,useEffect,useMemo,useRef} from 'react';
-import {UserRound,PanelLeft,Search,Plus,ChevronRight,ChevronDown,RefreshCw,Archive,SlidersHorizontal,MoreHorizontal,X,Star,Trash2,Check,FolderInput,Folder} from 'lucide-react';
+import {UserRound,Search,Plus,ChevronRight,ChevronDown,RefreshCw,Archive,SlidersHorizontal,MoreHorizontal,X,Star,Trash2,Check,FolderInput,Folder} from 'lucide-react';
 import {useWorkbench} from '../state/context';
 import {api,query,available} from '../api/client';
 import {useChatActivities,markChatViewed} from '../state/activity';
@@ -96,7 +96,6 @@ export function Sidebar({mode,setMode,onContext,onDismiss}:{mode:string,setMode:
  const refreshButton=<IconButton label={spinning?'Refreshing':'Refresh chats and live status'} aria-busy={spinning} disabled={spinning} className={'icon-button'+(spinning?' is-spinning':'')} onClick={()=>void refreshAll()}><RefreshCw size={15}/></IconButton>;
  return <aside className="sidebar">
   <div className="sidebar-header">
-   <IconButton className="icon-button sidebar-toggle" label="Hide sidebar (⌘B)" onClick={onDismiss}><PanelLeft size={15}/></IconButton>
    {hiddenRail?<div className="sidebar-modes" role="tablist" aria-label="Navigation view">{[['chats','Chats'],['live','Live'],['files','Files']].map(([id,label])=>{const active=mode===id||(id==='chats'&&mode==='search');return <button key={id} role="tab" aria-selected={active} className={active?'selected':''} onClick={()=>setMode(id)}><span>{label}</span></button>})}</div>:<span>{mode==='live'?'Live':mode==='files'?'Explorer':'Chats'}</span>}
   </div>
   {mode==='files'?<FileTree onContext={onContext}/>:mode==='live'?<LiveList onContext={onContext} onPick={()=>{if(phone())onDismiss?.();}} actions={refreshButton}/>:<>

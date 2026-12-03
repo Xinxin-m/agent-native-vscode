@@ -35,6 +35,8 @@ DATA = os.path.join(HERE, 'data')
 _LOCK = threading.Lock()
 _PROBES = {}
 _PROBING = {}
+_ACCOUNT_STATUS = {}
+_ACCOUNT_PROBING = {}
 PROBE_FRESH_S = 120
 PROBE_TIMEOUT_S = 20
 
@@ -155,6 +157,7 @@ def probe_host(host_id):
             active.set_exception(exc)
         raise
     with _LOCK:
+        _merge_account_status(host_id, state)
         _PROBES[host_id] = state
         del _PROBING[host_id]
         active.set_result(state)
@@ -267,5 +270,156 @@ def post_probe(req, query, body):
         return {'error': str(exc)}, 400
 
 
-ROUTES = {('GET', '/api/hosts'): get_hosts, ('POST', '/api/hosts/probe'): post_probe}
+def _merge_account_status(host_id, state):
+    cached = _ACCOUNT_STATUS.get(host_id)
+    if not cached or state.get('machine_id') != cached[0] or state.get('job_id') != cached[1]:
+        _ACCOUNT_STATUS.pop(host_id, None)
+        return
+    if time.monotonic() - cached[2] > 900:
+        _ACCOUNT_STATUS.pop(host_id, None)
+        return
+    status = cached[3]
+    state['accounts'] = [dict(a, **status.get((a['tool'], a['id']), {})) for a in state.get('accounts', [])]
+
+
+def _account_command(host, operation, **fields):
+    import host_connector
+    identity = dict(host_id=host['id'], machine_id=host['machine_id'], job_id=host.get('job_id'))
+    result = subprocess.run(host_connector.ssh_command(host, operation, dict(identity, **fields)),
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=host_connector.ssh_timeout(host, 70 if fields.get('include_usage') else 25))
+    if result.returncode or len(result.stdout) > 65536:
+        raise ValueError('The connector could not complete the account request. Check the connection and try again.')
+    response = json.loads(result.stdout)
+    if any(response.get(key) != value for key, value in identity.items()):
+        raise ValueError('The execution host changed. Check the connection and try again.')
+    return response
+
+
+def refresh_host_account_quotas(host, force=False):
+    """At most one account metadata refresh per cluster at a time."""
+    host_id = host['id']
+    with _LOCK:
+        lock = _ACCOUNT_PROBING.setdefault(host_id, threading.Lock())
+    with lock:
+        current = get_host(host_id)
+        if not current.get('can_execute') or 'account-quota' not in (current.get('capabilities') or []):
+            if force:
+                raise ValueError('Update the cluster connector or recheck the connection first.')
+            return current
+        with _LOCK:
+            cached = _ACCOUNT_STATUS.get(host_id)
+        if not force and cached and cached[:2] == (current['machine_id'], current.get('job_id')) and time.monotonic() - cached[2] < 300:
+            return current
+        result = _account_command(current, 'account-status', include_usage=True)
+        status = {}
+        for a in result['accounts']:
+            if a.get('tool') not in ('claude', 'codex') or not isinstance(a.get('id'), str):
+                continue
+            login = a.get('logged_in')
+            row = {'logged_in': login if isinstance(login, bool) else None, 'usage': {}}
+            if isinstance(a.get('email'), str) and login is True:
+                row['email'] = a['email'][:200]
+            usage = a.get('usage')
+            if isinstance(usage, dict) and login is True and usage.get('fetched_at') and isinstance(usage.get('windows'), list):
+                row['usage'] = {k: usage[k] for k in ('logged_in', 'fetched_at', 'windows') if k in usage}
+            status[(a['tool'], a['id'])] = row
+        with _LOCK:
+            observed = _PROBES.get(host_id) or {}
+            if any(observed.get(k) != current.get(k) for k in ('machine_id', 'job_id')):
+                raise ValueError('The execution host changed. Check the connection and try again.')
+            _ACCOUNT_STATUS[host_id] = (current['machine_id'], current.get('job_id'), time.monotonic(), status)
+            _merge_account_status(host_id, observed)
+        return get_host(host_id)
+
+
+def ensure_account_quotas(host, provider):
+    profiles = [a for a in host.get('accounts', []) if a.get('tool') == provider
+                and not a.get('disabled') and a.get('eligible') is not False]
+    if len(profiles) < 2 or 'account-quota' not in (host.get('capabilities') or []):
+        return host
+    try:
+        return refresh_host_account_quotas(host)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+        # Launch can still use a configured profile when the quota service cannot report headroom.
+        return get_host(host['id'])
+
+
+def post_host_accounts(req, query, body):
+    import accounts
+    import host_connector
+    origin = req.headers.get('Origin', '') if req is not None else ''
+    domain = req.headers.get('Host', '') if req is not None else ''
+    if origin and origin not in ('http://' + domain, 'https://' + domain):
+        return {'error': 'Cross-origin account request rejected'}, 403
+    try:
+        if not isinstance(body, dict):
+            raise ValueError('Expected an account request')
+        host = get_host(body.get('id'))
+        host_id, action = host['id'], body.get('action')
+        if host.get('transport') != 'ssh' or not host.get('configured'):
+            raise ValueError('Choose a configured cluster host')
+        account_id, login_id = body.get('account_id'), body.get('login_id')
+        if action in ('login-status', 'login-code', 'login-cancel'):
+            if not isinstance(account_id, str) or not host_connector.PROFILE.fullmatch(account_id) or not isinstance(login_id, str):
+                raise ValueError('Choose an active sign-in')
+            key = host_id + ':' + account_id
+            with accounts._login_lock:
+                session = accounts._login_sessions.get(login_id)
+                if not session or session['id'] != key:
+                    raise ValueError('This sign-in has expired. Start it again.')
+                if action == 'login-status':
+                    return {'done': session['done'].is_set(), 'signed_in': session['done'].is_set() and session['result'] == 0}
+                if action == 'login-cancel':
+                    accounts._login_sessions.pop(login_id, None)
+                    session['cancelled'] = True
+                elif session.get('tool') != 'claude':
+                    raise ValueError('This sign-in is completed in your browser')
+            if action == 'login-cancel':
+                accounts._stop_remote_login(session['process'])
+                return {'cancelled': True}
+            return accounts.submit_login_code(key, login_id, body.get('code'))
+
+        if not host.get('can_execute'):
+            host = probe_host(host_id)
+        if not host.get('can_execute') or not host.get('machine_id'):
+            raise ValueError(host.get('error') or 'Cluster unavailable. Check the connection and allocation.')
+        if action == 'login':
+            provider = body.get('provider')
+            if not isinstance(account_id, str) or not host_connector.PROFILE.fullmatch(account_id):
+                raise ValueError('Choose a configured account')
+            import broker
+            if any(run.get('host_id') == host_id and run.get('account_id') == account_id
+                   and run.get('status') in ('running', 'starting', 'queued', 'pending')
+                   for run in broker.instance().store.list(summaries=True)):
+                raise ValueError('This account has an active Library chat. Sign in after its turn finishes.')
+            return accounts.start_remote_login(host_id, account_id, provider)
+        if 'account-management' not in (host.get('capabilities') or []):
+            raise ValueError('Update the cluster connector to check and add accounts here.')
+        if action == 'add':
+            result = _account_command(host, 'account-add', tool=body.get('provider'), label=body.get('label'))
+            return {'account_id': result['account_id']}
+        if action == 'refresh':
+            if 'account-quota' in (host.get('capabilities') or []):
+                current = refresh_host_account_quotas(host, force=True)
+                return {'ok': True, 'checked': len(current.get('accounts', []))}
+            result = _account_command(host, 'account-status')
+            with _LOCK:
+                current = _PROBES.get(host_id) or {}
+                if any(current.get(k) != host.get(k) for k in ('machine_id', 'job_id')):
+                    raise ValueError('The execution host changed. Check the connection and try again.')
+                status = {(a['tool'], a['id']):{k:a[k] for k in ('logged_in','email') if k in a}
+                          for a in result['accounts']}
+                _ACCOUNT_STATUS[host_id] = (host['machine_id'], host.get('job_id'), time.monotonic(), status)
+                _merge_account_status(host_id, current)
+            return {'ok': True, 'checked': len(status)}
+        raise ValueError('Unsupported account action')
+    except subprocess.TimeoutExpired:
+        return {'error': 'Cluster account check timed out. Try again.'}, 504
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
+        return {'error': str(exc)}, 400
+
+
+ROUTES = {('GET', '/api/hosts'): get_hosts, ('POST', '/api/hosts/probe'): post_probe,
+          ('POST', '/api/hosts/accounts'): post_host_accounts}
 BACKGROUND = []

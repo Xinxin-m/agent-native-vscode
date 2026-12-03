@@ -205,6 +205,11 @@ def _start_login(aid):
     return accounts.start_login(aid)
 
 
+def _start_pool_login(pool, account_id):
+    import pools
+    return pools.start_login(pool, account_id)
+
+
 def _orch_store(root):
     store = _STORES.get(str(root))
     if store is None:
@@ -434,6 +439,9 @@ def _app_items(now, rows):
             continue
         key = n.get('chat_key')
         options, recover = _recovery(n, rows, by_id) if not archived and not closed else ([], {})
+        pool_login = n.get('pool_login') if not archived and not closed else None
+        if pool_login:
+            options = ['Sign in']
         item = _item('notice:' + n['key'], 'app', n.get('kind') or 'other', _app_title(n), n.get('first_seen') or now,
                      body=n.get('message') or '', chat_key=key, chat_title=_chat_title(key) if key else None,
                      state='archived' if archived else 'open', seen='read_at' in n, shown='shown_at' in n,
@@ -442,7 +450,7 @@ def _app_items(now, rows):
         if n.get('run_id'):
             item['run_id'] = n['run_id']
         items.append(item)
-        routes[item['id']] = {'type': 'notice', 'key': n['key'], 'recover': recover}
+        routes[item['id']] = {'type': 'notice', 'key': n['key'], 'recover': recover, 'pool_login': pool_login}
     for family, end in ended.items():
         account_id, _, window = family.partition(':usage:')
         row = by_id.get(account_id)
@@ -656,6 +664,13 @@ def _answer(id, item, route, body, now):
         if isinstance(result, tuple):
             return result
         extra['run_id'] = (result.get('run') or {}).get('id')
+    elif kind == 'notice' and route.get('pool_login'):
+        try:
+            login = _start_pool_login(**route['pool_login'])
+        except (ValueError, RuntimeError, OSError) as error:
+            return _error(str(error), 'login_failed', 502)
+        notices.act(_path(), {'action': 'read', 'key': route['key']}, now)
+        return _result(id, now, login=login)
     elif kind == 'notice' and route.get('recover'):
         recover = route['recover']
         try:

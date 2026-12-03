@@ -1430,18 +1430,23 @@ def start_remote_login(host_id, account_id, tool):
         host = hosts.probe_host(host_id)
     if not host.get('can_execute') or not host.get('machine_id'):
         raise ValueError(label + ' is offline or not allocated; start its compute session, then try again')
-    if tool != 'claude':
+    if tool not in ('claude', 'codex'):
+        raise ValueError('Unsupported account provider')
+    if tool == 'codex' and 'account-management' not in (host.get('capabilities') or []):
         raise ValueError('Codex sign-in on ' + label + ' must run there: codex login. Then retry the message.')
     if 'login' not in (host.get('capabilities') or []):
         raise ValueError(label + "'s Library connector predates remote sign-in. Install the current host_connector.py there, or run claude auth login on the host, then retry.")
     if not any(a.get('id') == account_id and a.get('tool') == tool for a in host.get('accounts') or []):
         raise ValueError('Account ' + str(account_id) + ' is not configured on ' + label)
     key = host_id + ':' + account_id
+    def public(session):
+        return {'ok': True, 'id': account_id, 'account_id': account_id, 'host_id': host_id,
+                'login_started': True, 'needs_code': session['code_required'],
+                **{k: session.get(k) for k in ('login_id', 'authorization_url', 'code_required', 'browser_opened', 'message', 'device_code')}}
     with _login_lock:
         for session in _login_sessions.values():
             if session['id'] == key and not session['done'].is_set():
-                return {'ok': True, 'id': account_id, 'host_id': host_id, 'login_started': True, 'needs_code': True,
-                        **{k: session.get(k) for k in ('login_id', 'authorization_url', 'code_required', 'browser_opened', 'message')}}
+                return public(session)
     request = dict(host_id=host_id, machine_id=host['machine_id'], job_id=host.get('job_id'), tool=tool, account_id=account_id)
     proc = subprocess.Popen(host_connector.ssh_command(host, 'login', request), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -1453,21 +1458,25 @@ def start_remote_login(host_id, account_id, tool):
             except ValueError:
                 return None
         return None
-    first = line(40) or {}
+    first = line(62) or {}
     url = first.get('authorization_url')
-    if not isinstance(url, str) or not REMOTE_AUTH_URL.match(url):
+    device_code = first.get('device_code')
+    valid_url = (REMOTE_AUTH_URL.fullmatch(url) if tool == 'claude' else
+                 url == 'https://auth.openai.com/codex/device' and isinstance(device_code, str)
+                 and re.fullmatch(r'[A-Z0-9]{4,5}-[A-Z0-9]{4,5}', device_code)) if isinstance(url, str) else False
+    if not valid_url or first.get('account_id') != account_id:
         _stop_remote_login(proc)
-        detail = (proc.stderr.read() or '').strip().replace('Connector: ', '')[-300:] if proc.poll() is not None else ''
-        raise RuntimeError(detail or 'Claude sign-in could not start on ' + label + '. Try again.')
+        raise RuntimeError(tool.capitalize() + ' sign-in could not start on ' + label + '. Try again.')
     login_id = uuid.uuid4().hex
-    message = 'Signing in to ' + label + ' Claude account ' + account_id + '. Finish in your browser, then paste the code here.'
+    code_required = tool == 'claude'
+    message = 'Signing in to ' + label + ' ' + tool.capitalize() + ' account ' + account_id + '. Finish in your browser' + (', then paste the code here.' if code_required else '.')
 
     def write(code):
         proc.stdin.write(code + '\n')
         proc.stdin.flush()
     session = {'id': key, 'process': proc, 'write': write, 'code_wait': 100, 'done': threading.Event(), 'result': None,
                'error': None, 'tool': tool, 'host_id': host_id, 'authorization_url': url, 'login_id': login_id,
-               'code_required': True, 'message': message}
+               'code_required': code_required, 'device_code': device_code, 'message': message}
     with _login_lock:
         _login_sessions[login_id] = session
 
@@ -1485,9 +1494,7 @@ def start_remote_login(host_id, account_id, tool):
             session['done'].set()
     threading.Thread(target=finish, daemon=True).start()
     session['browser_opened'] = _open_login_browser(url)
-    return {'ok': True, 'id': account_id, 'host_id': host_id, 'login_started': True, 'login_id': login_id,
-            'authorization_url': url, 'browser_opened': session['browser_opened'], 'code_required': True,
-            'needs_code': True, 'message': message}
+    return public(session)
 
 
 def _stop_remote_login(proc):

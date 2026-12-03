@@ -45,6 +45,7 @@ FILES = {
     "seen": os.path.join(DATA, "seen.json"),
     "live": os.path.join(DATA, "live.json"),
     "config": os.path.join(DATA, "config.json"),
+    "visible_agent_sessions": os.path.join(DATA, "visible_agent_sessions.json"),
 }
 LOCK = threading.Lock()
 SCAN_LOCK = threading.Lock()
@@ -207,14 +208,15 @@ def build_state():
         cfg = jload("config", {})
         cfg = cfg if isinstance(cfg, dict) else {}
         excluded = config_exclusions(cfg)
+        visible_agent_sessions = set(jload("visible_agent_sessions", []))
         cfg = dict(cfg, excluded_cwds=excluded, sidebar_list=cfg.get("sidebar_list") if cfg.get("sidebar_list") in sidebar.LISTS else "recent")
         chats = []
         dirs = {}
         for k, m in index.items():
             cwd = m.get("cwd") or "?"
             dirs[cwd] = dirs.get(cwd, 0) + 1
-            if any(cwd == e or cwd.startswith(e.rstrip("/") + "/")
-                   for e in excluded):
+            if k not in visible_agent_sessions and any(cwd == e or cwd.startswith(e.rstrip("/") + "/")
+                                                       for e in excluded):
                 continue
             e = enrich.get(k) or {}
             chats.append({**{x: m[x] for x in
@@ -274,7 +276,7 @@ def build_state():
 
 def _state_signature():
     sig = []
-    for path in [FILES[n] for n in ("index", "enrich", "projects", "flags", "views", "seen", "live", "config")] + [CODEX_MODELS_CACHE]:
+    for path in [FILES[n] for n in ("index", "enrich", "projects", "flags", "views", "seen", "live", "config", "visible_agent_sessions")] + [CODEX_MODELS_CACHE]:
         try:
             st = os.stat(path)
             sig.append((path, st.st_mtime_ns, st.st_size, st.st_ino))

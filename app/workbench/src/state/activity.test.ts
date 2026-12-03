@@ -27,3 +27,10 @@ it('gives a stalled broker run priority over the live process spinner',()=>{
  expect(rowStatus(get(run).live,true)).toBe('stalled');
  expect(get({...run,stalled:false})).toMatchObject({live:'working',running:true});
 });
+
+it('clears an old completion badge when a new native reply is verified',()=>{
+ const now=Date.now();
+ const previous={key:resource.key,status:'completed',finished_at:new Date(now-1000).toISOString()};
+ const fresh={chat_key:resource.key,alive:true,status:'running',observed_at:now/1000};
+ expect(chatActivity(resource,{},[previous],[],{},[fresh])).toMatchObject({running:true,finished:false});
+});

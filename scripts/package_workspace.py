@@ -43,6 +43,7 @@ def files_to_ship(root=ROOT):
     names += [str(p.relative_to(root)) for p in (root/'workbench/src').rglob('*') if p.is_file() and p.suffix in SOURCE_SUFFIXES]
     names += [str(p.relative_to(root)) for p in bundled_files(root)]
     extension_files = ['package.py','bundle_project_map.py','notes.cjs','artifact-preview.cjs','live-document.cjs','project-map.cjs','package.json','extension.js','core.js','README.md','media/panel.js','media/auth-recovery.js','media/notification-center.js','media/notification-center.css','media/session-reference-menu.js','media/state.js','media/run-phase.js','media/resume-cost.js','media/native-commands.json','media/panel.css','media/markdown-it.min.js','media/purify.min.js','media/markdown-it.LICENSE','media/dompurify.LICENSE']
+    extension_files.append('media/composer-markdown.js')
     extension_files += ['media/preview/'+name for name in ('katex.min.js','auto-render.min.js','runtime.js','katex.LICENSE')]
     extension_files += ['media/project-map/'+name for name in ['index.html','style.css','markdown-it.min.js','purify.min.js','graph_state.js','content.js','layout.js','display.js','bridge.js','app.js','bundle.json']]
     names += ['vscode-library/'+name for name in extension_files]

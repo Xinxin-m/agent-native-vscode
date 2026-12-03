@@ -1,17 +1,24 @@
+import { DropdownMenuActionViewItem } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IAction, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 /* Named groups within the native editor tab strip. */
 import { Emitter } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { EditorsOrder } from '../../../common/editor.js';
+import { EditorInputCapabilities, EditorsOrder, EditorExtensions, IEditorFactoryRegistry, isEditorCommandsContext } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { CustomEditorInput } from '../../../contrib/customEditor/browser/customEditorInput.js';
 import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IEditorGroupsService, IEditorGroup, GroupsOrder } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService, IEditorGroup, GroupDirection, GroupsOrder } from '../../../services/editor/common/editorGroupsService.js';
 import { libraryChatIdentity } from './libraryChatIdentity.js';
-import { TabGroupModel } from './libraryTabGroupModel.js';
+import { LibraryTabGroup, SavedLibraryTabGroup, SavedTabGroupMember, TabGroupModel } from './libraryTabGroupModel.js';
 import { planPaneArrangement } from './libraryPaneArrangement.js';
+import { getEditorsTransferVeto, IEditorTransferVeto } from './editorTransferVeto.js';
 
 const STORAGE_KEY = 'library.namedTabGroups';
 let model: TabGroupModel | undefined;
@@ -19,7 +26,7 @@ let modelStorage: IStorageService | undefined;
 const changed = new Emitter<void>();
 export const onDidChangeLibraryTabGroups = changed.event;
 export function tabGroups(storage: IStorageService): TabGroupModel {
- modelStorage = storage;
+ if (modelStorage !== storage) { model = undefined; modelStorage = storage; }
  return model ??= new TabGroupModel(storage.get(STORAGE_KEY, StorageScope.WORKSPACE));
 }
 export function saveTabGroups(storage: IStorageService): void {
@@ -44,6 +51,14 @@ export function tabIdentity(editor: EditorInput): string | undefined {
  }
  return editor.resource ? `file:${editor.resource.toString()}` : undefined;
 }
+function nativeChatAlias(editor: EditorInput): string | undefined {
+ if (!(editor instanceof WebviewInput)) return undefined;
+ try {
+  const resource = JSON.parse(editor.webview.state ?? '{}').resource;
+  const key = resource?.kind === 'chat' && resource.meta?.nativeKey;
+  return typeof key === 'string' && key ? `chat:${key}` : undefined;
+ } catch { return undefined; }
+}
 // Panels without a persisted session ID can still participate while they are open.
 const temporaryKeys = new WeakMap<EditorInput, string>();
 export function membershipKey(editor: EditorInput): string {
@@ -60,15 +75,240 @@ export function membershipKey(editor: EditorInput): string {
  return temporary;
 }
 let arranging = false;
+export function transferTabMembership(storage: IStorageService, source: number, target: number, editor: EditorInput): void {
+ if (arranging || source === target) return;
+ const key = membershipKey(editor);
+ const model = tabGroups(storage);
+ if (!model.groupFor(String(source), key)) return;
+ model.transfer(String(source), String(target), key);
+ saveTabGroups(storage);
+}
 export function reconcileTabMove(storage: IStorageService, group: IEditorGroup, editor: EditorInput, allowRemove = true): void {
  if (arranging) return;
  const key = membershipKey(editor);
  if (key && tabGroups(storage).reconcileMove(String(group.id), key, group.getEditors(EditorsOrder.SEQUENTIAL).map(membershipKey), allowRemove)) saveTabGroups(storage);
 }
-function makeContiguous(group: IEditorGroup, editors: EditorInput[]): void {
- const all = group.getEditors(EditorsOrder.SEQUENTIAL); const selected = all.filter(editor => editors.includes(editor));
+
+function groupEditors(pane: IEditorGroup, group: LibraryTabGroup): EditorInput[] {
+ return pane.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => group.keys.includes(membershipKey(editor)));
+}
+
+export function moveNamedTabGroup(storage: IStorageService, source: IEditorGroup, target: IEditorGroup, id: string, showVeto: (veto: IEditorTransferVeto) => void, index = target.count): boolean {
+ const model = tabGroups(storage);
+ const group = model.groups(String(source.id)).find(group => group.id === id);
+ if (!group) return false;
+ const editors = groupEditors(source, group);
+ if (!editors.length) return false;
+ const veto = source === target ? undefined : getEditorsTransferVeto(editors, source.id, target.id);
+ if (veto) { showVeto(veto); return false; }
+ const active = source.activeEditor && editors.includes(source.activeEditor) ? source.activeEditor : editors[0];
+ const targetEditors = target.getEditors(EditorsOrder.SEQUENTIAL);
+ // A whole group inserted beside another group stays separate.
+ const previous = targetEditors[index - 1];
+ const next = targetEditors[index];
+ const neighbor = previous && model.groupFor(String(target.id), membershipKey(previous));
+ if (neighbor && neighbor.id !== id && next && neighbor.keys.includes(membershipKey(next))) {
+  index = targetEditors.findIndex(editor => neighbor.keys.includes(membershipKey(editor)));
+ }
+
+ arranging = true;
+ try {
+  if (source === target) {
+   const start = index - targetEditors.slice(0,index).filter(editor => editors.includes(editor)).length;
+   const move = editors.map((editor, offset) => ({editor, options:{index:start+offset,preserveFocus:true}}));
+   if (start > targetEditors.indexOf(editors[0])) move.reverse();
+   source.moveEditors(move, target);
+  } else {
+   const moved = source.moveEditors(editors.map((editor, offset) => ({editor, options:{index:index+offset,pinned:true,preserveFocus:true}})), target);
+   if (!moved) return false;
+   model.moveGroup(String(source.id), String(target.id), id);
+  }
+ } finally { arranging = false; }
+ saveTabGroups(storage);
+ void target.openEditor(active);
+ target.focus();
+ return true;
+}
+
+const pendingGroups = new Set<string>();
+CommandsRegistry.registerCommand('_library.closeTabGroup', async (accessor, paneId: number, id: string) => {
+ const groups = accessor.get(IEditorGroupsService);
+ const storage = accessor.get(IStorageService);
+ const notification = accessor.get(INotificationService);
+ const pane = groups.getGroup(paneId);
+ const model = tabGroups(storage);
+ const group = model.groups(String(paneId)).find(group => group.id === id);
+ if (!pane || !group || pendingGroups.has(id)) return;
+ const editors = groupEditors(pane, group);
+ if (!editors.length) return;
+ const registry = Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory);
+ const tabs: SavedTabGroupMember[] = [];
+ for (const editor of editors) {
+  const serializer = registry.getEditorSerializer(editor);
+  const value = serializer?.canSerialize(editor) ? serializer.serialize(editor) : undefined;
+  if (typeof value !== 'string' || editor.hasCapability(EditorInputCapabilities.CannotClose)) {
+   notification.warn(`“${editor.getName()}” cannot be saved in a closed tab group.`);
+   return;
+  }
+  tabs.push({key:membershipKey(editor),alias:nativeChatAlias(editor),typeId:editor.typeId,value});
+ }
+ pendingGroups.add(id);
+ try {
+  if (await pane.closeEditors(editors) && editors.every(editor => !pane.contains(editor))) {
+   model.closeGroup(String(paneId), id, tabs);
+   saveTabGroups(storage);
+  }
+ } finally { pendingGroups.delete(id); }
+});
+
+CommandsRegistry.registerCommand('_library.focusUnusedChat', async (accessor, column: number) => {
+ const pane = accessor.get(IEditorGroupsService).getGroups(GroupsOrder.GRID_APPEARANCE)[column - 1];
+ if (!pane) return false;
+ for (const editor of pane.getEditors(EditorsOrder.SEQUENTIAL)) {
+  if (!(editor instanceof WebviewInput) || editor.providerId !== 'library.conversation') continue;
+  try {
+   const {resource,storage} = JSON.parse(editor.webview.state ?? '{}');
+   if (resource?.kind !== 'chat' || !resource.draftId || resource.key || resource.runId || !storage ||
+       Object.keys(resource.meta ?? {}).some(key => key !== 'source' && (key !== 'nativeKey' || resource.meta.nativeKey))) continue;
+   const value = storage['library.workbench.conversation.draft:' + resource.draftId];
+   const draft = value ? JSON.parse(value).record : {};
+   if (!draft || draft.text || draft.attachments?.length || draft.pending || draft.sent?.length || draft.runId || draft.nativeKey) continue;
+   await pane.openEditor(editor);
+   pane.focus();
+   return true;
+  } catch { continue; }
+ }
+ return false;
+});
+
+function groupChoices(model: TabGroupModel, panes: readonly IEditorGroup[]) {
+ const open = panes.flatMap((pane, index) => model.groups(String(pane.id))
+  .filter(group => groupEditors(pane, group).length)
+  .map(group => ({label:group.name,description:`Pane ${index+1}`,id:group.id})));
+ const closed = model.savedGroups().map(group => ({label:group.name,description:'Closed',id:group.id}));
+ return [...open, ...closed];
+}
+
+export function createLibraryPaneMenu(action: IAction, target: IEditorGroup, services: IInstantiationService, menus: IContextMenuService, menuAsChild = false) {
+ return new DropdownMenuActionViewItem(action, {
+  getActions: () => services.invokeFunction(accessor => libraryPaneActions(accessor.get(IStorageService), accessor.get(IEditorGroupsService), target, accessor.get(ICommandService)))
+ }, menus, {classNames:'codicon codicon-chevron-down', menuAsChild});
+}
+
+function libraryPaneActions(storage: IStorageService, groups: IEditorGroupsService, target: IEditorGroup, commands: ICommandService) {
+ const panes = groups.getGroups(GroupsOrder.GRID_APPEARANCE).filter(pane => pane.windowId === target.windowId);
+ const choices = groupChoices(tabGroups(storage), panes).map(({id,label}) => toAction({
+  id, label, run: () => commands.executeCommand('_library.openTabGroup', target.id, id)
+ }));
+ if (!choices.length) choices.push(toAction({id:'empty',label:'No tab groups yet',enabled:false,run:()=>{}}));
+ const inPane = (id: string, label: string) => toAction({id, label, run: () => {
+  if (groups.getGroup(target.id) !== target) return;
+  target.focus();
+  return commands.executeCommand(id);
+ }});
+ const split = (id: string, label: string, direction: GroupDirection) => toAction({id,label,run:()=>{
+  if (groups.getGroup(target.id) !== target) return;
+  const pane = groups.addGroup(target,direction);
+  return commands.executeCommand('_library.paneAdd',{groupId:pane.id});
+ }});
+ return [
+  new SubmenuAction('open-group','Open tab group',choices),
+  inPane('library.newNote','Create new note'),
+  toAction({id:'_library.createTabGroup',label:'Create tab group',enabled:!!target.activeEditor,run:()=>{
+   if (!target.activeEditor || groups.getGroup(target.id) !== target) return;
+   return commands.executeCommand('_library.createTabGroup',{groupId:target.id,editorIndex:target.getIndexOfEditor(target.activeEditor)});
+  }}),
+  split('open-beside','Open beside',GroupDirection.RIGHT),
+  split('open-below','Open below',GroupDirection.DOWN),
+  inPane('library.openChat','Open chat…'),
+  inPane('library.openFiles','Files'),
+  inPane('workbench.action.files.openFile','Open file'),
+  inPane('library.addWorkspace','Open folder')
+ ];
+}
+
+CommandsRegistry.registerCommand('_library.openTabGroup', async (accessor, paneId?: number, groupId?: string) => {
+ const groups = accessor.get(IEditorGroupsService);
+ const storage = accessor.get(IStorageService);
+ const quick = accessor.get(IQuickInputService);
+ const instantiation = accessor.get(IInstantiationService);
+ const notification = accessor.get(INotificationService);
+ const target = paneId === undefined ? groups.activeGroup : groups.getGroup(paneId);
+ if (!target) return;
+ const panes = () => groups.getGroups(GroupsOrder.GRID_APPEARANCE).filter(pane => pane.windowId === target.windowId);
+ const model = tabGroups(storage);
+ const chosen = groupId ? {id:groupId} : await quick.pick(groupChoices(model, panes()), {title:'Open tab group'});
+ if (!chosen || pendingGroups.has(chosen.id)) return;
+ for (const pane of panes()) {
+  const group = model.groups(String(pane.id)).find(group => group.id === chosen.id);
+  if (!group) continue;
+  const editors = groupEditors(pane, group);
+  if (!editors.length) continue;
+  if (group.collapsed) {
+   model.toggle(String(pane.id), group.id);
+   saveTabGroups(storage);
+  }
+  await pane.openEditor(pane.activeEditor && editors.includes(pane.activeEditor) ? pane.activeEditor : editors[0]);
+  pane.focus();
+  return;
+ }
+ const saved = model.savedGroups().find(group => group.id === chosen.id);
+ if (!saved || groups.getGroup(target.id) !== target) return;
+ pendingGroups.add(saved.id);
+ try {
+  await restoreTabGroup(storage, saved, target, panes(), instantiation);
+ } catch {
+  notification.warn(`Could not open “${saved.name}”.`);
+ } finally { pendingGroups.delete(saved.id); }
+});
+
+async function restoreTabGroup(storage: IStorageService, saved: SavedLibraryTabGroup, target: IEditorGroup, panes: readonly IEditorGroup[], instantiation: IInstantiationService): Promise<void> {
+ const registry = Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory);
+ const existing = new Map<string, {pane: IEditorGroup; editor: EditorInput}>();
+ for (const pane of [target, ...panes.filter(pane => pane !== target)]) {
+  for (const editor of pane.getEditors(EditorsOrder.SEQUENTIAL)) {
+   const key = membershipKey(editor);
+   if (!existing.has(key)) existing.set(key, {pane,editor});
+  }
+ }
+ for (const entry of [...existing.values()]) {
+  const alias = nativeChatAlias(entry.editor);
+  if (alias && !existing.has(alias)) existing.set(alias, entry);
+ }
+ const created: EditorInput[] = [];
+ try {
+  const members = saved.tabs.map(tab => {
+   const open = existing.get(tab.key) ?? (tab.alias ? existing.get(tab.alias) : undefined);
+   if (open) {
+    if (open.pane !== target && typeof open.editor.canMove(open.pane.id, target.id) === 'string') throw new Error('Editor cannot move');
+    return open;
+   }
+   const editor = registry.getEditorSerializer(tab.typeId)?.deserialize(instantiation,tab.value);
+   if (!editor) throw new Error('Editor cannot be restored');
+   created.push(editor);
+   return {pane:undefined,editor};
+  });
+  for (const {pane, editor} of members) {
+   if (pane && pane !== target) pane.moveEditor(editor,target,{pinned:true,preserveFocus:true});
+  }
+  await target.openEditors(created.map(editor => ({editor,options:{pinned:true,preserveFocus:true,inactive:true}})));
+  const editors = members.map(member => member.editor);
+  if (!editors.every(editor => target.contains(editor))) throw new Error('Group could not be restored');
+  tabGroups(storage).restoreGroup(String(target.id), saved, editors.map(membershipKey));
+  makeContiguous(target, editors, true);
+  saveTabGroups(storage);
+  await target.openEditor(editors[0]);
+  target.focus();
+ } finally {
+  for (const editor of created) if (!target.contains(editor)) editor.dispose();
+ }
+}
+function makeContiguous(group: IEditorGroup, editors: EditorInput[], inOrder = false): void {
+ const all = group.getEditors(EditorsOrder.SEQUENTIAL);
+ const current = all.filter(editor => editors.includes(editor));
+ const selected = inOrder ? editors : current;
  if (!selected.length) return;
- const start = all.indexOf(selected[0]);
+ const start = all.indexOf(current[0]);
  arranging = true;
  try { for (let offset = 0; offset < selected.length; offset++) group.moveEditor(selected[offset], group, {index:start + offset, preserveFocus:true}); }
  finally { arranging = false; }
@@ -142,6 +382,26 @@ export function addGroupMembers(storage: IStorageService, target: IEditorGroup, 
  makeContiguous(target, target.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => members.has(membershipKey(editor))));
  saveTabGroups(storage);
 }
+function askGroupName(quick: IQuickInputService): Promise<string | undefined> {
+ return quick.input({title:'Name tab group', validateInput:async value => value.trim() ? undefined : 'Enter a name'})
+  .then(value => value?.trim());
+}
+
+async function createWholePaneGroup(groups: IEditorGroupsService, quick: IQuickInputService, storage: IStorageService, pane: IEditorGroup) {
+ if (!pane.getEditors(EditorsOrder.SEQUENTIAL).length) return;
+ const name = await askGroupName(quick);
+ if (name && groups.getGroup(pane.id) === pane) {
+  addGroupMembers(storage, pane, generateUuid(), name, pane.getEditors(EditorsOrder.SEQUENTIAL));
+ }
+}
+
+CommandsRegistry.registerCommand('_library.createGroupFromPane', async (accessor, ...args: unknown[]) => {
+ const context = args.find(isEditorCommandsContext);
+ const groups = accessor.get(IEditorGroupsService);
+ const pane = context ? groups.getGroup(context.groupId) : groups.activeGroup;
+ if (pane) await createWholePaneGroup(groups, accessor.get(IQuickInputService), accessor.get(IStorageService), pane);
+});
+
 CommandsRegistry.registerCommand('_library.createTabGroup', async (accessor, context?: TabContext) => {
  const groups = accessor.get(IEditorGroupsService);
  const selection = groupSelection(groups, context);
@@ -149,10 +409,29 @@ CommandsRegistry.registerCommand('_library.createTabGroup', async (accessor, con
  const target = selection.group;
  const quick = accessor.get(IQuickInputService);
  const storage = accessor.get(IStorageService);
- const selected = await pickOpenTabs(quick, groups.getPart(target).getGroups(GroupsOrder.GRID_APPEARANCE), target, selection.editors);
+ const panes = groups.getPart(target).getGroups(GroupsOrder.GRID_APPEARANCE);
+ if (!context) {
+  const paneChoices = [target, ...panes.filter(pane => pane !== target)].flatMap(pane => {
+   const count = pane.getEditors(EditorsOrder.SEQUENTIAL).length;
+   return count ? [{
+    label: 'Pane ' + (panes.indexOf(pane) + 1) + (pane === target ? ' (current)' : ''),
+    description: count === 1 ? 'All tabs · 1 tab' : 'All tabs · ' + count + ' tabs',
+    pane
+   }] : [];
+  });
+  if (!paneChoices.length) return;
+  const choice = await quick.pick([...paneChoices, {label:'Select individual tabs…', description:'', pane:undefined}],
+   {title:'Create named tab group', placeHolder:'Choose a whole pane or select individual tabs'});
+  if (!choice) return;
+  if (choice.pane) {
+   await createWholePaneGroup(groups, quick, storage, choice.pane);
+   return;
+  }
+ }
+ const selected = await pickOpenTabs(quick, panes, target, selection.editors);
  if (!selected?.length) return;
- const name = (await quick.input({title:'Name tab group', validateInput:async value => value.trim() ? undefined : 'Enter a name'}))?.trim();
- if (!name || !groups.getGroup(target.id)) return;
+ const name = await askGroupName(quick);
+ if (!name || groups.getGroup(target.id) !== target) return;
  const options = groups.enforcePartOptions({closeEmptyGroups:false});
  try {
   for (const {pane, editor} of selected) {
@@ -209,7 +488,7 @@ CommandsRegistry.registerCommand('_library.groupTabsByProject', async (accessor,
  try{
   for(const record of records){const source=groups.groups.find(pane=>pane.contains(record.editor)),target=groups.getGroup(targets.get(record.bucket)!);if(source&&target&&source!==target){const moved=await source.moveEditor(record.editor,target,{preserveFocus:true,pinned:true});if(moved){const key=tabIdentity(record.editor);if(key)model.transfer(String(source.id),String(target.id),key);}}}
   for(const pane of panes){
-   const buckets=new Map<string,{name:string;editors:EditorInput[]}>();for(const record of records)if(pane.contains(record.editor)){const bucket=buckets.get(record.bucket)||{name:record.label,editors:[]};bucket.editors.push(record.editor);buckets.set(record.bucket,bucket);}
+   const buckets=new Map<string,{name:string;editors:EditorInput[]}>();for(const record of records)if(targets.get(record.bucket)===pane.id&&pane.contains(record.editor)){const bucket=buckets.get(record.bucket)||{name:record.label,editors:[]};bucket.editors.push(record.editor);buckets.set(record.bucket,bucket);}
    const replacements:{id:string;name:string;keys:string[]}[]=[];
    for(const [id,bucket]of buckets){const all=pane.getEditors(EditorsOrder.SEQUENTIAL),selected=all.filter(editor=>bucket.editors.includes(editor)),start=all.indexOf(selected[0]);for(let index=0;index<selected.length;index++)pane.moveEditor(selected[index],pane,{index:start+index,preserveFocus:true});replacements.push({id:`project:${id}`,name:bucket.name,keys:bucket.editors.map(editor=>tabIdentity(editor)!).filter(Boolean)});}
    model.replaceAutomatic(String(pane.id),replacements);

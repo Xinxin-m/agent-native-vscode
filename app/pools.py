@@ -12,10 +12,15 @@ route() keeps enabled Library launches on the configured local pool.
 import http.cookiejar
 import json
 import os
+import re
 import shlex
+import signal
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import notices
@@ -25,6 +30,9 @@ CCS_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts',
 CCS_DIST = '/opt/homebrew/lib/node_modules/@kaitranntt/ccs/dist'
 NODE = '/opt/homebrew/bin/node'
 CODEX_LB = 'http://127.0.0.1:2455'
+CLAUDE_CALLBACK_PORT = 54545
+CODEX_LB_PORT = urllib.parse.urlsplit(CODEX_LB).port
+CODEX_CALLBACK_PORT = 1455
 WINDOW_KINDS = {300: '5h', 10080: '7d'}
 WINDOW_LABELS = {'5h': 'Session (5h)', '7d': 'Weekly'}
 CODEX_LB_STATES = {'active': 'available', 'paused': 'paused', 'rate_limited': 'cooling', 'quota_exceeded': 'cooling'}
@@ -40,6 +48,8 @@ POOL_OF = {'claude': 'ccs', 'codex': 'codex-lb'}
 
 _serving = {}  # pool -> account the previous poll saw serving; the first poll after a start only learns
 _codex_lb = {'opener': None}
+_ccs_login_lock = threading.Lock()
+_ccs_login = {}
 
 
 # ---------------------------------------------------------------- load boundary: raw -> snapshot
@@ -53,8 +63,9 @@ def parse_ccs(raw):
                     'reset': notices._epoch(w.get('reset_at'))}
                    for w in a.get('windows') or [] if w.get('used_percent') is not None]
         until = a.get('cooldown_until')
+        needs_signin = True if a.get('needs_reauth') is True else False if a.get('quota_ok') is True else None
         accounts[a['id']] = {'name': a.get('email') or a.get('nickname') or a['id'], 'state': a.get('state') or 'unavailable',
-                             'until': until / 1000 if until else None, 'windows': windows}
+                             'until': until / 1000 if until else None, 'windows': windows, 'needs_signin': needs_signin}
     order = [aid for aid in raw['order'] if aid in accounts]
     serving = next((aid for aid in order if accounts[aid]['state'] == 'available'), None)
     return {'pool': 'ccs', 'title': 'Claude pool (CCS)', 'order': order, 'serving': serving, 'accounts': accounts}
@@ -75,9 +86,11 @@ def parse_codex_lb(accounts_payload, logs_payload):
             kind = WINDOW_KINDS.get(a.get('windowMinutes' + slot), slot.lower())
             windows.append({'kind': kind, 'label': WINDOW_LABELS.get(kind, slot), 'percent': 100 - float(remaining),
                             'reset': notices._epoch(a.get('resetAt' + slot))})
+        status = a.get('status')
         accounts[a['accountId']] = {'name': a.get('displayName') or a.get('email') or a['accountId'],
-                                    'state': CODEX_LB_STATES.get(a.get('status'), 'unavailable'),
-                                    'until': None, 'windows': windows}
+                                    'state': CODEX_LB_STATES.get(status, 'unavailable'),
+                                    'until': None, 'windows': windows,
+                                    'needs_signin': True if status == 'reauth_required' else False if status in CODEX_LB_STATES else None}
     latest = logs_payload['requests'][0].get('accountId') if logs_payload['requests'] else None
     order = sorted(accounts, key=lambda aid: (_worst(accounts[aid]) or {}).get('percent', 0))
     return {'pool': 'codex-lb', 'title': 'Codex pool (codex-lb)', 'order': order,
@@ -156,12 +169,15 @@ def _codex_lb_login():
     return opener
 
 
-def _codex_lb_get(path):
+def _codex_lb_json(path, body=None):
+    url = CODEX_LB + path
+    request = url if body is None else urllib.request.Request(
+        url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
     for attempt in range(2):
         if _codex_lb['opener'] is None:
             _codex_lb['opener'] = _codex_lb_login()
         try:
-            with _codex_lb['opener'].open(CODEX_LB + path, timeout=15) as response:
+            with _codex_lb['opener'].open(request, timeout=15) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             if error.code != 401 or attempt:
@@ -170,7 +186,98 @@ def _codex_lb_get(path):
 
 
 def read_codex_lb():
-    return parse_codex_lb(_codex_lb_get('/api/accounts'), _codex_lb_get('/api/request-logs?limit=1'))
+    return parse_codex_lb(_codex_lb_json('/api/accounts'), _codex_lb_json('/api/request-logs?limit=1'))
+
+
+def _is_provider_url(url, hosts):
+    if not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme == 'https' and parsed.netloc in hosts
+
+
+def _open_pool_login(url, hosts):
+    if not _is_provider_url(url, hosts):
+        raise ValueError('The account pool did not return a trusted provider sign-in URL.')
+    import accounts
+    return accounts._open_login_browser(url)
+
+
+def _port_owners(port, listeners_only=False):
+    command = ['/usr/sbin/lsof', '-nP', '-t', f'-iTCP:{port}']
+    if listeners_only:
+        command.extend(('-sTCP:LISTEN', '-a'))
+    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    if result.returncode not in (0, 1) or result.stderr.strip():
+        raise RuntimeError(f'Could not check local browser authorization port {port}.')
+    return {int(pid) for pid in result.stdout.split() if pid.isdecimal()}
+
+
+def _ccs_login_url(account_id):
+    hosts = {'claude.ai', 'platform.claude.com', 'console.anthropic.com'}
+    with _ccs_login_lock:
+        running = _ccs_login.get('process')
+        if running and running.poll() is None:
+            if _ccs_login['account_id'] != account_id:
+                raise ValueError('Another Claude pool sign-in is already in progress.')
+            return _ccs_login['url']
+        if _port_owners(CLAUDE_CALLBACK_PORT):
+            raise ValueError('Claude pool authorization port 54545 is already in use. Try again after it is free.')
+        # Override CCS's destructive port cleanup only within this OAuth
+        # process. A listener that starts after the check must survive too.
+        script = (
+            "const dir=process.argv[1];"
+            "require(dir+'/environment-detector.js').killProcessOnPort=()=>false;"
+            "const {triggerOAuth}=require(dir+'/oauth-handler.js');"
+            "triggerOAuth('claude',{add:true,headless:true,portForward:true,fromUI:true,"
+            "expectedAccountId:process.argv[2]}).then(account=>{process.exitCode=account?0:1},"
+            "()=>{process.exitCode=1});"
+        )
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(
+                [NODE, '-e', script, CCS_DIST + '/cliproxy/auth', account_id],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                env=dict(os.environ, BROWSER='/usr/bin/false', NO_COLOR='1'))
+            deadline = time.monotonic() + 12
+            offset, content = 0, ''
+            while time.monotonic() < deadline:
+                chunk = os.pread(log.fileno(), 65536, offset)
+                offset += len(chunk)
+                content = (content + chunk.decode(errors='replace'))[-65536:]
+                for url in re.findall(r'https://[^\s<>\x1b]+', content):
+                    if _is_provider_url(url, hosts) and '/oauth/' in urllib.parse.urlsplit(url).path:
+                        _ccs_login.update(account_id=account_id, process=proc, url=url)
+                        return url
+                if proc.poll() is not None:
+                    break
+                time.sleep(.1)
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            raise RuntimeError('Claude pool sign-in could not start. Try again.')
+
+
+def start_login(pool, account_id):
+    """Begin OAuth for the pooled credential named by a current sign-in notice."""
+    if pool == 'ccs':
+        opened = _open_pool_login(_ccs_login_url(account_id),
+                                  {'claude.ai', 'platform.claude.com', 'console.anthropic.com'})
+    elif pool == 'codex-lb':
+        server = _port_owners(CODEX_LB_PORT, listeners_only=True)
+        callbacks = _port_owners(CODEX_CALLBACK_PORT, listeners_only=True)
+        if callbacks - server:
+            raise ValueError('Codex pool authorization port 1455 is already in use. Try again after it is free.')
+        reply = _codex_lb_json('/api/oauth/start', {'accountId': account_id, 'forceMethod': 'browser'})
+        if not _port_owners(CODEX_CALLBACK_PORT, listeners_only=True) & server:
+            raise RuntimeError('Codex pool could not start its browser callback on port 1455. Try again.')
+        opened = _open_pool_login(reply.get('authorizationUrl'), {'auth.openai.com'})
+    else:
+        raise ValueError('Unknown account pool.')
+    if not opened:
+        raise RuntimeError('The provider sign-in could not open in your default browser.')
+    return {'browser_opened': True}
 
 
 # ---------------------------------------------------------------- launch routing
@@ -280,5 +387,7 @@ def poll(path, threshold, now=None, readers=(read_ccs, read_codex_lb)):
         for event in events(snap, _serving.get(snap['pool']), threshold, now):
             notices.announce(path, event['key'], event['kind'], event['message'], at=event['at'],
                              account_id=event['account_id'], now=now)
+        for aid, account in snap['accounts'].items():
+            notices.observe_pool_signin(path, snap['pool'], aid, account['name'], account.get('needs_signin'), now)
         if snap['serving']:
             _serving[snap['pool']] = snap['serving']

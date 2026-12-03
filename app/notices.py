@@ -263,6 +263,25 @@ def resolve_signin(path, account_id, now=None):
             _write(path, state)
 
 
+def observe_pool_signin(path, pool, account_id, name, needs_signin, now):
+    """Record a verified pool credential failure independently of a CLI profile."""
+    if needs_signin is None:
+        return
+    identity = f'{pool}:{account_id}'
+    if not needs_signin:
+        resolve_signin(path, identity, now)
+        return
+    title = 'Claude pool' if pool == 'ccs' else 'Codex pool'
+    with _LOCK:
+        state = _read(path)
+        records = state.setdefault('notices', {})
+        warning = {'kind': 'auth_expired', 'message': f'{title}: sign in again as {name}.'}
+        key = _incident(records, identity, warning, now, observed=now)
+        if key and 'pool_login' not in records[key]:
+            records[key]['pool_login'] = {'pool': pool, 'account_id': account_id}
+            _write(path, state)
+
+
 def _archived(record):
     return record.get('archived_at', record.get('dismissed_at'))
 

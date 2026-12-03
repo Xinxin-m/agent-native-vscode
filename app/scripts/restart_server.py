@@ -2,12 +2,10 @@
 
     python3 scripts/restart_server.py [--timeout HOURS] [--remove PATH ...] [--log FILE]
 
-Runs started through provider_host.py survive a restart and are reattached by
-the new service. A run whose provider is a direct child of the old service
-(started before provider hosts, or remote) would be interrupted, so this waits
-until none is active, then restarts the server and the attention watcher and
-checks that every hosted run is still owned. --remove deletes files right
-before the restart (each is logged to DELETED_<date>.md beside --log).
+Wait for active runs to finish before restarting the server and the attention
+watcher. Verify that previously blocked hosted runs reattach or finish.
+--remove deletes files right before the restart (each is logged to
+DELETED_<date>.md beside --log).
 """
 import argparse
 import datetime
@@ -17,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +51,15 @@ def active_runs():
     return runs
 
 
+def restart_blockers():
+    # The API includes in-memory states. Check the complete journal inventory
+    # as well because /api/runs returns only the newest 100 rows.
+    rows = api('/api/runs')['runs']
+    if not isinstance(rows, list):
+        raise ValueError('Invalid Library run inventory')
+    return {r['id']: r for r in (*rows, *active_runs()) if r['status'] not in TERMINAL}
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -68,9 +76,23 @@ def describe(run):
             f"pid {run.get('process_pid')} ({host})")
 
 
+def verify_reattachment(before):
+    query = urllib.parse.urlencode({'id': before['id'], 'after': before.get('last_seq') or 0})
+    deadline = time.monotonic() + 30
+    while True:
+        result = api('/api/run?' + query)
+        after = result['run']
+        attached = (not after.get('recovery_blocked')
+                    and after.get('process_identity') == before.get('process_identity')
+                    and any(e.get('event') == 'reattached' for e in result['events']))
+        if attached or after.get('recovery_blocked') or time.monotonic() >= deadline:
+            return after, attached
+        time.sleep(.5)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--timeout', type=float, default=24, help='hours to wait for direct-child runs to finish')
+    parser.add_argument('--timeout', type=float, default=24, help='hours to wait for active runs to finish')
     parser.add_argument('--remove', action='append', default=[], help='file to delete right before the restart')
     parser.add_argument('--log', default='', help='deploy log path; DELETED_<date>.md is written beside it')
     args = parser.parse_args()
@@ -78,24 +100,24 @@ def main():
     old_pid = service_pid(SERVER)
     if not old_pid:
         raise SystemExit('Could not read the current server PID from launchd')
-    log(f'Server PID {old_pid}. Waiting until no direct-child run is active.')
+    log(f'Server PID {old_pid}. Waiting until no Library run is active.')
     deadline = time.monotonic() + args.timeout * 3600
     shown = None
     while True:
         if service_pid(SERVER) != old_pid:
             raise SystemExit('The server was restarted by someone else; nothing done.')
-        legacy = [r for r in active_runs() if not r.get('process_host')]
-        if not legacy:
+        blockers = restart_blockers()
+        if not blockers:
             break
-        ids = sorted(r['id'] for r in legacy)
+        ids = sorted(blockers)
         if ids != shown:
-            log('Waiting for: ' + '; '.join(describe(r) for r in legacy))
+            log('Waiting for: ' + '; '.join(describe(r) for r in blockers.values()))
             shown = ids
         if time.monotonic() > deadline:
-            raise SystemExit('Time limit reached with direct-child runs active. Server was not restarted.')
+            raise SystemExit('Time limit reached with active runs. Server was not restarted.')
         time.sleep(2)
 
-    hosted = active_runs()
+    hosted = [r for r in api('/api/runs')['runs'] if r.get('process_host') and r.get('recovery_blocked')]
     for path in map(Path, args.remove):
         if path.exists():
             path.unlink()
@@ -105,6 +127,8 @@ def main():
                 with ledger.open('a') as handle:
                     handle.write(f'- {datetime.datetime.now().astimezone():%H:%M %Z} deleted `{path}` (approved in the pending deploy list)\n')
             log(f'Deleted {path}')
+    if restart_blockers():
+        raise SystemExit('New Library activity appeared before restart. Server was not restarted.')
     started = time.time()
     subprocess.run(['/bin/launchctl', 'kickstart', '-k', SERVER], check=True)
     for _ in range(120):
@@ -126,15 +150,18 @@ def main():
         time.sleep(.25)
     log(f'Attention watcher restarted: PID {old_attention} -> {service_pid(ATTENTION)}.')
 
-    runs = {r['id']: r for r in api('/api/runs')['runs']}
+    failures = []
     for before in hosted:
-        after = runs.get(before['id']) or json.loads((RUNS / before['id'] / 'run.json').read_text())
-        owned = before['id'] in [r['id'] for r in active_runs()] or after['status'] == 'completed'
+        after, attached = verify_reattachment(before)
+        if not attached:
+            failures.append(before['id'])
         log(f"Hosted run {before['id']}: before {before['status']}/{before.get('phase')}, after {after['status']}/{after.get('phase')}, "
             f"provider pid {before.get('process_pid')} alive {alive(before['process_pid'])}, "
-            f"{'reattached' if owned else 'NOT reattached: ' + str(after.get('error'))}")
+            f"{'reattached' if attached else 'NOT reattached: ' + str(after.get('error'))}")
     if not hosted:
-        log('No hosted run was active at the restart.')
+        log('No blocked hosted run needed reattachment.')
+    if failures:
+        raise SystemExit('Reattachment could not be verified for: ' + ', '.join(failures))
 
 
 if __name__ == '__main__':

@@ -61,4 +61,6 @@ These source tests complement native interaction checks. They do not prove provi
 
 Run `python3 integration/idle_install.py enable` once on the Mac. After signing and verifying a release in its own directory, queue it with `python3 integration/idle_install.py queue "/absolute/path/Library Code.app" REVIEWED_BUNDLE_SHA256 REVIEWED_EXTENSION_SOURCE_HASH`. The launch agent checks once a minute. It checks the running service, older run journals and the fresh session inventory, then invokes the same guarded installer. Active or unattributed agents defer installation. Read `output/idle-install/pending.json` for the current reason and `last-install.json` for the installation receipt.
 
+For a desktop-only release, add `--when-app-closed` to install as soon as Library Code has quit. This mode leaves the chat backend and provider processes running. It cannot be combined with `--refresh-backend`.
+
 For a release that also changes the running Python backend, add `--refresh-backend` when queueing it. The hook records the backend source hash, waits for the same idle checks, and signals the launchd service once. It verifies the replacement service before proceeding with the desktop install.

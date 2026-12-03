@@ -11,7 +11,11 @@ button:disabled{opacity:.55;cursor:default}
 .review-body{min-width:0;min-height:0;flex:1;overflow:auto}
 .review-body>.fv-rendered-edit{height:100%}
 .review-body pre,.document-diff,.empty{padding:16px 24px;margin:0}
-.review-body pre{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--vscode-editor-font-size,14px)/1.6 var(--vscode-editor-font-family,monospace)}
+.review-body pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.review-body>pre{font:calc(var(--vscode-editor-font-size,14px)*var(--zoom))/1.6 var(--vscode-editor-font-family,monospace)}
+.review-body .tiptap,.document-diff{font-size:calc(16px*var(--zoom))}
+.document-diff{overflow-wrap:anywhere}.document-diff table{display:block;overflow-x:auto}
+.review-zoom{display:inline-flex;align-items:center}.review-zoom output{font-size:12px;min-width:3.2em;text-align:center;font-variant-numeric:tabular-nums}
 .review-body [role=toolbar]{padding:6px 12px;background:var(--vscode-editorWidget-background)}
 .review-comments{box-sizing:border-box;width:min(32%,300px);min-width:140px;border-left:1px solid var(--vscode-panel-border);overflow:auto}
 .review-comments header{justify-content:space-between}

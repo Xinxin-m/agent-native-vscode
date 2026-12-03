@@ -1,6 +1,31 @@
+import type {DockviewApi,DockviewWillDropEvent,IDockviewPanel} from 'dockview-react';
 import type {Resource} from './types';
 import {planPaneArrangement} from './paneArrangement';
 export {planPaneArrangement} from './paneArrangement';
+
+export function moveTabGroupToWorkspaceEdge(api:DockviewApi,event:DockviewWillDropEvent){
+ if(event.kind!=='edge'||event.position==='center'||event.defaultPrevented)return;
+ const dragged=event.getData();
+ if(dragged?.viewId!==api.id||!dragged.tabGroupId)return;
+ const group=api.getTabGroups({groupId:dragged.groupId}).find(group=>group.id===dragged.tabGroupId);
+ if(!group?.size)return;
+ const members=group.panelIds.map(id=>api.getPanel(id)).filter((panel):panel is IDockviewPanel=>Boolean(panel));
+ if(!members.length)return;
+ const {label,color,collapsed,componentParams}=group;
+ const active=members.find(panel=>panel.group.activePanel===panel)||members[0];
+ const direction=event.position==='top'?'above':event.position==='bottom'?'below':event.position;
+ // Dockview's outer-edge drop otherwise moves the source pane with its unrelated tabs.
+ event.preventDefault();
+ const pane=api.addGroup({direction,skipSetActive:true});
+ const moved=api.createTabGroup({groupId:pane.id,label,color,componentParams});
+ for(const panel of members){
+  panel.api.moveTo({group:pane,skipSetActive:true});
+  api.addPanelToTabGroup({groupId:pane.id,tabGroupId:moved.id,panelId:panel.id});
+ }
+ if(collapsed)moved.collapse();
+ else active.api.setActive();
+}
+
 export function resourceTabBucket(resource:Resource,mode:'provider'|'project',includeFiles:boolean,state:any,projects:any[]):{id:string;label:string}|undefined {
  const chat=(state.chats||[]).find((item:any)=>item.key===resource.key)||resource.meta||{};
  const provider=String(chat.source||chat.provider||resource.meta?.provider||resource.key?.split('-')[0]||'').toLowerCase();

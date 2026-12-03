@@ -808,15 +808,34 @@ class Broker:
 
     def _reattach_control(self, run):
         """(launch, control) for a hosted local provider, or None to recover it as before."""
-        host_dir = Path(run['process_host']['dir'])
-        if (run.get('host_id', 'mac') not in ('mac', 'local') or not (host_dir / 'out.jsonl').exists()
-                or observe_process(run)['state'] == 'unknown'):
-            return None  # an exited provider is still reattached: its output finishes the run
-        try:
-            launch = self._launch(run)
-        except Exception as exc:  # noqa: BLE001 - account or host configuration changed since launch
-            self.store.emit(run['id'], 'recovery', {'blocked': False, 'message': f'Could not reattach: {exc}'})
+        host = run['process_host']
+        host_dir = self.store._dir(run['id']) / 'host'
+        if (run.get('host_id', 'mac') not in ('mac', 'local') or run.get('process_transport') == 'ssh'
+                or host_dir != Path(host['dir']) or not (host_dir / 'out.jsonl').is_file()):
             return None
+        observation = observe_process(run)['state']
+        if observation == 'unknown':
+            return None
+        try:
+            hosted_pid = json.loads((host_dir / 'provider.json').read_text())['pid']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if hosted_pid != run['process_pid']:
+            return None
+        # Reconnect to the already-owned process. New launches check for a busy
+        # native session and resolve authentication and pools, which can change
+        # independently of this process and must not prevent reattachment.
+        tool = run['provider']
+        env_key = 'CODEX_HOME' if tool == 'codex' else 'CLAUDE_CONFIG_DIR'
+        transcript_home = host.get('transcript_home')
+        if transcript_home is None:
+            from host_connector import local_profile
+            try:
+                _, transcript_home, _ = local_profile(tool, run.get('account_id') or tool + '-default')
+            except (OSError, ValueError):
+                pass  # Legacy journal: raw provider output is still usable.
+        launch = {'transport': 'local', 'protocol': 'app-server' if tool == 'codex' else 'claude-stream',
+                  'env': {env_key: transcript_home} if transcript_home else None}
         identities = set()
         if run.get('session_id'):
             identities.add('|'.join(str(run.get(k) or '') for k in ('host_id', 'provider', 'session_id')))
@@ -834,7 +853,9 @@ class Broker:
             for handle in lockfiles:
                 handle.close()
             return None
-        proc = HostedProcess(host_dir, run['process_pid'], run['process_host']['pid'])
+        proc = HostedProcess(host_dir, hosted_pid, host['pid'])
+        if observation == 'reused' and not (host_dir / 'exit.json').is_file():
+            proc.returncode = -signal.SIGKILL  # Never signal a different process using the old PID.
         ctrl = {'proc': proc, 'stop': False, 'send_lock': threading.Lock(), 'pending_requests': {}, 'pending_rpc': {},
                 'control_lock': threading.RLock(), 'turn_open': True, 'background': {}, 'turn_texts': [],
                 'turn_id': None, 'protocol': launch['protocol'], 'rpc_seq': 100,
@@ -1389,7 +1410,9 @@ class Broker:
         if clock < ctrl.get('native_check_at', 0):
             return
         ctrl['native_check_at'] = clock + .5
-        env = launch.get('env') or {}
+        env = launch.get('env')
+        if env is None:
+            return
         with ctrl.setdefault('control_lock', threading.RLock()):
             changed = False
             for child in list(ctrl.get('child_turn_ids') or {}):
@@ -1585,7 +1608,11 @@ class Broker:
                 ownership = {'process_pid': proc.pid, 'process_identity': process_identity(proc.pid),
                              'process_transport': launch.get('transport', 'local')}
                 if isinstance(proc, HostedProcess):
-                    ownership['process_host'] = {'dir': str(proc.dir), 'pid': proc.host_pid}
+                    tool = run['provider']
+                    env_key = 'CODEX_HOME' if tool == 'codex' else 'CLAUDE_CONFIG_DIR'
+                    transcript_home = (launch.get('env') or {}).get(env_key) or os.path.expanduser(f'~/.{tool}')
+                    ownership['process_host'] = {'dir': str(proc.dir), 'pid': proc.host_pid,
+                                                 'transcript_home': transcript_home}
                 self.store.emit(rid, 'process_started', ownership)
                 self.store.update(rid, **ownership)
                 self.store.emit(rid, 'state', {'status': 'running'})
@@ -2911,7 +2938,7 @@ class Broker:
             return {'ok': True, 'queue': self.queue_view(qkey, rid), 'item': item}
 
     def _persist(self, run, launch, st):
-        if run['host_id'] not in ('mac', 'local'):
+        if run['host_id'] not in ('mac', 'local') or launch.get('env', {}) is None:
             # Remote native transcript will be picked up by remote_sync; store a
             # cleaned local projection now with the real execution identity.
             path = ''

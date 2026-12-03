@@ -109,3 +109,24 @@ it('restores a streamed Codex progress item interrupted by a follow-up',()=>{
  expect(merged.map(turn=>turn.text)).toEqual(['Go','I’m checking.','Also check this','Found it.']);
  expect(runView(merged,events,'Found it.',t(0),'root').answer).toBe('');
 });
+
+it('matches individual Codex messages in a combined transcript row once each',()=>{
+ const t=(second:number)=>'2026-11-28T19:00:0'+second+'Z';
+ const completed=(seq:number,text:string,phase='commentary')=>({
+  ...e(seq,'provider_event',{event:{method:'item/completed',params:{
+   threadId:'root',item:{id:'msg-'+seq,type:'agentMessage',phase,text}
+  }}}),ts:t(seq)
+ });
+ const turns=[
+  {role:'assistant',channel:'commentary',text:'Checking.\n\nFound it.\n\nA second paragraph.',ts:t(3)},
+  {role:'assistant',channel:'final_answer',text:'Earlier reply.\n\nDone.',ts:t(5)},
+ ];
+ const events=[
+  completed(1,'Checking.'),completed(2,'Found it.\n\nA second paragraph.'),
+  completed(4,'Done.','final_answer'),completed(6,'Checking.'),completed(7,'second paragraph.'),
+ ];
+ const merged=mergeCodexMessages(turns,events,'root',t(0));
+ expect(merged.map(turn=>turn.text)).toEqual([
+  turns[0].text,turns[1].text,'Checking.','second paragraph.'
+ ]);
+});

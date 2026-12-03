@@ -15,6 +15,7 @@ The remote process execs the selected CLI, preserving transparent stdio.
 import base64
 import calendar
 import datetime
+import concurrent.futures
 import glob
 import hashlib
 import json
@@ -616,8 +617,18 @@ def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model
         raise ValueError('Remote attachments require staging; choose a local chat or remove the attachment')
     if session_id and not account_id:
         raise ValueError('Remote resume requires its original account binding')
+    if not account_id and not session_id:
+        host = hosts.ensure_account_quotas(host, tool)
+        if not host.get('can_execute') or not host.get('machine_id'):
+            raise ValueError('Execution host changed while checking account quotas; check the connection again')
     routing = {'accounts': host.get('accounts', []),
                'state': {'active': host.get('active_accounts') or {}}, 'cache': {}}
+    if not account_id and not session_id:
+        from host_models import catalog_account
+        active = routing['state']['active'].get(tool) or tool + '-default'
+        current = next((a for a in routing['accounts'] if a.get('tool') == tool and a.get('id') == active), None)
+        if not current or current.get('logged_in') is False or current.get('disabled') or current.get('eligible') is False:
+            routing['state']['active'] = dict(routing['state']['active'], **{tool: catalog_account(host, tool, model)})
     selection = resolve_account(routing, tool, model, account_id,
                                 account_id if session_id else None, host_id=host_id,
                                 auto=host.get('auto_switch'))
@@ -845,7 +856,7 @@ def inventory():
         catalogs = {provider: command_catalog(provider)['commands'] for provider in ('claude', 'codex')}
     except ImportError:
         catalogs = {}
-    return dict(identity, protocol=PROTOCOL, capabilities=['run', 'inventory', 'stop', 'models', 'resolve', 'login'], accounts=accounts, sessions=sessions, commands=catalogs,
+    return dict(identity, protocol=PROTOCOL, capabilities=['run', 'inventory', 'stop', 'models', 'resolve', 'login', 'account-management', 'account-quota'], accounts=accounts, sessions=sessions, commands=catalogs,
                 active_accounts=_local_accounts().get('state', {}).get('active', {}))
 
 
@@ -988,6 +999,268 @@ def resolve_session_owner(request):
 CLAUDE_AUTH_URL = re.compile(rb'https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]+')
 
 
+def _account_executable(tool, env):
+    try:
+        import clis
+        executable = clis.cli(tool)
+    except ImportError:
+        executable = shutil.which(tool, path=env['PATH'])
+    if not executable or not os.access(executable, os.X_OK):
+        raise ValueError('Selected CLI is not installed on this host')
+    return executable
+
+
+def _quota_window(kind, percent, resets_at, model=None):
+    if (isinstance(percent, bool) or not isinstance(percent, (int, float))
+            or not math.isfinite(percent) or percent < 0 or percent > 100):
+        return None
+    window = {'kind': kind, 'percent': percent, 'resets_at': resets_at}
+    if model:
+        window['model'] = model
+    return window
+
+
+def _claude_quota_windows(data):
+    windows = []
+    for row in data.get('limits') or []:
+        kind = {'session': '5h', 'weekly_all': '7d', 'weekly_scoped': '7d_scoped'}.get(row.get('kind'))
+        if not kind:
+            raise ValueError('Claude advertised an unmapped usage scope')
+        model = None
+        if kind == '7d_scoped':
+            model = _model_family((((row.get('scope') or {}).get('model') or {}).get('display_name')))
+            if model not in ('claude', 'opus', 'sonnet', 'haiku', 'fable'):
+                raise ValueError('Claude advertised an unmapped model quota')
+        window = _quota_window(kind, row.get('percent'), row.get('resets_at'), model)
+        if window:
+            windows.append(window)
+    if windows:
+        return windows
+    for name, kind in (('five_hour', '5h'), ('seven_day', '7d'), ('seven_day_opus', '7d_opus'),
+                       ('seven_day_sonnet', '7d_sonnet'), ('seven_day_haiku', '7d_haiku')):
+        row = data.get(name) or {}
+        window = _quota_window(kind, row.get('utilization'), row.get('resets_at'))
+        if window:
+            windows.append(window)
+    return windows
+
+
+def _codex_quota_windows(data, expected_account):
+    if not expected_account or data.get('accountId') != expected_account:
+        raise ValueError('Codex quota observation belongs to a different account')
+    if any(key != 'codex' for key in data.get('rateLimitsByLimitId') or {}):
+        raise ValueError('Codex advertised an unmapped model quota')
+    windows = []
+    limits = data.get('rateLimits') or {}
+    for slot, fallback in (('primary', '5h'), ('secondary', '7d')):
+        row = limits.get(slot) or {}
+        kind = {300:'5h', 10080:'7d'}.get(row.get('windowDurationMins'), fallback)
+        window = _quota_window(kind, row.get('usedPercent'), row.get('resetsAt'))
+        if window:
+            windows.append(window)
+    if data.get('ordinaryUsageAllowed') is False and (not windows or max(w['percent'] for w in windows) < 100):
+        # Do not infer a reset or spare quota from usage the provider says is unavailable.
+        raise ValueError('Codex is not currently accepting ordinary usage')
+    return windows
+
+
+def _codex_profile_quota(executable, env, directory):
+    import select
+    identity = _login_identity('codex', directory)
+    if not identity:
+        return []
+    child = subprocess.Popen([executable, 'app-server', '--listen', 'stdio://'], env=env, cwd=directory,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    try:
+        def send(message):
+            child.stdin.write((json.dumps(message) + '\n').encode())
+        send({'id': 1, 'method':'initialize', 'params':{
+            'clientInfo':{'name':'chat_library','title':'Chat Library','version':'1.0'},
+            'capabilities':{'experimentalApi':False}}})
+        deadline, raw = time.monotonic() + 9, b''
+        while time.monotonic() < deadline and select.select([child.stdout], [], [], max(0, deadline-time.monotonic()))[0]:
+            chunk = os.read(child.stdout.fileno(), 16384)
+            if not chunk:
+                break
+            raw += chunk
+            if len(raw) > 524288:
+                raise ValueError('Codex quota metadata exceeds the size limit')
+            while b'\n' in raw:
+                line, raw = raw.split(b'\n', 1)
+                message = json.loads(line)
+                if message.get('id') == 1 and 'result' in message:
+                    send({'method':'initialized','params':{}})
+                    send({'id':2,'method':'account/rateLimits/read','params':{}})
+                if message.get('id') == 2:
+                    return _codex_quota_windows(message.get('result') or {}, identity[1])
+        return []
+    finally:
+        child.stdin.close()
+        child.stdout.close()
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def _claude_profile_quota(directory, status):
+    import http.client
+    if status.get('configDirectory') and os.path.realpath(status['configDirectory']) != directory:
+        raise ValueError('Claude quota profile directory does not match')
+    credentials = _read(os.path.join(directory, '.credentials.json'), {})
+    token = (credentials.get('claudeAiOauth') or {}).get('accessToken')
+    if not isinstance(token, str) or not token:
+        return []
+    # The token stays on SC and is sent only to Anthropic's fixed OAuth usage endpoint.
+    connection = http.client.HTTPSConnection('api.anthropic.com', timeout=7)
+    try:
+        connection.request('GET', '/api/oauth/usage', headers={
+            'Authorization':'Bearer '+token, 'anthropic-beta':'oauth-2025-04-20', 'User-Agent':'claude-code'})
+        response = connection.getresponse()
+        if response.status != 200:
+            return []
+        raw = response.read(131073)
+        if len(raw) > 131072:
+            raise ValueError('Claude quota metadata exceeds the size limit')
+        return _claude_quota_windows(json.loads(raw))
+    finally:
+        connection.close()
+
+
+def _check_remote_account(profile, include_usage):
+    account, tool = profile['id'], profile['tool']
+    row = {'id': account, 'tool': tool, 'logged_in': None}
+    if profile.get('disabled') or profile.get('eligible') is False:
+        return row
+    try:
+        _, directory, env = local_profile(tool, account)
+        executable = _account_executable(tool, env)
+        command = [executable, 'auth', 'status', '--json'] if tool == 'claude' else [executable, 'login', 'status']
+        result = subprocess.run(command, env=env, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=7)
+        if tool == 'claude':
+            status = json.loads(result.stdout)
+            if isinstance(status.get('loggedIn'), bool):
+                row['logged_in'] = status['loggedIn']
+            if row['logged_in'] and isinstance(status.get('email'), str):
+                row['email'] = status['email'][:200]
+        else:
+            message = (result.stdout + result.stderr).lower().strip()
+            if message.startswith('not logged in'):
+                row['logged_in'] = False
+            elif not result.returncode and 'logged in using chatgpt' in message:
+                row['logged_in'] = True
+        if include_usage and row['logged_in'] is True:
+            windows = (_claude_profile_quota(directory, status) if tool == 'claude' else
+                       _codex_profile_quota(executable, env, directory))
+            if windows:
+                row['usage'] = {'logged_in': True, 'fetched_at': time.time(), 'windows': windows}
+    except (ValueError, OSError, AttributeError, TypeError, subprocess.SubprocessError):
+        pass
+    return row
+
+
+def remote_account_status(include_usage=False):
+    profiles = [a for a in _local_accounts().get('accounts', []) if a.get('tool') in ('claude', 'codex')]
+    if len(profiles) > 24:
+        raise ValueError('Account inventory exceeds the 24 profile limit')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as executor:
+        rows = list(executor.map(lambda profile: _check_remote_account(profile, include_usage), profiles))
+    return {'accounts': rows}
+
+
+def add_remote_account(request):
+    """Add a new isolated native profile to this connector's private registry."""
+    import fcntl
+    import tempfile
+    tool, label = request.get('tool'), request.get('label')
+    if tool not in ('claude', 'codex') or not isinstance(label, str):
+        raise ValueError('Choose a provider and account name')
+    label = label.strip()
+    if not label or len(label) > 60 or any(not char.isprintable() for char in label):
+        raise ValueError('Use an account name of 1 to 60 printable characters')
+    path = os.path.expanduser('~/.local/share/chat-library/connector.json')
+    parent = os.path.dirname(path)
+    with os.fdopen(os.open(path + '.lock', os.O_CREAT | os.O_RDWR, 0o600), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(path) as stream:
+            cfg = json.load(stream)
+        profiles = cfg.get('accounts') or _local_accounts()['accounts']
+        matching = next((a for a in profiles if a.get('tool') == tool and str(a.get('label') or '').casefold() == label.casefold()), None)
+        if matching:
+            return {'account_id': matching['id']}
+        if len(profiles) >= 24:
+            raise ValueError('This connector already has 24 account profiles')
+        slug = re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')[:40] or 'account'
+        used = {a['id'] for a in profiles}
+        account = tool + '-' + slug
+        suffix = 2
+        while account in used:
+            account = tool + '-' + slug + '-' + str(suffix)
+            suffix += 1
+        profile_parent = os.path.join(parent, 'profiles')
+        os.makedirs(profile_parent, mode=0o700, exist_ok=True)
+        directory = tempfile.mkdtemp(prefix=account + '-', dir=profile_parent)
+        cfg['accounts'] = [*profiles, {'id': account, 'tool': tool, 'label': label, 'config_dir': directory}]
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=parent, prefix='connector-', delete=False) as stream:
+                temporary = stream.name
+                json.dump(cfg, stream, indent=2)
+                stream.write('\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            if 'temporary' in locals() and os.path.isfile(temporary):
+                os.unlink(temporary)
+            os.rmdir(directory)
+            raise
+    return {'account_id': account}
+
+
+def remote_codex_login(account_id):
+    import selectors
+    account, _, env = local_profile('codex', account_id)
+    executable = _account_executable('codex', env)
+    url = 'https://auth.openai.com/codex/device'
+    pattern = re.compile(rb'\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b')
+    proc = subprocess.Popen([executable, 'login', '--device-auth'], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+    buffer, deadline = b'', time.monotonic() + 25
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while time.monotonic() < deadline:
+                if not selector.select(max(0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    break
+                buffer = (buffer + chunk)[-32768:]
+                match = pattern.search(buffer)
+                if match and url.encode() in buffer:
+                    print(json.dumps({'account_id': account, 'authorization_url': url,
+                                      'device_code': match.group().decode('ascii'), 'code_required': False}), flush=True)
+                    # The provider polls for consent. Drain its output without exposing it.
+                    proc.communicate(timeout=620)
+                    print(json.dumps({'account_id': account, 'result': proc.returncode}), flush=True)
+                    return
+        raise ValueError('Codex device authorization did not start. Enable device code sign-in in ChatGPT settings and try again.')
+    except subprocess.TimeoutExpired:
+        raise ValueError('Codex device sign-in timed out')
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        proc.stdout.close()
+
+
 def remote_login(request):
     """Host side: native Claude sign-in in an owned PTY.
 
@@ -999,8 +1272,11 @@ def remote_login(request):
     import select
     import termios
     tool = request.get('tool')
+    if tool == 'codex':
+        remote_codex_login(request.get('account_id'))
+        return
     if tool != 'claude':
-        raise ValueError('Remote sign-in from Library supports Claude only; run codex login on the host')
+        raise ValueError('Unsupported account provider')
     account, _, env = local_profile(tool, request.get('account_id'))
     try:
         import clis
@@ -1059,7 +1335,7 @@ def main():
             print(json.dumps(inventory()))
             signal.alarm(0)
             return
-        if operation not in ('run', 'stop', 'stop-status', 'models', 'resolve', 'login') or len(sys.argv) != 3 or len(sys.argv[2]) > 32768:
+        if operation not in ('run', 'stop', 'stop-status', 'models', 'resolve', 'login', 'account-status', 'account-add') or len(sys.argv) != 3 or len(sys.argv[2]) > 32768:
             raise ValueError('Expected inventory or run request')
         request = json.loads(base64.urlsafe_b64decode(sys.argv[2]))
         if operation in ('stop', 'stop-status'):
@@ -1080,6 +1356,12 @@ def main():
             return
         if operation == 'login':
             remote_login(request)
+            return
+        if operation in ('account-status', 'account-add'):
+            signal.alarm(36 if request.get('include_usage') is True else 19)
+            result = remote_account_status(request.get('include_usage') is True) if operation == 'account-status' else add_remote_account(request)
+            print(json.dumps(dict(current, **result)))
+            signal.alarm(0)
             return
         launch = local_launch(**{k: request.get(k) for k in ('tool', 'cwd', 'account_id', 'session_id', 'model', 'effort', 'protocol')})
         os.chdir(launch['cwd'])

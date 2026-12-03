@@ -6,7 +6,7 @@ export interface Attachment {id:string;name:string;mime:string;size:number;path?
 export interface ConversationState {
  steering?:SteeringSubmission;lastSteering?:{runId:string;seq:number;ts:string};
  id:string;text:string;attachments:Attachment[];provider:string;model:string;effort:string;account:string;host_id:string;cwd:string;cwdByHost:Record<string,string>;selectedAccount?:string;
- remotePending?:{runId:string;requestId:string;text:string};executionOverrides?:Record<string,boolean>;nativeAccount?:string;forkSourceKey?:string;forkThroughTurn?:number;nativeKey?:string;nativeProvider?:string;runId?:string;revision:number;writer?:string;error?:string;storageError?:string;pending?:{payload:any;text:string;attachmentIds:string[]};
+ remotePending?:{runId:string;requestId:string;text:string};remoteAfterReply?:boolean;executionOverrides?:Record<string,boolean>;nativeAccount?:string;forkSourceKey?:string;forkThroughTurn?:number;nativeKey?:string;nativeProvider?:string;runId?:string;revision:number;writer?:string;error?:string;storageError?:string;pending?:{payload:any;text:string;attachmentIds:string[]};
  answerDrafts:Record<string,string>;conflicts:{text:string;attachments:Attachment[];at:number;source?:string;recoveryId?:string}[];sent:{text:string;runId:string;ts:string;operation?:string;originalText?:string;receiptSeq?:number;attachments?:Attachment[];requestId?:string;cursor?:number;checked?:boolean;dismissed?:boolean;sentAt?:string}[];
 }
 type StorageLike=Pick<Storage,'getItem'|'setItem'>;

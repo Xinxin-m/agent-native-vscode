@@ -4,9 +4,13 @@ import {api} from '../api/client';
 export type ModelContext={host_id:string;provider:string;account_id:string;cwd:string;identity?:string};
 export type RemoteModel={id:string;name:string;efforts:string[];default_effort?:string};
 export function remoteModelContext(state:{host_id:string;provider:string;account:string;cwd:string},binding:string,useBinding:boolean,host:any):ModelContext{
- // Automatic remote routing resolves only at launch. Never reuse selectedAccount
- // from another host or imply that its catalog belongs to the eventual account.
- const account_id=(useBinding&&binding)||state.account||'';
+ // Use the cluster's configured account to preview models for Auto. Launch
+ // still resolves the account for the selected model and preserves native bindings.
+ const available=(host?.accounts||[]).filter((a:any)=>(a.tool||a.provider)===state.provider&&
+  !a.disabled&&a.eligible!==false&&a.logged_in!==false&&a.usage?.logged_in!==false);
+ const preferred=host?.active_accounts?.[state.provider]||state.provider+'-default';
+ const preview=available.find((a:any)=>a.id===preferred)||available.find((a:any)=>a.logged_in===true)||available[0];
+ const account_id=(useBinding&&binding)||state.account||preview?.id||'';
  const account=host?.accounts?.find((a:any)=>a.id===account_id&&(a.tool||a.provider)===state.provider);
  const publicBinding=account?Object.fromEntries(['id','tool','disabled','eligible','logged_in','email','plan','models'].map(key=>[key,account[key]])):null;
  return {host_id:state.host_id,provider:state.provider,account_id,cwd:state.cwd,identity:JSON.stringify([host?.machine_id,host?.job_id,host?.state,host?.can_execute,host?.execution_alias,host?.connector_path,publicBinding,account?.usage?.logged_in])};
@@ -25,23 +29,25 @@ export function validateRemoteModels(value:any,context:ModelContext){
  return {models,commands:Array.isArray(value.commands)?value.commands:[],source:value.source||''};
 }
 export async function loadRemoteModels(context:ModelContext,request=api,signal?:AbortSignal){
- if(!context.account_id||!context.cwd)throw Error('Choose an account and folder to load models.');
+ if(!context.cwd)throw Error('Choose a folder to load models.');
+ if(!context.account_id)throw Error('Choose an account or check sign-in to load models.');
  const {host_id,provider,account_id,cwd}=context;
  try{return validateRemoteModels(await request('/api/models/discover',{host_id,provider,account_id,cwd},signal),context)}
  catch(error:any){if(error.status===404)throw Error('Remote model discovery needs the shared service update. Your saved model is retained.');throw error}
 }
 export function startRemoteModels(context:ModelContext,receive:(value:ReturnType<typeof validateRemoteModels>)=>void,fail:(error:Error)=>void,request=api){
  const abort=new AbortController();let current=true;
- const timer=setTimeout(()=>{void loadRemoteModels(context,request,abort.signal).then(value=>{if(current)receive(value)}).catch(error=>{if(current)fail(error)})},300);
+ const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(65_000)]);
+ const timer=setTimeout(()=>{void loadRemoteModels(context,request,signal).then(value=>{if(current)receive(value)}).catch(error=>{if(current)fail(error)})},300);
  return()=>{current=false;clearTimeout(timer);abort.abort()};
 }
-export function useRemoteModels(context:ModelContext,enabled:boolean){
- const key=JSON.stringify(context);
+export function useRemoteModels(context:ModelContext,enabled:boolean,retry=0){
+ const key=JSON.stringify([context,retry]);
  const [result,setResult]=useState<{key:string;models:RemoteModel[];commands:any[];notice:string}>({key:'',models:[],commands:[],notice:''});
  useEffect(()=>{
   if(!enabled)return;
   setResult({key,models:[],commands:[],notice:'Loading models…'});
   return startRemoteModels(context,value=>setResult({key,models:value.models,commands:value.commands,notice:''}),error=>setResult({key,models:[],commands:[],notice:error.message||'Remote model catalog unavailable. Your saved model is retained.'}));
  },[key,enabled]);
- return result.key===key?result:{models:[],commands:[],notice:''};
+ return enabled&&result.key===key?result:{models:[],commands:[],notice:''};
 }

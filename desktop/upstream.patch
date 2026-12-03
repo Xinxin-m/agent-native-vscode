@@ -329,6 +329,19 @@ index 4156d1c9a3f..dd0d9987e26 100644
  	CreateToggleLayoutItem(TogglePanelAction.ID, PanelVisibleContext, localize('panel', "Panel"), panelIcon),
  	CreateToggleLayoutItem(ToggleStatusbarVisibilityAction.ID, ContextKeyExpr.equals('config.workbench.statusBar.visible', true), localize('statusBar', "Status Bar"), statusBarIcon),
  ]);
+diff --git a/src/vs/workbench/browser/dnd.ts b/src/vs/workbench/browser/dnd.ts
+index 9a1647f32bd..56526ecd859 100644
+--- a/src/vs/workbench/browser/dnd.ts
++++ b/src/vs/workbench/browser/dnd.ts
+@@ -259,7 +259,7 @@ export class InputDropTargetHints extends Disposable {
+ 
+ export class DraggedEditorIdentifier {
+ 
+-	constructor(readonly identifier: IEditorIdentifier) { }
++	constructor(readonly identifier: IEditorIdentifier, readonly namedGroupId?: string) { }
+ }
+ 
+ export class DraggedEditorGroupIdentifier {
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
 index 2e7e9e7cb31..8fad7e43c51 100644
 --- a/src/vs/workbench/browser/layout.ts
@@ -743,7 +756,7 @@ index 19346c2741b..cec4b6c16d6 100644
  			icon: maximizeIcon,
  			toggled: {
 diff --git a/src/vs/workbench/browser/parts/editor/editor.contribution.ts b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
-index 5a31ed48c37..69aa44a54ce 100644
+index 5a31ed48c37..a88811fe605 100644
 --- a/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 +++ b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 @@ -3,6 +3,7 @@
@@ -779,9 +792,15 @@ index 5a31ed48c37..69aa44a54ce 100644
  MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: CLOSE_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeAll', "Close All") }, group: '1_close', order: 50 });
  MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: REOPEN_WITH_COMMAND_ID, title: localize('reopenWith', "Reopen Editor With...") }, group: '1_open', order: 10, when: ActiveEditorAvailableEditorIdsContext });
  MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, { command: { id: KEEP_EDITOR_COMMAND_ID, title: localize('keepOpen', "Keep Open"), precondition: ActiveEditorPinnedContext.toNegated() }, group: '3_preview', order: 10, when: ContextKeyExpr.has('config.workbench.editor.enablePreview') });
-@@ -510,11 +513,12 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
+@@ -509,12 +512,18 @@ MenuRegistry.appendMenuItem(MenuId.DiffEditorViewSubmenu, {
+ 	order: 4,
  	when: EditorContextKeys.diffEditorTemporaryInlineMode,
  });
++MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
++	command: { id: '_library.createGroupFromPane', title: localize('library.groupWholePane', "Create group from all tabs in pane") },
++	group: '3_open', order: 5,
++	when: ContextKeyExpr.and(EditorPartModalContext.toNegated(), EditorGroupEditorsCountContext.notEqualsTo(0))
++});
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: SHOW_EDITORS_IN_GROUP, title: localize('showOpenedEditors', "Show Opened Editors") }, group: '3_open', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 -MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_EDITORS_IN_GROUP_COMMAND_ID, title: localize('closeAll', "Close All") }, group: '5_close', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
 -MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: CLOSE_SAVED_EDITORS_COMMAND_ID, title: localize('closeAllSaved', "Close Saved") }, group: '5_close', order: 20, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
@@ -796,15 +815,15 @@ index 5a31ed48c37..69aa44a54ce 100644
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_LOCK_GROUP_COMMAND_ID, title: localize('lockGroup', "Lock Group"), toggled: ActiveEditorGroupLockedContext }, group: '8_group_operations', order: 10, when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorPartModalContext.toNegated()) /* already a primary action for aux windows, not applicable to modal editor */ });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: ConfigureEditorAction.ID, title: localize('configureEditors', "Configure Editors") }, group: '9_configure', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
  
-@@ -1258,3 +1262,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
+@@ -1258,3 +1267,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
  
  
  registerEditorFontConfigurations(getFontSnippets);
 +
 +// Library exposes the same pane-local add action in populated and empty groups.
 +for (const menu of [MenuId.EditorTitle, MenuId.EmptyEditorGroup]) {
-+	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneAdd', title: localize('library.paneAdd', "New chat or note"), icon: Codicon.add }, group: 'navigation', order: 1, when: ContextKeyExpr.has('config.library.layout') });
-+	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneMore', title: localize('library.paneMore', "Open in this pane"), icon: Codicon.chevronDown }, group: 'navigation', order: 1.5, when: ContextKeyExpr.has('config.library.layout') });
++	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneAdd', title: localize('library.paneAdd', "New chat"), icon: Codicon.add }, group: 'navigation', order: 1, when: ContextKeyExpr.has('config.library.layout') });
++	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneMore', title: localize('library.paneMore', "Tab actions"), icon: Codicon.chevronDown }, group: 'navigation', order: 1.5, when: ContextKeyExpr.has('config.library.layout') });
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/editor.ts b/src/vs/workbench/browser/parts/editor/editor.ts
 index c6087f21b4d..bc9c4ba409e 100644
@@ -856,7 +875,7 @@ index 6293ab9c585..b265e85f963 100644
  		});
  	}
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
-index df8bd3f41d7..4b18dae28cd 100644
+index df8bd3f41d7..03427287fa7 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorCommands.ts
 @@ -1,3 +1,6 @@
@@ -950,7 +969,7 @@ index df8bd3f41d7..4b18dae28cd 100644
  	KeybindingsRegistry.registerCommandAndKeybindingRule({
  		id: CLOSE_SAVED_EDITORS_COMMAND_ID,
  		weight: KeybindingWeight.WorkbenchContrib,
-@@ -1764,3 +1806,111 @@ export function setup(): void {
+@@ -1764,3 +1806,94 @@ export function setup(): void {
  	registerFocusEditorGroupWihoutWrapCommands();
  	registerModalEditorCommands();
  }
@@ -962,31 +981,14 @@ index df8bd3f41d7..4b18dae28cd 100644
 +
 +// Pane-local creation and opening use the group that owns the clicked control.
 +// Keep the target group stable while the picker or file dialog has focus.
-+function libraryPaneCommand(choices: () => { label: string; command: string }[]) {
-+	return async (accessor: ServicesAccessor, ...args: unknown[]) => {
-+		const context = args.find((arg): arg is { groupId: number } => !!arg && typeof arg === 'object' && 'groupId' in arg && typeof arg.groupId === 'number');
-+		const groups = accessor.get(IEditorGroupsService);
-+		const commands = accessor.get(ICommandService);
-+		const group = typeof context?.groupId === 'number' ? groups.getGroup(context.groupId) : groups.activeGroup;
-+		if (!group) { return; }
-+		const items = choices();
-+		const choice = await accessor.get(IQuickInputService).pick(items, { placeHolder: localize('library.paneMore', "Open in this pane") });
-+		if (!choice || groups.getGroup(group.id) !== group) { return; }
-+		group.focus();
-+		await commands.executeCommand(choice.command);
-+	};
-+}
-+CommandsRegistry.registerCommand('_library.paneAdd', libraryPaneCommand(() => [
-+	{ label: localize('library.createChat', "New chat"), command: 'library.new' },
-+	{ label: localize('library.createNote', "Create new note"), command: 'library.newNote' },
-+	{ label: localize('library.createTabGroup', "Create tab group"), command: '_library.createTabGroup' }
-+]));
-+CommandsRegistry.registerCommand('_library.paneMore', libraryPaneCommand(() => [
-+	{ label: localize('library.openChat', "Open chat…"), command: 'library.openChat' },
-+	{ label: localize('library.files', "Files"), command: 'library.openFiles' },
-+	{ label: localize('library.openFile', "Open file"), command: 'workbench.action.files.openFile' },
-+	{ label: localize('library.openFolder', "Open folder"), command: 'library.addWorkspace' }
-+]));
++CommandsRegistry.registerCommand('_library.paneAdd', async (accessor, ...args: unknown[]) => {
++	const context = args.find((arg): arg is { groupId: number } => !!arg && typeof arg === 'object' && 'groupId' in arg && typeof arg.groupId === 'number');
++	const groups = accessor.get(IEditorGroupsService);
++	const group = context ? groups.getGroup(context.groupId) : groups.activeGroup;
++	if (!group) { return; }
++	group.focus();
++	return accessor.get(ICommandService).executeCommand('library.new', { immediate: true, column: groups.getGroups(GroupsOrder.GRID_APPEARANCE).indexOf(group) + 1 });
++});
 +
 +// Address the selected editor part by its actual column from the extension host.
 +let libraryUtilityWindow: Promise<IAuxiliaryEditorPart> | undefined;
@@ -1063,7 +1065,7 @@ index df8bd3f41d7..4b18dae28cd 100644
 +	return false;
 +});
 diff --git a/src/vs/workbench/browser/parts/editor/editorDropTarget.ts b/src/vs/workbench/browser/parts/editor/editorDropTarget.ts
-index 4e4c281a68e..efbe002bf7a 100644
+index 4e4c281a68e..e33b889250c 100644
 --- a/src/vs/workbench/browser/parts/editor/editorDropTarget.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorDropTarget.ts
 @@ -4,6 +4,7 @@
@@ -1074,15 +1076,17 @@ index 4e4c281a68e..efbe002bf7a 100644
  import { DataTransfers } from '../../../../base/browser/dnd.js';
  import { $, addDisposableListener, DragAndDropObserver, EventHelper, EventType, getWindow, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
  import { renderFormattedText } from '../../../../base/browser/formattedTextRenderer.js';
-@@ -14,6 +15,7 @@ import { assertReturnsAllDefined, assertReturnsDefined } from '../../../../base/
+@@ -14,7 +15,9 @@ import { assertReturnsAllDefined, assertReturnsDefined } from '../../../../base/
  import { localize } from '../../../../nls.js';
  import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 +import { IProductService } from '../../../../platform/product/common/productService.js';
  import { Registry } from '../../../../platform/registry/common/platform.js';
++import { IStorageService } from '../../../../platform/storage/common/storage.js';
  import { activeContrastBorder } from '../../../../platform/theme/common/colorRegistry.js';
  import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
-@@ -24,7 +26,7 @@ import { DEFAULT_EDITOR_MIN_DIMENSIONS, GroupTransferKind, IEditorGroupsView, IE
+ import { isTemporaryWorkspace, IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+@@ -24,7 +27,7 @@ import { DEFAULT_EDITOR_MIN_DIMENSIONS, GroupTransferKind, IEditorGroupsView, IE
  import { EditorInputCapabilities, IEditorIdentifier, IUntypedEditorInput } from '../../../common/editor.js';
  import { EditorInput } from '../../../common/editor/editorInput.js';
  import { EDITOR_DRAG_AND_DROP_BACKGROUND, EDITOR_DROP_INTO_PROMPT_BACKGROUND, EDITOR_DROP_INTO_PROMPT_BORDER, EDITOR_DROP_INTO_PROMPT_FOREGROUND } from '../../../common/theme.js';
@@ -1091,7 +1095,15 @@ index 4e4c281a68e..efbe002bf7a 100644
  import { IEditorService } from '../../../services/editor/common/editorService.js';
  import { ITreeViewsDnDService } from '../../../../editor/common/services/treeViewsDndService.js';
  import { DraggedTreeItemsIdentifier } from '../../../../editor/common/services/treeViewsDnd.js';
-@@ -102,7 +104,20 @@ function isSplittingEnabled(e: DragEvent, groupView: IEditorGroupView, supportsS
+@@ -32,6 +35,7 @@ import { status } from '../../../../base/browser/ui/aria/aria.js';
+ import { getPartName } from './editorPartActions.js';
+ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+ import { getEditorsTransferVeto, showEditorTransferVeto } from './editorTransferVeto.js';
++import { moveNamedTabGroup } from './libraryTabGroups.js';
+ 
+ interface IDropOperation {
+ 	splitDirection?: GroupDirection;
+@@ -102,7 +106,20 @@ function isSplittingEnabled(e: DragEvent, groupView: IEditorGroupView, supportsS
   * unless the group only splits (`splitsOnly`), when it splits on the side of
   * the center nearest to the position.
   */
@@ -1113,7 +1125,7 @@ index 4e4c281a68e..efbe002bf7a 100644
  	let edgeWidthThresholdFactor: number;
  	if (isDraggingGroup) {
  		edgeWidthThresholdFactor = preferSplitVertically ? 0.3 : 0.1; // give larger threshold when dragging group depending on preferred split direction
-@@ -255,7 +270,8 @@ class DropOverlay extends Themable {
+@@ -255,7 +272,8 @@ class DropOverlay extends Themable {
  		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
  		@ITreeViewsDnDService private readonly treeViewsDragAndDropService: ITreeViewsDnDService,
  		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
@@ -1123,7 +1135,16 @@ index 4e4c281a68e..efbe002bf7a 100644
  	) {
  		super(themeService);
  
-@@ -420,7 +436,7 @@ class DropOverlay extends Themable {
+@@ -374,7 +392,7 @@ class DropOverlay extends Themable {
+ 		} else if (isDraggingEditor) {
+ 			const data = this.editorTransfer.getData(DraggedEditorIdentifier.prototype);
+ 			if (Array.isArray(data) && data.length > 0) {
+-				isCopy = this.isCopyOperation(e, data[0].identifier);
++				isCopy = !data[0].namedGroupId && this.isCopyOperation(e, data[0].identifier);
+ 			}
+ 		}
+ 
+@@ -420,7 +438,7 @@ class DropOverlay extends Themable {
  
  				// An overlay that shows takes its drop, also when no drag moved
  				// over it yet, such as when it showed for the drag that created it
@@ -1132,7 +1153,7 @@ index 4e4c281a68e..efbe002bf7a 100644
  					this.update(e);
  				}
  
-@@ -508,6 +524,22 @@ class DropOverlay extends Themable {
+@@ -508,6 +526,22 @@ class DropOverlay extends Themable {
  			return targetGroup;
  		};
  
@@ -1155,7 +1176,54 @@ index 4e4c281a68e..efbe002bf7a 100644
  		// Check for group transfer
  		if (this.groupTransfer.hasData(DraggedEditorGroupIdentifier.prototype)) {
  			const data = this.groupTransfer.getData(DraggedEditorGroupIdentifier.prototype);
-@@ -694,7 +726,7 @@ class DropOverlay extends Themable {
+@@ -565,7 +599,8 @@ class DropOverlay extends Themable {
+ 
+ 				const sourceGroup = this.editorGroupService.getGroup(firstDraggedEditor.groupId);
+ 				if (sourceGroup) {
+-					const copyEditor = this.isCopyOperation(event, firstDraggedEditor);
++					const namedGroupId = data[0].namedGroupId;
++					const copyEditor = !namedGroupId && this.isCopyOperation(event, firstDraggedEditor);
+ 					const sourcePart = this.editorGroupService.getPart(sourceGroup);
+ 					let targetGroup: IEditorGroup | undefined = undefined;
+ 
+@@ -590,14 +625,20 @@ class DropOverlay extends Themable {
+ 					else {
+ 						targetGroup = ensureTargetGroup();
+ 						if (sourceGroup === targetGroup) {
++							this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
+ 							return;
+ 						}
+ 
+-						const editorsWithOptions = prepareMoveCopyEditors(this.groupView, draggedEditors.map(editor => editor.identifier.editor));
+-						if (!copyEditor) {
+-							sourceGroup.moveEditors(editorsWithOptions, targetGroup);
++						if (namedGroupId) {
++							const destination = targetGroup;
++							this.instantiationService.invokeFunction(accessor => moveNamedTabGroup(accessor.get(IStorageService), sourceGroup, destination, namedGroupId, veto => showEditorTransferVeto(this.dialogService, veto)));
+ 						} else {
+-							sourceGroup.copyEditors(editorsWithOptions, targetGroup);
++							const editorsWithOptions = prepareMoveCopyEditors(sourceGroup, draggedEditors.map(editor => editor.identifier.editor));
++							if (!copyEditor) {
++								sourceGroup.moveEditors(editorsWithOptions, targetGroup);
++							} else {
++								sourceGroup.copyEditors(editorsWithOptions, targetGroup);
++							}
+ 						}
+ 					}
+ 
+@@ -663,8 +704,9 @@ class DropOverlay extends Themable {
+ 	}
+ 
+ 	private isCopyOperation(e: DragEvent, draggedEditor?: IEditorIdentifier): boolean {
+-		if (draggedEditor?.editor.hasCapability(EditorInputCapabilities.Singleton)) {
+-			return false; // Singleton editors cannot be split
++		if (draggedEditor && (draggedEditor.editor.hasCapability(EditorInputCapabilities.Singleton) ||
++			this.editorGroupService.getGroup(draggedEditor.groupId)?.windowId === this.groupView.windowId)) {
++			return false;
+ 		}
+ 
+ 		return (e.ctrlKey && !isMacintosh) || (e.altKey && isMacintosh);
+@@ -694,7 +736,7 @@ class DropOverlay extends Themable {
  			return;
  		}
  
@@ -1164,7 +1232,7 @@ index 4e4c281a68e..efbe002bf7a 100644
  
  		// An even split shows the size the new group gets: half, within the least sizes of the group and of an editor
  		const vertically = splitDirection === GroupDirection.UP || splitDirection === GroupDirection.DOWN;
-@@ -842,6 +874,8 @@ export class EditorDropTarget extends Themable {
+@@ -842,6 +884,8 @@ export class EditorDropTarget extends Themable {
  		for (const target of [this.container, getWindow(this.container)]) {
  			this._register(addDisposableListener(target, EventType.DRAG_END, () => this.onDragEnd()));
  		}
@@ -1173,7 +1241,7 @@ index 4e4c281a68e..efbe002bf7a 100644
  	}
  
  	/** Whether the drag goes to the editors, without an overlay: as one dropped into an editor while the key is held. */
-@@ -879,7 +913,7 @@ export class EditorDropTarget extends Themable {
+@@ -879,7 +923,7 @@ export class EditorDropTarget extends Themable {
  		) {
  			const dndContributions = Registry.as<IDragAndDropContributionRegistry>(DragAndDropExtensions.DragAndDropContribution).getAll();
  			const dndContributionKeys = Array.from(dndContributions).map(e => e.dataFormatKey);
@@ -1182,6 +1250,34 @@ index 4e4c281a68e..efbe002bf7a 100644
  				event.dataTransfer.dropEffect = 'none';
  				return; // unsupported transfer
  			}
+diff --git a/src/vs/workbench/browser/parts/editor/editorGroupView.ts b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
+index 28d292fff70..1e3b5925fc8 100644
+--- a/src/vs/workbench/browser/parts/editor/editorGroupView.ts
++++ b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
+@@ -38,6 +38,7 @@ import { getActionBarActions, PrimaryAndSecondaryActions } from '../../../../pla
+ import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+ import { IEditorService } from '../../../services/editor/common/editorService.js';
+ import { createEditorTypeActions, getAvailableEditorTypes } from './editorTypePicker.js';
++import { createLibraryPaneMenu } from './libraryTabGroups.js';
+ import { ICommandService } from '../../../../platform/commands/common/commands.js';
+ import { IModelService } from '../../../../editor/common/services/model.js';
+ import { ITextModel } from '../../../../editor/common/model.js';
+@@ -458,6 +459,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+ 
+ 		// Toolbar
+ 		const containerToolbar = this._register(new ActionBar(toolbarContainer, {
++			actionViewItemProvider: action => action.id === '_library.paneMore' ? createLibraryPaneMenu(action, this, this.instantiationService, this.contextMenuService) : undefined,
+ 			ariaLabel: localize('ariaLabelGroupActions', "Empty editor group actions"),
+ 			highlightToggledItems: true
+ 		}));
+@@ -533,6 +535,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+ 			}
+ 
+ 			if (findParentWithClass(target, 'monaco-action-bar', this.titleContainer) ||
++				findParentWithClass(target, 'library-tabs-overflow', this.titleContainer) ||
+ 				findParentWithClass(target, 'monaco-breadcrumb-item', this.titleContainer)
+ 			) {
+ 				return; // not when clicking on actions or breadcrumbs
 diff --git a/src/vs/workbench/browser/parts/editor/editorGroupWatermark.ts b/src/vs/workbench/browser/parts/editor/editorGroupWatermark.ts
 index 97b5592d1ff..ff767104121 100644
 --- a/src/vs/workbench/browser/parts/editor/editorGroupWatermark.ts
@@ -1241,7 +1337,7 @@ index 97b5592d1ff..ff767104121 100644
  				}
  			}
 diff --git a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
-index c8330623fcb..8ba0d7da9b6 100644
+index c8330623fcb..02932a202ac 100644
 --- a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 @@ -9,7 +9,7 @@ import { DataTransfers } from '../../../../base/browser/dnd.js';
@@ -1262,10 +1358,11 @@ index c8330623fcb..8ba0d7da9b6 100644
  import { isMacintosh } from '../../../../base/common/platform.js';
  import { IHostService } from '../../../services/host/browser/host.js';
  import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-@@ -50,6 +50,13 @@ import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/
+@@ -50,6 +50,14 @@ import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/
  import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
  import { EditorAddTabControl } from './editorAddTabControl.js';
  import { EditorTransferTarget, getGroupTransferVeto, IEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
++import { createLibraryPaneMenu } from './libraryTabGroups.js';
 +import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 +import { libraryChatIdentity } from './libraryChatIdentity.js';
 +
@@ -1276,7 +1373,17 @@ index c8330623fcb..8ba0d7da9b6 100644
  
  export class EditorCommandsContextActionRunner extends ActionRunner {
  
-@@ -600,15 +607,31 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+@@ -363,6 +371,9 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+ 	}
+ 
+ 	private actionViewItemProvider(action: IAction, options: IBaseActionViewItemOptions): IActionViewItem | undefined {
++		if (action.id === '_library.paneMore') {
++			return createLibraryPaneMenu(action, this.groupView, this.instantiationService, this.contextMenuService, this.renderDropdownAsChildElement);
++		}
+ 		const activeEditorPane = this.groupView.activeEditorPane;
+ 
+ 		// Check Active Editor
+@@ -600,15 +611,31 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
  			anchor = new StandardMouseEvent(getWindow(node), e);
  		}
  
@@ -1348,10 +1455,10 @@ index 7be217ea174..2cd2634aea5 100644
 +	height: 3px;
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-index 3d6d8ebfc80..e70ee19ef89 100644
+index 3d6d8ebfc80..a9241585462 100644
 --- a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
 +++ b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-@@ -617,3 +617,61 @@
+@@ -617,3 +617,65 @@
  .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(:last-child)::after {
  	right: 0;
  }
@@ -1384,13 +1491,13 @@ index 3d6d8ebfc80..e70ee19ef89 100644
 +	position: relative;
 +	z-index: 5;
 +	flex: 0 0 auto;
-+	align-self: flex-end;
++	align-self: center;
 +	margin: 0 var(--library-group-label-inset);
 +	padding: 3px 9px 4px;
 +	border: 0;
-+	border-radius: 6px 6px 0 0;
++	border-radius: 6px;
 +	background: var(--library-group-color);
-+	color: white;
++	color: #202124;
 +	cursor: pointer;
 +	font: inherit;
 +	line-height: 18px;
@@ -1400,43 +1507,39 @@ index 3d6d8ebfc80..e70ee19ef89 100644
 +	white-space: nowrap;
 +}
 +.monaco-workbench .part.editor .tabs-container > .tab > .library-tab-group:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
-+.library-tab-group::before { content: '▾'; margin-right: 4px; }
-+.library-tab-group[aria-expanded=false]::before { content: '▸'; }
-+.library-group-popover {
-+	padding: 10px; background: var(--vscode-menu-background); color: var(--vscode-menu-foreground);
-+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent)); border-radius: 6px; box-shadow: var(--vscode-shadow-lg);
++
++.library-tabs-overflow:not([hidden]) {
++	display: inline-flex;
++	align-self: center;
++	align-items: center;
++	gap: 2px;
++	flex: none;
++	border: 0;
++	border-radius: 4px;
++	padding: 3px;
++	font: inherit;
++	color: var(--vscode-icon-foreground);
++	background: transparent;
++	cursor: pointer;
 +}
-+.library-group-popover input {
-+	box-sizing: border-box; width: 100%; padding: 4px 6px; border: 1px solid var(--vscode-input-border, transparent);
-+	color: var(--vscode-input-foreground); background: var(--vscode-input-background);
-+}
-+.library-group-palette { display: flex; gap: 5px; margin-top: 9px; }
-+.library-group-palette button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
-+.library-group-palette button[aria-pressed=true] { outline: 2px solid var(--vscode-menu-foreground); outline-offset: 1px; }
++.library-tabs-overflow:hover { background: var(--vscode-toolbar-hoverBackground); }
++.library-tabs-overflow:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 diff --git a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-index b67d48d0768..b7099e45ead 100644
+index b67d48d0768..5181b501ff6 100644
 --- a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-@@ -4,6 +4,9 @@
+@@ -4,6 +4,10 @@
   *--------------------------------------------------------------------------------------------*/
  
  import './media/multieditortabscontrol.css';
 +import { IStorageService } from '../../../../platform/storage/common/storage.js';
-+import { libraryGroupColors, type LibraryGroupColor, type LibraryTabGroup } from './libraryTabGroupModel.js';
-+import { addGroupMembers, membershipKey, onDidChangeLibraryTabGroups, reconcileTabMove, saveTabGroups, tabGroups, tabIdentity } from './libraryTabGroups.js';
++import { toAction } from '../../../../base/common/actions.js';
++import { libraryGroupColors, type LibraryTabGroup } from './libraryTabGroupModel.js';
++import { addGroupMembers, membershipKey, moveNamedTabGroup, onDidChangeLibraryTabGroups, reconcileTabMove, saveTabGroups, tabGroups, tabIdentity, transferTabMembership } from './libraryTabGroups.js';
  import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
  import { shorten } from '../../../../base/common/labels.js';
  import { EditorResourceAccessor, Verbosity, IEditorPartOptions, SideBySideEditor, DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, IUntypedEditorInput, preventEditorClose, EditorCloseMethod, EditorsOrder, IToolbarActions } from '../../../common/editor.js';
-@@ -14,7 +17,7 @@ import { EventType as TouchEventType, GestureEvent, Gesture } from '../../../../
- import { KeyCode } from '../../../../base/common/keyCodes.js';
- import { ResourceLabels, IResourceLabel, DEFAULT_LABELS_CONTAINER } from '../../labels.js';
- import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
--import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-+import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
- import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
- import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
- import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-@@ -32,7 +35,8 @@ import { activeContrastBorder, contrastBorder, editorBackground } from '../../..
+@@ -32,7 +36,8 @@ import { activeContrastBorder, contrastBorder, editorBackground } from '../../..
  import { ResourcesDropHandler, DraggedEditorIdentifier, DraggedEditorGroupIdentifier, extractTreeDropData, isWindowDraggedOver } from '../../dnd.js';
  import { Color } from '../../../../base/common/color.js';
  import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -1446,7 +1549,7 @@ index b67d48d0768..b7099e45ead 100644
  import { addDisposableListener, EventType, EventHelper, Dimension, scheduleAtNextAnimationFrame, findParentWithClass, clearNode, DragAndDropObserver, isMouseEvent, getWindow, ModifierKeyEmitter, $, isHTMLElement, getTotalWidth, getContentWidth } from '../../../../base/browser/dom.js';
  import { localize } from '../../../../nls.js';
  import { CONNECTED_EDITOR_TABS_SELECTOR, IEditorGroupMenuIds, IEditorGroupsView, EditorServiceImpl, IEditorGroupView, IInternalEditorOpenOptions, IEditorPartsView, prepareMoveCopyEditors } from './editor.js';
-@@ -49,7 +53,7 @@ import { isHighContrast } from '../../../../platform/theme/common/theme.js';
+@@ -49,7 +54,7 @@ import { isHighContrast } from '../../../../platform/theme/common/theme.js';
  import { isSafari } from '../../../../base/browser/browser.js';
  import { equals } from '../../../../base/common/objects.js';
  import { EditorActivation, IEditorOptions } from '../../../../platform/editor/common/editor.js';
@@ -1455,37 +1558,95 @@ index b67d48d0768..b7099e45ead 100644
  import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
  import { ITreeViewsDnDService } from '../../../../editor/common/services/treeViewsDndService.js';
  import { DraggedTreeItemsIdentifier } from '../../../../editor/common/services/treeViewsDnd.js';
-@@ -174,9 +178,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -174,9 +179,16 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		@IHostService hostService: IHostService,
  		@IMenuService menuService: IMenuService,
  		@IModelService modelService: IModelService,
 +		@IStorageService private readonly libraryStorage: IStorageService,
-+		@IContextViewService private readonly libraryGroupPopover: IContextViewService,
++		@ICommandService private readonly libraryCommands: ICommandService,
  	) {
  		super(parent, editorPartsView, groupsView, groupView, tabsModel, menuIds, breadcrumbsInHeader, useModernUITabs, contextMenuService, instantiationService, contextKeyService, keybindingService, notificationService, quickInputService, themeService, editorResolverService, hostService, menuService, modelService);
  
 +		this._register(onDidChangeLibraryTabGroups(() => this.redraw()));
 +		this._register(groupView.onWillMoveEditor(event => {
-+			const key = membershipKey(event.editor);
-+			if (key && event.target !== event.groupId && tabGroups(this.libraryStorage).groupFor(String(event.groupId), key)) {
-+				tabGroups(this.libraryStorage).transfer(String(event.groupId), String(event.target), key);
-+				saveTabGroups(this.libraryStorage);
-+			}
++			transferTabMembership(this.libraryStorage, event.groupId, event.target, event.editor);
 +		}));
 +
  		// Resolve the correct path library for the OS we are on
  		// If we are connected to remote, this accounts for the
  		// remote OS.
-@@ -342,7 +357,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -298,6 +310,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 			this.addTabContainer = this.createAddTabControl(this.tabsContainer, this.menuIds.tabsBarAddTab, undefined, () => this.layout(this.dimensions));
+ 		}
+ 
++		const overflow = this.libraryOverflow = document.createElement('button');
++		overflow.className = 'library-tabs-overflow';
++		overflow.type = 'button';
++		overflow.hidden = true;
++		overflow.setAttribute('aria-label', 'Open tabs');
++		overflow.setAttribute('aria-haspopup', 'menu');
++		overflow.title = 'Open tabs';
++		overflow.append($('.codicon.codicon-chevron-down'), $('span'));
++		this.tabsAndActionsContainer.appendChild(overflow);
++		this._register(addDisposableListener(overflow, EventType.CLICK, () => this.showOverflowTabs()));
++
+ 		// Create Editor Toolbar
+ 		this.editorToolbarsContainer = $('.editor-toolbars');
+ 		this.tabsAndActionsContainer.appendChild(this.editorToolbarsContainer);
+@@ -309,6 +332,42 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 		return this.tabsAndActionsContainer;
+ 	}
+ 
++	private libraryOverflow?: HTMLButtonElement;
++
++	private showOverflowTabs(): void {
++		const anchor = this.libraryOverflow;
++		if (!anchor) { return; }
++		this.contextMenuService.showContextMenu({
++			getAnchor: () => anchor,
++			getActions: () => this.tabsModel.getEditors(EditorsOrder.SEQUENTIAL).map((editor, index) => toAction({
++				id: 'open-tab-' + index, label: editor.getName(), checked: editor === this.groupView.activeEditor,
++				run: async () => {
++					const model = tabGroups(this.libraryStorage);
++					const group = model.groupFor(String(this.groupView.id), membershipKey(editor));
++					if (group?.collapsed) { model.toggle(String(this.groupView.id), group.id); saveTabGroups(this.libraryStorage); }
++					await this.groupView.openEditor(editor);
++					this.groupView.focus();
++				}
++			}))
++		});
++	}
++
++	private updateOverflowTabs(): void {
++		const strip = this.tabsContainer, button = this.libraryOverflow;
++		if (!strip || !button) { return; }
++		const bounds = strip.getBoundingClientRect();
++		const available = bounds.width + (button.hidden ? 0 : button.offsetWidth);
++		button.hidden = strip.scrollWidth <= Math.ceil(available);
++		if (button.hidden) { return; }
++		const viewport = strip.getBoundingClientRect();
++		let count = 0;
++		this.forEachTab((_editor, _index, tab) => {
++			const box = tab.getBoundingClientRect();
++			if (box.width && (box.left < viewport.left - 1 || box.right > viewport.right + 1)) { count++; }
++		});
++		button.lastElementChild!.textContent = String(count);
++	}
++
+ 	private get tabCount(): number {
+ 		const tabsContainer = assertReturnsDefined(this.tabsContainer);
+ 		return this.addTabContainer ? tabsContainer.children.length - 1 : tabsContainer.children.length;
+@@ -342,7 +401,8 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this._register(tabsScrollbar.onScroll(e => {
  			if (e.scrollLeftChanged) {
  				scrollable.scrollLeft = e.scrollLeft;
 -				this.updateConnectedTabClipping(e.scrollLeft);
 +				this.updateConnectedTabClipping(scrollable.scrollLeft);
++				this.updateOverflowTabs();
  			}
  		}));
  
-@@ -422,11 +437,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -422,11 +482,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Forward scrolling inside the container to our custom scrollbar
  		this._register(addDisposableListener(tabsContainer, EventType.SCROLL, () => {
  			if (tabsContainer.classList.contains('scroll')) {
@@ -1499,7 +1660,7 @@ index b67d48d0768..b7099e45ead 100644
  		}));
  
  		// New file when double-clicking on tabs container (but not tabs)
-@@ -655,17 +668,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -655,17 +713,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  	openEditor(editor: EditorInput, options?: IInternalEditorOpenOptions): boolean {
  		const changed = this.handleOpenedEditors();
@@ -1522,7 +1683,7 @@ index b67d48d0768..b7099e45ead 100644
  	}
  
  	private handleOpenedEditors(): boolean {
-@@ -810,6 +826,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -810,6 +871,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		const editorLabel = this.tabLabels[fromTabIndex];
  		this.tabLabels.splice(fromTabIndex, 1);
  		this.tabLabels.splice(targetTabIndex, 0, editorLabel);
@@ -1530,7 +1691,7 @@ index b67d48d0768..b7099e45ead 100644
  
  		// Redraw tabs in the range of the move
  		this.forEachTab((editor, tabIndex, tabContainer, tabLabelWidget, tabLabel, tabActionBar) => {
-@@ -1025,6 +1042,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1025,6 +1087,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		tabContainer.appendChild(tabFillContainer);
  		const tabConnectedEdgeContainer = $('.tab-connected-edge', { 'aria-hidden': true });
  		tabContainer.appendChild(tabConnectedEdgeContainer);
@@ -1538,7 +1699,7 @@ index b67d48d0768..b7099e45ead 100644
  		const tabDivider = $('.tab-divider', { 'aria-hidden': true });
  		tabContainer.appendChild(tabDivider);
  
-@@ -1288,6 +1306,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1288,6 +1351,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  		// Context menu
  		disposables.add(addDisposableListener(tab, EventType.CONTEXT_MENU, e => {
@@ -1546,7 +1707,7 @@ index b67d48d0768..b7099e45ead 100644
  			EventHelper.stop(e, true);
  
  			const editor = this.tabsModel.getEditorByIndex(tabIndex);
-@@ -1411,7 +1430,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1411,7 +1475,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  					targetIndex++;
  				}
  
@@ -1555,7 +1716,7 @@ index b67d48d0768..b7099e45ead 100644
  			}
  		}));
  
-@@ -1450,7 +1469,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1450,7 +1514,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (isTab) {
  				dropTarget = this.computeDropTarget(e, tabIndex, element);
  			} else {
@@ -1566,64 +1727,22 @@ index b67d48d0768..b7099e45ead 100644
  			}
  		} else {
  			dropTarget = undefined;
-@@ -1789,7 +1810,129 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1789,7 +1855,104 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		}
  	}
  
 +	private editLibraryGroup(anchor: HTMLElement, pane: string, group: LibraryTabGroup): void {
-+		const model = tabGroups(this.libraryStorage);
-+		let input: HTMLInputElement;
-+		let cancelName = false;
-+		this.libraryGroupPopover.showContextView({
++		this.contextMenuService.showContextMenu({
 +			getAnchor: () => anchor,
-+			render: container => {
-+				const doc = container.ownerDocument;
-+				const form = doc.createElement('div');
-+				form.className = 'library-group-popover';
-+				form.setAttribute('role', 'dialog');
-+				form.setAttribute('aria-label', 'Edit tab group');
-+				input = doc.createElement('input');
-+				input.setAttribute('aria-label', 'Group name');
-+				input.value = group.name;
-+				form.append(input);
-+				const palette = doc.createElement('div');
-+				palette.className = 'library-group-palette';
-+				form.append(palette);
-+				for (const color of Object.keys(libraryGroupColors) as LibraryGroupColor[]) {
-+					const button = doc.createElement('button');
-+					button.title = color;
-+					button.setAttribute('aria-label', color);
-+					button.setAttribute('aria-pressed', String(color === (group.color ?? 'Blue')));
-+					button.style.backgroundColor = libraryGroupColors[color];
-+					button.onclick = () => {
-+						model.update(pane, group.id, {color});
-+						saveTabGroups(this.libraryStorage);
-+						for (const child of palette.children) child.setAttribute('aria-pressed', String(child === button));
-+					};
-+					palette.append(button);
-+				}
-+				form.onkeydown = event => {
-+					if (event.key === 'Escape' || (event.key === 'Enter' && event.target === input)) {
-+						event.stopPropagation(); event.preventDefault();
-+						cancelName = event.key === 'Escape';
-+						this.libraryGroupPopover.hideContextView();
-+						anchor.focus();
-+					}
-+				};
-+				container.append(form);
-+				return combinedDisposable(addDisposableListener(doc, EventType.POINTER_DOWN, event => {
-+					if (!event.composedPath().includes(form)) this.libraryGroupPopover.hideContextView();
-+				}, true), toDisposable(() => form.remove()));
-+			},
-+			focus: () => { input.focus(); input.select(); },
-+			onHide: () => {
-+				const name = input?.value.trim();
-+				if (!cancelName && name && name !== group.name) {
-+					model.update(pane, group.id, {name});
++			getActions: () => [
++				toAction({id:'library.closeGroup', label:'Close group', run: () => this.libraryCommands.executeCommand('_library.closeTabGroup',this.groupView.id,group.id)}),
++				toAction({id:'library.dissolveGroup', label:'Dissolve group', run: () => {
++					tabGroups(this.libraryStorage).dissolve(pane,group.id);
 +					saveTabGroups(this.libraryStorage);
-+				}
-+			}
-+		}, anchor.closest<HTMLElement>('.monaco-workbench') ?? undefined);
++					this.groupView.focus();
++				}})
++			]
++		});
 +	}
 +
 +	private redrawLibraryTabGroup(editor: EditorInput, index: number, tab: HTMLElement): void {
@@ -1634,6 +1753,8 @@ index b67d48d0768..b7099e45ead 100644
 +		const editors = this.tabsModel.getEditors(EditorsOrder.SEQUENTIAL);
 +		const previousKey = index > 0 ? membershipKey(editors[index - 1]) : undefined;
 +		const first = !!group && (!previousKey || model.groupFor(pane, previousKey)?.id !== group.id);
++		const showHeader = first && group && this.groupView.getEditors(EditorsOrder.SEQUENTIAL)
++			.find(item => group.keys.includes(membershipKey(item))) === editor;
 +		const next = editors[index + 1];
 +		tab.classList.toggle('library-group-first', first);
 +		tab.classList.toggle('library-group-last', !!group && (!next || model.groupFor(pane, membershipKey(next))?.id !== group.id));
@@ -1645,10 +1766,25 @@ index b67d48d0768..b7099e45ead 100644
 +			tab.style.removeProperty('--library-group-color');
 +		}
 +		let header = tab.querySelector<HTMLButtonElement>(':scope > .library-tab-group');
-+		if (first && group) {
++		if (showHeader && group) {
 +			if (!header) {
 +				header = document.createElement('button');
 +				header.className = 'library-tab-group';
++				header.draggable = true;
++				header.addEventListener('dragstart', e => {
++					e.stopPropagation();
++					const id = header!.dataset.groupId;
++					const members = this.groupView.getEditors(EditorsOrder.SEQUENTIAL).filter(editor => model.groupFor(pane, membershipKey(editor))?.id === id);
++					if (!id || !members.length || !e.dataTransfer) { e.preventDefault(); return; }
++					this.editorTransfer.setData(members.map(editor => new DraggedEditorIdentifier({ editor, groupId: this.groupView.id }, id)), DraggedEditorIdentifier.prototype);
++					e.dataTransfer.effectAllowed = 'move';
++					e.dataTransfer.setData('text/plain', header!.textContent ?? '');
++					applyDragImage(e, header!, header!.textContent ?? '');
++				});
++				header.addEventListener('dragend', e => {
++					e.stopPropagation();
++					this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
++				});
 +				header.addEventListener('mousedown', e => e.stopPropagation());
 +				header.addEventListener('dblclick', e => e.stopPropagation());
 +				header.addEventListener('mouseup', e => e.stopPropagation());
@@ -1670,8 +1806,8 @@ index b67d48d0768..b7099e45ead 100644
 +			header.setAttribute('aria-label', `${group.name}, ${group.collapsed ? 'expand' : 'collapse'} tab group`);
 +		} else { header?.remove(); }
 +		const hidden = !!group?.collapsed;
-+		tab.classList.toggle('library-group-header-only', hidden && first);
-+		tab.classList.toggle('library-group-hidden', hidden && !first);
++		tab.classList.toggle('library-group-header-only', hidden && !!showHeader);
++		tab.classList.toggle('library-group-hidden', hidden && !showHeader);
 +	}
 +
 +	private getCollapsedLibraryGroupLabel(tab: HTMLElement): HTMLButtonElement | undefined {
@@ -1696,7 +1832,7 @@ index b67d48d0768..b7099e45ead 100644
  		const isTabSticky = this.tabsModel.isSticky(tabIndex);
  		const options = this.groupsView.partOptions;
  
-@@ -1851,6 +1994,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1851,6 +2014,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			description = tabLabel.description || '';
  		}
  
@@ -1708,7 +1844,7 @@ index b67d48d0768..b7099e45ead 100644
  		if (tabLabel.ariaLabel) {
  			tabContainer.setAttribute('aria-label', tabLabel.ariaLabel);
  			// Set aria-description to empty string so that screen readers would not read the title as well
-@@ -1998,7 +2146,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1998,7 +2166,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Inactive: only show "Unlock" and secondary actions
  		else {
  			return {
@@ -1717,7 +1853,15 @@ index b67d48d0768..b7099e45ead 100644
  				secondary: editorActions.secondary
  			};
  		}
-@@ -2463,6 +2611,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2081,6 +2249,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 		// Layout tabs
+ 		if (dimensions.container !== Dimension.None && dimensions.available !== Dimension.None) {
+ 			this.doLayoutTabs(dimensions, options);
++			this.updateOverflowTabs();
+ 		}
+ 
+ 		// Remember the dimensions used in the control so that we can
+@@ -2463,6 +2632,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  		const activeTabAndIndex = this.tabsModel.activeEditor ? this.getTabAndIndex(this.tabsModel.activeEditor) : undefined;
  		const [activeTab, activeTabIndex] = activeTabAndIndex ?? [undefined, undefined];
@@ -1725,7 +1869,7 @@ index b67d48d0768..b7099e45ead 100644
  
  		// Figure out if active tab is positioned static which has an
  		// impact on whether to reveal the tab or not later
-@@ -2485,10 +2634,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2485,10 +2655,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this.connectedTabOverflowEdge?.classList.toggle('connected-tab-adjacent-sticky', stickyTabsWidth > 0);
  
  		this.clearConnectedTabClipping();
@@ -1739,7 +1883,7 @@ index b67d48d0768..b7099e45ead 100644
  			// DOM bounds reflect native scroll clamping before the custom scrollbar dimensions update.
  			const scrollLeft = tabsContainer.scrollLeft;
  			const tabsBounds = tabsContainer.getBoundingClientRect();
-@@ -2496,7 +2646,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2496,7 +2667,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			const scrollableBounds = tabsScrollbar.getDomNode().getBoundingClientRect();
  			const targetWindow = getWindow(activeTabFill);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-border', targetWindow.getComputedStyle(activeTab).getPropertyValue('--modern-ui-connected-tab-border'));
@@ -1748,7 +1892,7 @@ index b67d48d0768..b7099e45ead 100644
  			overflowEdge.classList.toggle('connected-tab-square-left', edgeStyle.borderTopLeftRadius === '0px');
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-border', edgeStyle.borderTopColor);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-background', edgeStyle.backgroundImage);
-@@ -2523,9 +2673,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2523,9 +2694,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		let activeTabPosX: number | undefined;
  		let activeTabWidth: number | undefined;
  
@@ -1762,7 +1906,7 @@ index b67d48d0768..b7099e45ead 100644
  		}
  
  		// Update scrollbar
-@@ -2749,13 +2900,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2749,13 +2921,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		return !!findParentWithClass(element, 'action-item', 'tab');
  	}
  
@@ -1778,26 +1922,48 @@ index b67d48d0768..b7099e45ead 100644
  		const options: IEditorOptions = {
  			sticky: this.tabsModel instanceof StickyEditorGroupModel && this.tabsModel.stickyCount === targetEditorIndex,
  			index: targetEditorIndex
-@@ -2796,6 +2948,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2796,6 +2969,13 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (Array.isArray(data) && data.length > 0) {
  				const sourceGroup = this.editorPartsView.getGroup(data[0].identifier.groupId);
  				if (sourceGroup) {
++					const draggedGroupId = data[0].namedGroupId;
++					if (draggedGroupId) {
++						moveNamedTabGroup(this.libraryStorage, sourceGroup, this.groupView, draggedGroupId, veto => this.editorPartsView.showTransferVeto(veto), targetEditorIndex);
++						this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
++						return;
++					}
 +					const moved: EditorInput[] = [];
  					for (const de of data) {
  						const editor = de.identifier.editor;
  
-@@ -2820,8 +2973,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2810,7 +2990,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+ 							targetEditorIndex--;
+ 						}
+ 
+-						if (this.isMoveOperation(e, de.identifier.groupId, editor)) {
++						if (sourceGroup.windowId === this.groupView.windowId || this.isMoveOperation(e, de.identifier.groupId, editor)) {
+ 							sourceGroup.moveEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
+ 
+ 							if (this.tabsModel instanceof UnstickyEditorGroupModel && this.groupView.isSticky(editor)) {
+@@ -2820,8 +3000,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  							sourceGroup.copyEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
  						}
  
 +						if (this.groupView.contains(editor)) moved.push(editor);
  						targetEditorIndex++;
  					}
-+					if (namedGroup) addGroupMembers(this.libraryStorage, this.groupView, namedGroup.id, namedGroup.name, moved);
++					if (namedGroup) {
++						addGroupMembers(this.libraryStorage, this.groupView, namedGroup.id, namedGroup.name, moved);
++					} else {
++						const model = tabGroups(this.libraryStorage);
++						const pane = String(this.groupView.id);
++						const keys = moved.map(membershipKey).filter(key => model.groupFor(pane, key));
++						if (keys.length) { model.remove(pane, keys); saveTabGroups(this.libraryStorage); }
++					}
  				}
  			}
  
-@@ -2848,6 +3003,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2848,6 +3037,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
  		}
  
@@ -2335,7 +2501,7 @@ index 0b62b5801da..98a44fa2fb0 100644
  		let multipleToastsHeightToGive = Math.round(heightToGive * 0.618);
  
 diff --git a/src/vs/workbench/browser/parts/paneCompositeBar.ts b/src/vs/workbench/browser/parts/paneCompositeBar.ts
-index 83595a02372..f2724a17058 100644
+index 83595a02372..be37530b56c 100644
 --- a/src/vs/workbench/browser/parts/paneCompositeBar.ts
 +++ b/src/vs/workbench/browser/parts/paneCompositeBar.ts
 @@ -3,6 +3,7 @@
@@ -2377,6 +2543,15 @@ index 83595a02372..f2724a17058 100644
  			// Active
  			const visibleViewContainer = this.paneCompositePart.getActivePaneComposite();
  			if (visibleViewContainer?.getId() === viewContainer.id) {
+@@ -831,7 +840,7 @@ class ViewContainerActivityAction extends CompositeBarAction {
+ 
+ 		// prevent accident trigger on a doubleclick (to help nervous people)
+ 		const now = Date.now();
+-		if (now > this.lastRun /* https://github.com/microsoft/vscode/issues/25830 */ && now - this.lastRun < ViewContainerActivityAction.preventDoubleClickDelay) {
++		if (this.part !== Parts.ACTIVITYBAR_PART && now > this.lastRun /* https://github.com/microsoft/vscode/issues/25830 */ && now - this.lastRun < ViewContainerActivityAction.preventDoubleClickDelay) {
+ 			return;
+ 		}
+ 		this.lastRun = now;
 diff --git a/src/vs/workbench/browser/parts/paneCompositePartService.ts b/src/vs/workbench/browser/parts/paneCompositePartService.ts
 index e10cad54ce5..00afd603f06 100644
 --- a/src/vs/workbench/browser/parts/paneCompositePartService.ts
@@ -2506,104 +2681,23 @@ index cd93a447d1c..f875687e753 100644
  	private onDidChangeAutoHideViewContainers(e: { before: number; after: number }): void {
  		// Only update if auto-hide is enabled and composite bar position is top/bottom
  		const activityBarPosition = this.configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
-diff --git a/src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css b/src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css
-index 12ab3a958e8..2d84d7f84dc 100644
---- a/src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css
-+++ b/src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css
-@@ -111,6 +111,36 @@
- 	padding-left: 16px; /* ensure there is some space between title and controls */
- }
- 
-+.monaco-workbench .part.titlebar .library-sidebar-toggle {
-+	-webkit-app-region: no-drag;
-+	z-index: 1;
-+	display: grid;
-+	place-items: center;
-+	flex: none;
-+	width: 28px;
-+	height: 24px;
-+	margin-inline-start: 6px;
-+	padding: 0;
-+	border: 0;
-+	border-radius: 4px;
-+	background: transparent;
-+	color: inherit;
-+	cursor: pointer;
-+}
-+
-+.monaco-workbench.mac:not(.web):not(.fullscreen) .part.titlebar .library-sidebar-toggle {
-+	margin-inline-start: 80px;
-+}
-+
-+.monaco-workbench .part.titlebar .library-sidebar-toggle:hover {
-+	background: var(--vscode-toolbar-hoverBackground);
-+}
-+
-+.monaco-workbench .part.titlebar .library-sidebar-toggle:focus-visible {
-+	outline: 1px solid var(--vscode-focusBorder);
-+	outline-offset: -1px;
-+}
-+
- /* Window title text */
- .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-center > .window-title {
- 	flex: 0 1 auto;
 diff --git a/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts b/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
-index 9c530bfbee3..adb243f696a 100644
+index 9c530bfbee3..cec6010ac50 100644
 --- a/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
 +++ b/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
-@@ -53,7 +53,10 @@ import { IView } from '../../../../base/browser/ui/grid/grid.js';
- import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+@@ -54,6 +54,7 @@ import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/ho
  import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
  import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
--import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
-+import { Codicon } from '../../../../base/common/codicons.js';
-+import { ThemeIcon } from '../../../../base/common/themables.js';
+ import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 +import product from '../../../../platform/product/common/product.js';
  import { safeIntl } from '../../../../base/common/date.js';
  import { IsCompactTitleBarContext, TitleBarVisibleContext } from '../../../common/contextkeys.js';
  import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-@@ -262,6 +265,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
- 	private title!: HTMLElement;
- 
- 	private leftContent!: HTMLElement;
-+	private librarySidebarToggle?: HTMLButtonElement;
- 	private centerContent!: HTMLElement;
- 	private rightContent!: HTMLElement;
- 
-@@ -531,6 +535,27 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
- 		// Menubar: install a custom menu bar depending on configuration
- 		this.updateMenubarInstallation();
- 
-+		if (!this.isAuxiliary && product.applicationName.startsWith('library-code') && hasCustomTitlebar(this.configurationService, this.titleBarStyle)) {
-+			const toggle = this.librarySidebarToggle = append(this.leftContent, $('button.library-sidebar-toggle', { type: 'button' }));
-+			const update = () => {
-+				const visible = this.layoutService.isVisible(Parts.SIDEBAR_PART);
-+				const label = visible ? localize('hideLibrarySidebar', "Hide Sidebar") : localize('showLibrarySidebar', "Show Sidebar");
-+				toggle.setAttribute('aria-label', label);
-+				toggle.setAttribute('aria-expanded', String(visible));
-+				toggle.title = label;
-+				toggle.className = 'library-sidebar-toggle ' + ThemeIcon.asClassName(visible ? Codicon.layoutSidebarLeft : Codicon.layoutSidebarLeftOff);
-+			};
-+			this._register(addDisposableListener(toggle, EventType.CLICK, () => {
-+				void this.instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('workbench.action.toggleSidebarVisibility'));
-+			}));
-+			this._register(this.layoutService.onDidChangePartVisibility(event => {
-+				if (event.partId === Parts.SIDEBAR_PART) {
-+					update();
-+				}
-+			}));
-+			update();
-+		}
-+
- 		// Title
- 		this.title = append(this.centerContent, $('div.window-title'));
- 		this.createTitle();
-@@ -792,6 +817,12 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
+@@ -792,6 +793,12 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
  					actions,
  					(group) => group === 'navigation'
  				);
-+				if (this.librarySidebarToggle) {
++				if (product.applicationName.startsWith('library-code')) {
 +					const toggle = actions.primary.findIndex(action => action.id === 'workbench.action.toggleSidebarVisibility');
 +					if (toggle >= 0) {
 +						actions.primary.splice(toggle, 1);
@@ -3249,6 +3343,436 @@ index 2089f219aaf..7346798de3d 100644
  		this.compressedDropTargetDisposable.dispose();
  	}
  
+diff --git a/src/vs/workbench/contrib/mediaPreview/browser/activeMediaPreview.ts b/src/vs/workbench/contrib/mediaPreview/browser/activeMediaPreview.ts
+index ceee2d4df6f..d7a68b14598 100644
+--- a/src/vs/workbench/contrib/mediaPreview/browser/activeMediaPreview.ts
++++ b/src/vs/workbench/contrib/mediaPreview/browser/activeMediaPreview.ts
+@@ -18,6 +18,12 @@ import { ImagePreviewEditor } from './imagePreviewEditor.js';
+  */
+ export const ActiveImagePreviewContext = new RawContextKey<boolean>('activeImagePreview', false, localize('activeImagePreview', "Whether the active editor, or the focused side of the active diff editor, is an image preview"));
+ 
++/**
++ * Whether keyboard focus is on the image of an image preview editor, as opposed to its message
++ * button or anything else in the editor group.
++ */
++export const ImagePreviewFocusContext = new RawContextKey<boolean>('imagePreviewFocus', false, localize('imagePreviewFocus', "Whether keyboard focus is on the image of an image preview"));
++
+ /**
+  * Gets the editor pane the user works with: the active editor pane, or for side by side editors
+  * such as diffs, the side that was focused last.
+diff --git a/src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts b/src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts
+index ec0f4f63fee..89ecc2a2cc5 100644
+--- a/src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts
++++ b/src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts
+@@ -4,7 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import './media/imagePreviewEditor.css';
+-import { $, append, Dimension } from '../../../../base/browser/dom.js';
++import { $, append, Dimension, trackFocus } from '../../../../base/browser/dom.js';
+ import { Button } from '../../../../base/browser/ui/button/button.js';
+ import { RunOnceScheduler } from '../../../../base/common/async.js';
+ import { CancellationToken } from '../../../../base/common/cancellation.js';
+@@ -14,6 +14,7 @@ import { getMediaMime } from '../../../../base/common/mime.js';
+ import { generateUuid } from '../../../../base/common/uuid.js';
+ import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
+ import { localize } from '../../../../nls.js';
++import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { FileChangesEvent, FileChangeType, IFileContent, IFileService } from '../../../../platform/files/common/files.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+@@ -26,6 +27,7 @@ import { IEditorMemento, IEditorOpenContext } from '../../../common/editor.js';
+ import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+ import { IEditorService } from '../../../services/editor/common/editorService.js';
+ import { isGitLfsPointer } from '../common/mediaPreview.js';
++import { ImagePreviewFocusContext } from './activeMediaPreview.js';
+ import { IImageViewerEditorPane, IImageViewerViewState, ImageViewer } from './imageViewer.js';
+ import { ImagePreviewEditorInput } from './imagePreviewEditorInput.js';
+ import { reopenInTextEditor } from './mediaPreviewErrors.js';
+@@ -52,6 +54,7 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
+ 	private _fileSize: number | undefined;
+ 	private _loadId = 0;
+ 
++	private readonly _imageFocus = ImagePreviewFocusContext.bindTo(this._contextKeyService);
+ 	private readonly _objectUrl = this._register(new MutableDisposable());
+ 	private readonly _inputDisposables = this._register(new DisposableStore());
+ 	private readonly _viewStateMemento: IEditorMemento<IImageViewerViewState>;
+@@ -72,6 +75,7 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
+ 		@IEditorService private readonly _editorService: IEditorService,
+ 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+ 		@ITextResourceConfigurationService textResourceConfigurationService: ITextResourceConfigurationService,
++		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+ 	) {
+ 		super(ImagePreviewEditor.ID, group, telemetryService, themeService, storageService);
+ 
+@@ -98,6 +102,10 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
+ 		viewer.element.setAttribute('role', 'img');
+ 		this._container.appendChild(viewer.element);
+ 
++		const focusTracker = this._register(trackFocus(viewer.element));
++		this._register(focusTracker.onDidFocus(() => this._updateImageFocus()));
++		this._register(focusTracker.onDidBlur(() => this._updateImageFocus()));
++
+ 		this._register(viewer.onDidChangeScale(() => this._onDidChangeImageInfo.fire()));
+ 
+ 		// Shown instead of the image when it can't be previewed. It is part of the pane rather
+@@ -116,7 +124,13 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
+ 		this._message = { label, button };
+ 	}
+ 
++	private _updateImageFocus(): void {
++		const viewerElement = this._viewer?.element;
++		this._imageFocus.set(!!viewerElement && viewerElement === viewerElement.ownerDocument.activeElement);
++	}
++
+ 	override async setInput(input: ImagePreviewEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
++		this._imageFocus.reset();
+ 		this._saveViewState();
+ 		this._inputDisposables.clear();
+ 		this._setMessage(undefined);
+@@ -144,9 +158,11 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
+ 		this._inputDisposables.add(this._fileService.onDidFilesChange(onDidFilesChange));
+ 
+ 		await this._loadImage(input, viewState, token);
++		this._updateImageFocus();
+ 	}
+ 
+ 	override clearInput(): void {
++		this._imageFocus.reset();
+ 		this._saveViewState();
+ 		this._inputDisposables.clear();
+ 		this._loadId++;
+diff --git a/src/vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution.ts b/src/vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution.ts
+index 56c76da4a29..cb02f34ef53 100644
+--- a/src/vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution.ts
++++ b/src/vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution.ts
+@@ -24,7 +24,7 @@ import { AUDIO_PREVIEW_EDITOR_ID, AUDIO_PREVIEW_FILE_PATTERN, IMAGE_PREVIEW_EDIT
+ import { ActiveImagePreviewContextKeyContribution } from './activeMediaPreview.js';
+ import { ImagePreviewEditor } from './imagePreviewEditor.js';
+ import { ImagePreviewEditorInput } from './imagePreviewEditorInput.js';
+-import { CopyImageAction, registerImageViewerCopyCommand, ReopenImageAsPreviewAction, ReopenImageAsTextAction, SelectImageZoomLevelAction, ZoomInImageAction, ZoomOutImageAction } from './mediaPreviewActions.js';
++import { CopyImageAction, NextImageAction, PreviousImageAction, registerImageViewerCopyCommand, ReopenImageAsPreviewAction, ReopenImageAsTextAction, SelectImageZoomLevelAction, ZoomInImageAction, ZoomOutImageAction } from './mediaPreviewActions.js';
+ import { isMediaPlayerKind, MediaPlayerEditorInput, MediaPlayerKind } from './mediaPlayerEditorInput.js';
+ import { MediaPreviewStatusBarContribution } from './mediaPreviewStatusBar.js';
+ 
+@@ -246,6 +246,8 @@ registerWorkbenchContribution2(ActiveImagePreviewContextKeyContribution.ID, Acti
+ registerAction2(ZoomInImageAction);
+ registerAction2(ZoomOutImageAction);
+ registerAction2(SelectImageZoomLevelAction);
++registerAction2(PreviousImageAction);
++registerAction2(NextImageAction);
+ registerAction2(CopyImageAction);
+ registerAction2(ReopenImageAsTextAction);
+ registerAction2(ReopenImageAsPreviewAction);
+diff --git a/src/vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions.ts b/src/vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions.ts
+index 11dd390c7a0..83ffc0c6a23 100644
+--- a/src/vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions.ts
++++ b/src/vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions.ts
+@@ -4,22 +4,29 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { Codicon } from '../../../../base/common/codicons.js';
++import { KeyCode } from '../../../../base/common/keyCodes.js';
++import { Schemas } from '../../../../base/common/network.js';
++import { dirname } from '../../../../base/common/resources.js';
+ import { IDisposable } from '../../../../base/common/lifecycle.js';
+ import { CopyAction } from '../../../../editor/contrib/clipboard/browser/clipboard.js';
+ import { localize, localize2 } from '../../../../nls.js';
+ import { Action2, MenuId } from '../../../../platform/actions/common/actions.js';
+ import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
++import { IFileService } from '../../../../platform/files/common/files.js';
+ import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
++import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+ import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
+ import { REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
+ import { ActiveEditorContext, ResourceContextKey } from '../../../common/contextkeys.js';
+ import { DEFAULT_EDITOR_ASSOCIATION } from '../../../common/editor.js';
+ import { IEditorService } from '../../../services/editor/common/editorService.js';
+ import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';
+-import { IMAGE_PREVIEW_EDITOR_ID } from '../common/mediaPreview.js';
+-import { ActiveImagePreviewContext, getActiveInnerEditorPane } from './activeMediaPreview.js';
++import { IMAGE_PREVIEW_EDITOR_ID, pickSiblingImage } from '../common/mediaPreview.js';
++import { ActiveImagePreviewContext, getActiveInnerEditorPane, ImagePreviewFocusContext } from './activeMediaPreview.js';
+ import { ImagePreviewEditor } from './imagePreviewEditor.js';
++import { ImagePreviewEditorInput } from './imagePreviewEditorInput.js';
+ import { ImageViewer, ImageViewerContextMenuId, ImageViewerScale, isImageViewerEditorPane } from './imageViewer.js';
+ import { getImageZoomLabel, SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID } from './mediaPreviewStatusBar.js';
+ 
+@@ -126,6 +133,111 @@ export class SelectImageZoomLevelAction extends Action2 {
+ 	}
+ }
+ 
++const ARROW_KEY_PAN_STEP = 40;
++
++let isOpeningSiblingImage = false;
++
++/**
++ * Replaces the image of the active image preview, in the same tab, with the previous or next image
++ * of the same folder in Explorer order. Does nothing at either end of the folder.
++ */
++async function openSiblingImage(accessor: ServicesAccessor, direction: -1 | 1): Promise<void> {
++	const editorService = accessor.get(IEditorService);
++	const pane = editorService.activeEditorPane;
++	if (isOpeningSiblingImage || !(pane instanceof ImagePreviewEditor) || !(pane.input instanceof ImagePreviewEditorInput) || !pane.group.activeEditor) {
++		return;
++	}
++
++	// A zoomed image that overflows the viewer is panned until it reaches the edge in that direction
++	const viewerElement = pane.imageViewer?.element;
++	if (viewerElement && viewerElement.scrollWidth > viewerElement.clientWidth) {
++		const canPan = direction < 0 ? viewerElement.scrollLeft > 0 : viewerElement.scrollLeft + viewerElement.clientWidth < viewerElement.scrollWidth - 1;
++		if (canPan) {
++			viewerElement.scrollBy({ left: direction * ARROW_KEY_PAN_STEP });
++			return;
++		}
++	}
++
++	const fileService = accessor.get(IFileService);
++	const configurationService = accessor.get(IConfigurationService);
++	const current = pane.input.resource;
++	const folder = dirname(current);
++	if (current.scheme === Schemas.git || !fileService.hasProvider(folder)) {
++		return;
++	}
++
++	isOpeningSiblingImage = true;
++	try {
++		const sortOrder = configurationService.getValue<string>('explorer.sortOrder');
++		let children;
++		try {
++			children = (await fileService.resolve(folder, { resolveMetadata: sortOrder === 'modified' })).children ?? [];
++		} catch {
++			return;
++		}
++
++		const target = pickSiblingImage(
++			children.filter(child => child.isFile).map(child => ({ resource: child.resource, name: child.name, mtime: child.mtime })),
++			current,
++			direction,
++			{
++				sortOrder,
++				lexicographicOptions: configurationService.getValue<string>('explorer.sortOrderLexicographicOptions'),
++				reverse: configurationService.getValue<boolean>('explorer.sortOrderReverse'),
++			});
++		if (!target) {
++			return;
++		}
++
++		const group = pane.group;
++		const editor = group.activeEditor;
++		if (group.findEditors(target.resource).length) {
++			// Already open in this group: show that tab instead of replacing this one
++			await editorService.openEditor({ resource: target.resource, options: { override: IMAGE_PREVIEW_EDITOR_ID } }, group);
++		} else if (editor) {
++			await editorService.replaceEditors([{ editor, replacement: { resource: target.resource, options: { override: IMAGE_PREVIEW_EDITOR_ID, pinned: group.isPinned(editor), sticky: group.isSticky(editor) } } }], group);
++		}
++	} finally {
++		isOpeningSiblingImage = false;
++	}
++}
++
++const imageArrowKeysActive = ContextKeyExpr.and(imagePreviewActive, ImagePreviewFocusContext, ContextKeyExpr.not('inputFocus'));
++
++export class PreviousImageAction extends Action2 {
++	constructor() {
++		super({
++			id: 'imagePreview.previousImage',
++			title: localize2('imagePreview.previousImage', "Show Previous Image in Folder"),
++			category: imagePreviewCategory,
++			f1: true,
++			precondition: imagePreviewActive,
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib, primary: KeyCode.LeftArrow, when: imageArrowKeysActive },
++		});
++	}
++
++	run(accessor: ServicesAccessor): Promise<void> {
++		return openSiblingImage(accessor, -1);
++	}
++}
++
++export class NextImageAction extends Action2 {
++	constructor() {
++		super({
++			id: 'imagePreview.nextImage',
++			title: localize2('imagePreview.nextImage', "Show Next Image in Folder"),
++			category: imagePreviewCategory,
++			f1: true,
++			precondition: imagePreviewActive,
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib, primary: KeyCode.RightArrow, when: imageArrowKeysActive },
++		});
++	}
++
++	run(accessor: ServicesAccessor): Promise<void> {
++		return openSiblingImage(accessor, 1);
++	}
++}
++
+ export class CopyImageAction extends Action2 {
+ 	constructor() {
+ 		super({
+diff --git a/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.ts b/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.ts
+index c71dd5f78ac..47dcfa96dc6 100644
+--- a/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.ts
++++ b/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.ts
+@@ -3,7 +3,9 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
++import { compareFileExtensionsDefault, compareFileExtensionsLower, compareFileExtensionsUnicode, compareFileExtensionsUpper, compareFileNamesDefault, compareFileNamesLower, compareFileNamesUnicode, compareFileNamesUpper } from '../../../../base/common/comparers.js';
+ import { Schemas } from '../../../../base/common/network.js';
++import { extname, isEqual } from '../../../../base/common/resources.js';
+ import { URI } from '../../../../base/common/uri.js';
+ import { IFileService } from '../../../../platform/files/common/files.js';
+ 
+@@ -26,7 +28,8 @@ export const VIDEO_PREVIEW_EDITOR_ID = 'vscode.videoPreview';
+  */
+ export const AUDIO_PREVIEW_EDITOR_ID = 'vscode.audioPreview';
+ 
+-export const IMAGE_PREVIEW_FILE_PATTERN = '*.{jpg,jpe,jpeg,png,bmp,gif,ico,webp,avif,svg}';
++export const IMAGE_PREVIEW_EXTENSIONS = ['jpg', 'jpe', 'jpeg', 'png', 'bmp', 'gif', 'ico', 'webp', 'avif', 'svg'];
++export const IMAGE_PREVIEW_FILE_PATTERN = `*.{${IMAGE_PREVIEW_EXTENSIONS.join(',')}}`;
+ export const VIDEO_PREVIEW_FILE_PATTERN = '*.{mp4,webm}';
+ export const AUDIO_PREVIEW_FILE_PATTERN = '*.{mp3,wav,ogg,oga}';
+ 
+@@ -57,3 +60,49 @@ export async function isGitLfsPointer(fileService: IFileService, resource: URI):
+ 		return false;
+ 	}
+ }
++
++export interface IImageSibling {
++	readonly resource: URI;
++	readonly name: string;
++	readonly mtime?: number;
++}
++
++export interface IImageSortOptions {
++	readonly sortOrder: string;
++	readonly lexicographicOptions: string;
++	readonly reverse: boolean;
++}
++
++/**
++ * Orders files the way the Explorer orders them within one folder, so that stepping through
++ * images matches what the Explorer shows.
++ */
++export function sortImageSiblings(files: readonly IImageSibling[], { sortOrder, lexicographicOptions, reverse }: IImageSortOptions): IImageSibling[] {
++	const compareNames = { upper: compareFileNamesUpper, lower: compareFileNamesLower, unicode: compareFileNamesUnicode }[lexicographicOptions] ?? compareFileNamesDefault;
++	const compareExtensions = { upper: compareFileExtensionsUpper, lower: compareFileExtensionsLower, unicode: compareFileExtensionsUnicode }[lexicographicOptions] ?? compareFileExtensionsDefault;
++
++	const sorted = [...files].sort((a, b) => {
++		if (sortOrder === 'type') {
++			return compareExtensions(a.name, b.name);
++		}
++		if (sortOrder === 'modified' && a.mtime !== b.mtime) {
++			// Newest first; a file without a modification time comes first, as in the Explorer
++			if (a.mtime === undefined || b.mtime === undefined) {
++				return a.mtime === undefined ? -1 : 1;
++			}
++			return a.mtime < b.mtime ? 1 : -1;
++		}
++		return compareNames(a.name, b.name);
++	});
++	return reverse ? sorted.reverse() : sorted;
++}
++
++/**
++ * Picks the image before (`-1`) or after (`1`) `current` among the files of its folder, or
++ * `undefined` at either end, or when `current` is not one of the images.
++ */
++export function pickSiblingImage(files: readonly IImageSibling[], current: URI, direction: -1 | 1, options: IImageSortOptions): IImageSibling | undefined {
++	const images = sortImageSiblings(files.filter(file => IMAGE_PREVIEW_EXTENSIONS.includes(extname(file.resource).slice(1).toLowerCase())), options);
++	const index = images.findIndex(image => isEqual(image.resource, current));
++	return index === -1 ? undefined : images[index + direction];
++}
+diff --git a/src/vs/workbench/contrib/mediaPreview/test/common/mediaPreview.test.ts b/src/vs/workbench/contrib/mediaPreview/test/common/mediaPreview.test.ts
+index bed6b9b3fb6..4130d265361 100644
+--- a/src/vs/workbench/contrib/mediaPreview/test/common/mediaPreview.test.ts
++++ b/src/vs/workbench/contrib/mediaPreview/test/common/mediaPreview.test.ts
+@@ -10,7 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
+ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+ import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
+-import { isGitLfsPointer } from '../../common/mediaPreview.js';
++import { isGitLfsPointer, pickSiblingImage, sortImageSiblings } from '../../common/mediaPreview.js';
+ 
+ suite('Media Preview - isGitLfsPointer', () => {
+ 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+@@ -40,3 +40,73 @@ suite('Media Preview - isGitLfsPointer', () => {
+ 		]);
+ 	});
+ });
++
++suite('Media Preview - sortImageSiblings', () => {
++	ensureNoDisposablesAreLeakedInTestSuite();
++
++	const file = (name: string, mtime?: number) => ({ resource: URI.file(`/images/${name}`), name, mtime });
++	const names = (files: readonly { name: string }[]) => files.map(f => f.name);
++	const defaults = { sortOrder: 'default', lexicographicOptions: 'default', reverse: false };
++
++	test('orders names naturally, like the Explorer', () => {
++		const files = [file('img10.png'), file('img2.png'), file('IMG1.png'), file('a.png')];
++		assert.deepStrictEqual(names(sortImageSiblings(files, defaults)), ['a.png', 'IMG1.png', 'img2.png', 'img10.png']);
++	});
++
++	test('follows the lexicographic option', () => {
++		const files = [file('b.png'), file('B.png'), file('a.png'), file('A.png')];
++		const order = (lexicographicOptions: string) => names(sortImageSiblings(files, { ...defaults, lexicographicOptions }));
++		assert.deepStrictEqual({ upper: order('upper'), lower: order('lower'), unicode: order('unicode') }, {
++			upper: ['A.png', 'B.png', 'a.png', 'b.png'],
++			lower: ['a.png', 'b.png', 'A.png', 'B.png'],
++			unicode: ['A.png', 'B.png', 'a.png', 'b.png'],
++		});
++	});
++
++	test('follows type, modified and reverse', () => {
++		const files = [file('b.png', 1), file('a.jpg', 3), file('c.gif', 2)];
++		assert.deepStrictEqual({
++			modified: names(sortImageSiblings(files, { ...defaults, sortOrder: 'modified' })),
++			type: names(sortImageSiblings(files, { ...defaults, sortOrder: 'type' })),
++			reverse: names(sortImageSiblings(files, { ...defaults, reverse: true })),
++		}, {
++			modified: ['a.jpg', 'c.gif', 'b.png'],
++			type: ['c.gif', 'a.jpg', 'b.png'],
++			reverse: ['c.gif', 'b.png', 'a.jpg'],
++		});
++	});
++
++	test('modified order puts files without a time first and breaks ties by name', () => {
++		const files = [file('d.png', 5), file('b.png', 5), file('c.png'), file('a.png', 9)];
++		assert.deepStrictEqual(names(sortImageSiblings(files, { ...defaults, sortOrder: 'modified' })), ['c.png', 'a.png', 'b.png', 'd.png']);
++	});
++});
++
++suite('Media Preview - pickSiblingImage', () => {
++	ensureNoDisposablesAreLeakedInTestSuite();
++
++	const file = (name: string) => ({ resource: URI.file(`/images/${name}`), name });
++	const options = { sortOrder: 'default', lexicographicOptions: 'default', reverse: false };
++	const pick = (files: string[], current: string, direction: -1 | 1) => pickSiblingImage(files.map(file), URI.file(`/images/${current}`), direction, options)?.name;
++
++	test('steps through images, skips other files and stops at the ends', () => {
++		const files = ['img1.png', 'notes.txt', 'img2.png', 'img10.png', 'sub'];
++		assert.deepStrictEqual({
++			next: pick(files, 'img1.png', 1),
++			previous: pick(files, 'img10.png', -1),
++			afterLast: pick(files, 'img10.png', 1),
++			beforeFirst: pick(files, 'img1.png', -1),
++		}, { next: 'img2.png', previous: 'img2.png', afterLast: undefined, beforeFirst: undefined });
++	});
++
++	test('accepts uppercase extensions and a single image', () => {
++		assert.deepStrictEqual({
++			upper: pick(['a.PNG', 'b.JPG'], 'a.PNG', 1),
++			single: pick(['only.png', 'x.txt'], 'only.png', 1),
++		}, { upper: 'b.JPG', single: undefined });
++	});
++
++	test('does nothing when the current file is not an image of the folder', () => {
++		assert.strictEqual(pick(['a.png', 'b.png', 'notes.txt'], 'notes.txt', 1), undefined);
++	});
++});
 diff --git a/src/vs/workbench/contrib/search/browser/media/searchview.css b/src/vs/workbench/contrib/search/browser/media/searchview.css
 index fafe257fcf6..385a6f40bfc 100644
 --- a/src/vs/workbench/contrib/search/browser/media/searchview.css
@@ -3697,6 +4221,18 @@ index 5246064170e..5abc09400ae 100644
  		if (initInfo.options.enableFindWidget) {
  			this._register(this.onDidHtmlChange((newContent) => {
  				if ((this._findStarted || this._findSelectionRetained) && this._cachedHtmlContent !== newContent) {
+diff --git a/src/vs/workbench/contrib/webview/test/electron-browser/webviewElement.test.ts b/src/vs/workbench/contrib/webview/test/electron-browser/webviewElement.test.ts
+index 155f0803c1d..6b1c06e94e8 100644
+--- a/src/vs/workbench/contrib/webview/test/electron-browser/webviewElement.test.ts
++++ b/src/vs/workbench/contrib/webview/test/electron-browser/webviewElement.test.ts
+@@ -35,6 +35,7 @@ suite('ElectronWebviewElement', () => {
+ 		const service: IWebviewManagerService = {
+ 			_serviceBrand: undefined,
+ 			onFoundInFrame: Event.None,
++			playLibraryAudio: async (...args) => { calls.push({ command: 'playLibraryAudio', args }); },
+ 			setIgnoreMenuShortcuts: async () => { },
+ 			findInFrame: async (...args) => { calls.push({ command: 'findInFrame', args }); },
+ 			stopFindInFrame: async (...args) => { calls.push({ command: 'stopFindInFrame', args }); },
 diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
 index d5fb7a6f2c4..417b9fd4cb0 100644
 --- a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts

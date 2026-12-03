@@ -377,6 +377,7 @@
       "workbench.startupEditor": "none",
       "workbench.activityBar.location": "default",
       "window.commandCenter": false,
+      "window.menuStyle": "custom",
       "workbench.statusBar.visible": false,
       "editor.minimap.enabled": false,
       "workbench.editor.enablePreview": true,

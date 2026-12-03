@@ -52,8 +52,12 @@ export function useUtilityWindows(open:Open,choices:GroupChoice[],placement:Util
   }
   open(resource,destination,groupId);
  };
- const tabGroups=hasOwner()?remoteGroups.map(group=>({...group,select:()=>{
+ let tabGroups=choices;
+ if(hasOwner())tabGroups=remoteGroups.map(group=>({...group,select:()=>{
   window.opener.postMessage({type:'library-utility-group',id:group.id},location.origin);window.close();
- }})):choices;
+ }}));
+ else if(popup?.kind==='recent')tabGroups=choices.map(group=>({...group,select:()=>{
+  setPopup(null);group.select();
+ }}));
  return {openPage,tabGroups,popup,closePopup:()=>setPopup(null)};
 }

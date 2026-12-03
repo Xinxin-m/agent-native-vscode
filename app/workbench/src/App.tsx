@@ -2,8 +2,8 @@ import {GroupPicker} from './layout/GroupPicker';
 import {MenuFlyout,OrderedMenu,type MenuItem} from './ui/OrderedMenu';
 import React,{useState,useRef,useEffect,useCallback,createContext,useContext} from 'react';
 import {ignoresChatFileDrop} from './open/chatFileDrag';
-import {DockviewReact,type IDockviewPanelProps,type IDockviewPanelHeaderProps,type IDockviewHeaderActionsProps} from 'dockview-react';
-import {PanelLeft,PanelRight,Plus,History,Columns2,Rows2,Maximize2,Minimize2,MoreHorizontal,X,MessageSquare,FileText,Settings2,ArrowUpRight,Check,Search,Monitor,Copy,Folder} from 'lucide-react';
+import {DockviewReact,type DockviewApi,type IDockviewPanel,type IDockviewPanelProps,type IDockviewPanelHeaderProps,type IDockviewHeaderActionsProps,type ITabGroup} from 'dockview-react';
+import {PanelRight,Plus,ChevronDown,History,Columns2,Rows2,Maximize2,Minimize2,MoreHorizontal,X,MessageSquare,FileText,Settings2,ArrowUpRight,Check,Search,Monitor,Copy,Folder} from 'lucide-react';
 import {api,ApiError,getState,pollWhileVisible} from './api/client';
 import {chimeForAttention,soundEnabled} from './state/approvalSound';
 import {WorkbenchContext} from './state/context';
@@ -33,7 +33,7 @@ import {utilityKinds,utilityWindow,useUtilityWindows} from './open/utilityWindow
 import './open/utilityPopup.css';
 import {isPlainNewChat,unusedNewChat} from './open/newChat';
 import {arrangeByRequest,paneBudget} from './state/customArrangement';
-import {arrangeWorkspaceTabs} from './state/tabGrouping';
+import {arrangeWorkspaceTabs,moveTabGroupToWorkspaceEdge} from './state/tabGrouping';
 import {useChatActivity,markChatViewed,useSeenReporter} from './state/activity';
 import {terminal} from './state/runs';
 import {AgentOverview} from './chat/Overview';
@@ -44,13 +44,19 @@ import './theme.css';
 import './docking.css';
 
 const groupColors = [
- ['blue','#467bb1'], ['green','#40815d'], ['purple','#8264a8'], ['orange','#a96630'],
- ['pink','#a25983'], ['cyan','#357e88'], ['red','#ac5656'], ['yellow','#917222'], ['grey','#686d79'],
+ ['blue','#8ab4f8'], ['green','#81c995'], ['purple','#c58af9'], ['orange','#fcad70'],
+ ['pink','#f28bcb'], ['cyan','#78d9ec'], ['red','#f28b82'], ['yellow','#fdd663'], ['grey','#bdc1c6'],
 ].map(([id,value])=>({id,value,label:id[0].toUpperCase()+id.slice(1)}));
 
 const ShellContext=createContext<any>(null);
 const defaultPreferences:Preferences={theme:'system',fontSize:14,lineHeight:1.65,readingWidth:780,openDefault:'right',maxAutoPanes:3,filesTabWorkspace:'ask',defaultProvider:'ask',defaultModels:{},thinking:'collapsed',toolOutput:'folded',composerMax:null,foldComposer:true,sendKey:'enter',whileWorking:'queue',openAtLatest:true,tabGroups:'manual',groupFiles:false,confirmMoves:'some',showHidden:false,liveRefresh:15};
 const load=(key:string,fallback:any)=>{try{return JSON.parse(localStorage.getItem(key)||'null')??fallback;}catch{return fallback;}};
+type SavedGroup={id:string,label:string,color?:string,activeId?:string,componentParams?:Record<string,unknown>,tabs:{id?:string,title:string,resource:Resource,params?:IDockviewPanel['params']}[]};
+type LiveGroup={pane:IDockviewPanel['group'],group:ITabGroup};
+const tabGroupId=(group:ITabGroup)=>typeof group.componentParams?.libraryGroupId==='string'?group.componentParams.libraryGroupId:group.id;
+function initializeGroupId(group:ITabGroup){
+ if(typeof group.componentParams?.libraryGroupId!=='string')group.setComponentParams({...group.componentParams,libraryGroupId:crypto.randomUUID()});
+}
 function findOpenFile(panels:any[],resource:Resource){
  if(resource.kind!=='file')return;
  return panels.find(panel=>{
@@ -133,14 +139,11 @@ function useVisibleTabLabel(group:IDockviewHeaderActionsProps['group'],panelId?:
 function GroupActions({containerApi,group,activePanel}:IDockviewHeaderActionsProps){const shell=useContext(ShellContext),corner=useCorner(group,containerApi,'right',[]);
  const [maximized,setMaximized]=useState(group.api.isMaximized());
  useEffect(()=>{const event=containerApi.onDidMaximizedGroupChange(e=>setMaximized(e.group.id===group.id&&e.isMaximized));return ()=>event.dispose()},[containerApi,group]);
- useVisibleTabLabel(group,activePanel?.id);return <div className="group-actions"><IconButton label="New tab" onClick={e=>shell.addMenu(e,group.id)}><Plus size={16}/></IconButton>{maximized&&<IconButton label="Restore pane layout" onClick={()=>containerApi.exitMaximizedGroup()}><Minimize2 size={15}/></IconButton>}<IconButton label="Split pane right" onClick={e=>{const r=e.currentTarget.getBoundingClientRect();shell.newChat(group.id,'right',{x:r.left,y:r.bottom+4})}}><Columns2 size={15}/></IconButton><IconButton label="Pane options" onClick={e=>shell.menu(e,activePanel?.params?.resource,activePanel?.id,undefined,true)}><MoreHorizontal size={16}/></IconButton>{corner&&<SecondaryToggle/>}</div>;}
+ useVisibleTabLabel(group,activePanel?.id);return <div className="group-actions"><IconButton label="New chat" onClick={()=>shell.newChat(group.id,'tab',undefined,undefined,true)}><Plus size={16}/></IconButton><IconButton className="icon-button group-caret" label="Tab actions" aria-haspopup="menu" aria-expanded={shell.addMenuPane===group.id} onClick={e=>shell.addMenu(e,group.id)}><ChevronDown size={13}/></IconButton>{maximized&&<IconButton label="Restore pane layout" onClick={()=>containerApi.exitMaximizedGroup()}><Minimize2 size={15}/></IconButton>}<IconButton label="Split pane right" onClick={e=>{const r=e.currentTarget.getBoundingClientRect();shell.newChat(group.id,'right',{x:r.left,y:r.bottom+4})}}><Columns2 size={15}/></IconButton><IconButton label="Pane options" onClick={e=>shell.menu(e,activePanel?.params?.resource,activePanel?.id,undefined,true)}><MoreHorizontal size={16}/></IconButton>{corner&&<SecondaryToggle/>}</div>;}
 // True while this pane's tab bar touches the workspace's top-left (or top-right) corner.
 function useCorner(group:any,containerApi:any,side:'left'|'right',deps:any[]){const [corner,setCorner]=useState(false);
  useEffect(()=>{const check=()=>{const canvas=group.element.closest('.workbench-canvas');if(!canvas)return;const a=group.element.getBoundingClientRect(),b=canvas.getBoundingClientRect();setCorner(a.width>0&&Math.abs(a[side]-b[side])<2&&Math.abs(a.top-b.top)<2);};check();const d=containerApi.onDidLayoutChange(check);addEventListener('resize',check);return()=>{d.dispose();removeEventListener('resize',check)};},[group,containerApi,...deps]);
  return corner;}
-// The show-sidebar button sits at the top left of the tab bar of the pane in the workspace's top-left corner.
-function LeftActions({containerApi,group}:IDockviewHeaderActionsProps){const shell=useContext(ShellContext),corner=useCorner(group,containerApi,'left',[shell.sidebar]);
- return shell.sidebar||!corner?null:<IconButton className="icon-button sidebar-reveal" label="Show sidebar (⌘B)" onClick={()=>shell.toggleSidebar()}><PanelLeft size={16}/></IconButton>;}
 const shortcut=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘L':'Ctrl+L';
 // The secondary sidebar toggle, at the top right like VS Code's.
 function SecondaryToggle({float}:{float?:boolean}){const open=usePanel();return <IconButton className={'icon-button secondary-toggle'+(float?' secondary-toggle-float':'')} label={(open?'Hide':'Show')+' secondary sidebar ('+shortcut+')'} aria-pressed={open} onClick={()=>setPanel(v=>!v)}><PanelRight size={16}/></IconButton>;}
@@ -293,14 +296,21 @@ export default function App(){
    return added;
  },[preferences.openDefault,preferences.maxAutoPanes,preferences.filesTabWorkspace,notify]);openRef.current=open;
  // New chat: the active chat's provider, else the default provider setting, else a two-item picker.
- const newChat=(groupId?:string,destination:Destination='tab',anchor?:{x:number,y:number},provider?:string)=>{
+ const newChat=(groupId?:string,destination:Destination='tab',anchor?:{x:number,y:number},provider?:string,immediate=false)=>{
   const group=dock.current?.groups.find((g:any)=>g.id===groupId)||dock.current?.activeGroup,r=group?.activePanel?.params?.resource,choice=latestPrefs.current.defaultProvider;
   provider||=r?.kind==='chat'?conversations.get(conversationIdentity(r)).provider:choice!=='ask'?choice:undefined;
-  if(!provider)return setAdd({x:Math.max(12,Math.min(anchor?.x??innerWidth/2-120,innerWidth-252)),y:anchor?.y??80,groupId:group?.id,destination,pick:true});
-  open({kind:'chat',draftId:crypto.randomUUID(),title:'New chat',meta:{source:provider}},destination,group?.id);
+  if(!provider&&!immediate)return setAdd({x:Math.max(12,Math.min(anchor?.x??innerWidth/2-120,innerWidth-252)),y:anchor?.y??80,groupId:group?.id,destination,pick:true});
+  open({kind:'chat',draftId:crypto.randomUUID(),title:'New chat',meta:provider?{source:provider}:undefined},destination,group?.id);
  };
  const [addState,setAdd]=useState<{x:number,y:number,groupId:string,destination?:Destination,pick?:boolean}|null>(null);
- const addMenu=(e:any,groupId:string)=>{const rect=e.currentTarget.getBoundingClientRect();setAdd({x:Math.max(12,Math.min(rect.left,innerWidth-252)),y:rect.bottom+4,groupId});};
+ const addMenuRef=useRef<HTMLDivElement>(null),addTrigger=useRef<HTMLButtonElement|null>(null);
+ React.useLayoutEffect(()=>{
+  const menu=addMenuRef.current;
+  if(!addState||!menu)return;
+  menu.style.top=Math.max(8,Math.min(addState.y,innerHeight-menu.offsetHeight-8))+'px';
+  menu.querySelector('button')?.focus({preventScroll:true});
+ },[addState]);
+ const addMenu=(e:React.MouseEvent<HTMLButtonElement>,groupId:string)=>{addTrigger.current=e.currentTarget;const rect=e.currentTarget.getBoundingClientRect();setAdd({x:Math.max(12,Math.min(rect.left,innerWidth-252)),y:rect.bottom+4,groupId});};
  // An open file follows a move or rename; unsaved text moves with it.
  useEffect(()=>{const follow=(e:any)=>{for(const p of dock.current?.panels||[]){const r=p.params.resource,next=followMove(r,e.detail.moves);if(!next)continue;const title=next.path.split('/').at(-1)||next.path,moved={...r,...next,file_id:undefined,title};moveDocument(r,moved);p.api.updateParameters({...p.params,resource:moved});p.api.setTitle(r.mode==='diff'?title+' · Changes':title);}
   // Tabs of deleted files close; one with unsaved edits stays open and shows that its file is gone.
@@ -329,8 +339,8 @@ export default function App(){
   let projects:any[]=[];if(mode==='project'){try{projects=(await api('/api/project_catalog')).projects||[]}catch{notify('Project catalog is unavailable.');return;}}
   arrangeWorkspaceTabs(apiDock,mode,includeFiles,latestData.current||{},projects);
  };
- const [groupPicker,setGroupPicker]=useState<{paneId:string,initial:string[],name:string,color:string}|null>(null);
- const groupPaneTabs=(pane:IDockviewPanelHeaderProps['api']['group'],members=[...pane.panels])=>{
+ const [groupPicker,setGroupPicker]=useState<{paneId:string,initial:string[],name:string,color:string,wholePane?:boolean}|null>(null);
+ const groupPaneTabs=(pane:IDockviewPanelHeaderProps['api']['group'],members=[...pane.panels],wholePane=false)=>{
   const apiDock=dock.current;
   if(!apiDock)return;
 
@@ -338,55 +348,110 @@ export default function App(){
   const color=groupColors.find(color=>otherGroups.every(group=>group.color!==color.id))||groupColors[0];
   let index=1;
   while([...otherGroups,...archives()].some(group=>group.label==='Group '+index))index++;
-  setGroupPicker({paneId:pane.id,initial:members.map(p=>p.id),name:'Group '+index,color:color.id});
+  setGroupPicker({paneId:pane.id,initial:members.map(p=>p.id),name:'Group '+index,color:color.id,wholePane});
  };
  const [custom,setCustom]=useState<string|null>(null),[arranging,setArranging]=useState(false);
  const [catalog,setCatalog]=useState(false),[,refreshGroups]=useState(0),[arrangementError,setArrangementError]=useState('');
  const [workspace,setWorkspace]=useState('');
  const historyRows=(data?.chats||[]).filter(c=>!workspace||c.cwd===workspace);
  const filteredHistory=historyChats(historyRows,historyProvider,historyQuery);
- type SavedGroup={id:string,label:string,color?:string,tabs:{title:string,resource:Resource}[]};
  const archiveKey=layoutKey.current+'-closed-groups';
- const archives=():SavedGroup[]=>load(archiveKey,[]);
- const liveGroups=()=>dock.current?.groups.flatMap(pane=>dock.current!.getTabGroups({groupId:pane.id}).map(group=>({pane,group})))||[];
+ const previousArchiveKey='workbench-layout-'+identity.restoreId+'-closed-groups';
+ const [initialArchives]=useState<SavedGroup[]>(()=>load(archiveKey,utilityWindow||archiveKey===previousArchiveKey?[]:load(previousArchiveKey,[])));
+ const archivedGroups=useRef(initialArchives);
+ const archives=()=>archivedGroups.current;
+ const liveGroups=():LiveGroup[]=>dock.current?.groups.flatMap(pane=>dock.current!.getTabGroups({groupId:pane.id}).map(group=>({pane,group})))||[];
  function saveArchives(groups:SavedGroup[]){
-  try{localStorage.setItem(archiveKey,JSON.stringify(groups));refreshGroups(v=>v+1);return true}
+  try{localStorage.setItem(archiveKey,JSON.stringify(groups));archivedGroups.current=groups;refreshGroups(v=>v+1);return true}
   catch{notify('Could not save the tab group. Browser storage is full.');return false}
  }
+ function forgetArchive(id:string){
+  return !archives().some(group=>group.id===id)||saveArchives(archives().filter(group=>group.id!==id));
+ }
  function closeGroup(paneId:string,id:string){
+  const api:DockviewApi=dock.current!;
   const entry=liveGroups().find(e=>e.pane.id===paneId&&e.group.id===id);
   if(!entry)return;
-  const tabs=entry.group.panelIds.map(id=>dock.current!.getPanel(id)!);
-  const saved={id:crypto.randomUUID(),label:entry.group.label,color:entry.group.color,tabs:tabs.map(p=>{
+  const {group,pane}=entry;
+  const tabs=group.panelIds.map(id=>api.getPanel(id)).filter((tab):tab is IDockviewPanel=>Boolean(tab));
+  if(!tabs.length)return;
+  const saved:SavedGroup={id:tabGroupId(group),label:group.label,color:group.color,componentParams:group.componentParams,activeId:pane.activePanel?.id,tabs:tabs.map(p=>{
    const r=p.params.resource,key=r.kind==='chat'&&conversations.peek(conversationIdentity(r))?.nativeKey;
-   return {title:p.api.title,resource:key?{...r,key}:r};
+   return {id:p.id,title:p.api.title||'',resource:key?{...r,key}:r,params:p.params};
   })};
-  if(saveArchives([...archives(),saved]))for(const tab of tabs)tab.api.close();
+  if(saveArchives([...archives().filter(group=>group.id!==saved.id),saved]))for(const tab of tabs)tab.api.close();
  }
- function reopenGroup(saved:SavedGroup){
-  const api=dock.current!;
-  let pane=api.activeGroup;
-  const members=saved.tabs.map(({resource,title})=>{
-   const existing=resource.kind==='chat'&&findOpenChat(api.panels,resource);
-   const panel=existing||api.addPanel({id:crypto.randomUUID(),component:'resource',title,params:{resource,preview:false},position:pane?{referenceGroup:pane.id,direction:'within'}:undefined});
+ function dissolveGroup(paneId:string,group:ITabGroup){
+  if(forgetArchive(tabGroupId(group)))dock.current?.dissolveTabGroup({groupId:paneId,tabGroupId:group.id});
+ }
+ function focusGroup({pane,group}:LiveGroup,preferredId=pane.activePanel?.id){
+  const api:DockviewApi=dock.current!;
+  const panel=api.getPanel(preferredId&&group.containsPanel(preferredId)?preferredId:group.panelIds[0]);
+  if(!panel)return;
+  group.expand();
+  if(api.hasMaximizedGroup()&&!pane.api.isMaximized()&&pane.api.location.type==='grid')api.maximizeGroup(panel);
+  panel.api.setActive();
+ }
+ function openGroup(id:string,paneId?:string):LiveGroup|undefined{
+  const api:DockviewApi=dock.current!;
+  const alreadyOpen=liveGroups().find(entry=>tabGroupId(entry.group)===id);
+  if(alreadyOpen){focusGroup(alreadyOpen);forgetArchive(id);return alreadyOpen;}
+  const saved=archives().find(group=>group.id===id);
+  if(!saved?.tabs.length)return;
+  let pane=api.groups.find(pane=>pane.id===paneId)||api.activeGroup;
+  let preferred:IDockviewPanel|undefined;
+  const members=new Set<IDockviewPanel>();
+  for(const tab of saved.tabs){
+   const {resource,title,params}=tab;
+   const resolved=resource.kind==='file'&&params?.resolvedFor===documentKey(resource)?params.resolvedFile:undefined;
+   const existing=findOpenChat(api.panels,resource)||findOpenFile(api.panels,resource)||
+    (resolved&&findOpenFile(api.panels,{kind:'file',...resolved}))||
+    (resource.kind!=='chat'&&resource.kind!=='file'&&api.panels.find(p=>viewIdentity(p.params.resource)===viewIdentity(resource)));
+   const panel:IDockviewPanel=existing||api.addPanel({id:tab.id&&!api.getPanel(tab.id)?tab.id:crypto.randomUUID(),component:'resource',title,params:{...params,resource,preview:false},position:pane?{referenceGroup:pane.id,direction:'within'}:undefined});
    pane||=panel.group;
-   if(panel.group!==pane)panel.api.moveTo({group:pane});
-   return panel;
-  });
-  const group=api.createTabGroup({groupId:pane.id,label:saved.label,color:saved.color});
+   if(panel.group!==pane)panel.api.moveTo({group:pane,skipSetActive:true});
+   if(tab.id&&tab.id===saved.activeId)preferred=panel;
+   members.add(panel);
+  }
+  if(!pane)return;
+  const group=api.createTabGroup({groupId:pane.id,label:saved.label,color:saved.color,componentParams:{...saved.componentParams,libraryGroupId:id}});
   for(const panel of members)api.addPanelToTabGroup({groupId:pane.id,tabGroupId:group.id,panelId:panel.id});
-  saveArchives(archives().filter(g=>g.id!==saved.id));
-  members[0]?.api.setActive();
+  focusGroup({pane,group},preferred?.id||group.panelIds[0]);
+  forgetArchive(id);
   return {pane,group};
  }
  const closeMenu=()=>setMenu(null);
- useEffect(()=>{const dismiss=(e:KeyboardEvent|PointerEvent)=>{if(e instanceof KeyboardEvent&&e.key!=='Escape')return;if(e instanceof PointerEvent&&(e.target as Element)?.closest('.context-menu,.history-dialog'))return;setMenu(null);setHistory(null);setAdd(null);};window.addEventListener('keydown',dismiss,true);window.addEventListener('pointerdown',dismiss,true);return()=>{window.removeEventListener('keydown',dismiss,true);window.removeEventListener('pointerdown',dismiss,true);};},[]);
+ useEffect(()=>{const dismiss=(e:KeyboardEvent|PointerEvent)=>{if(e instanceof KeyboardEvent&&e.key!=='Escape')return;const target=e.target as Element;if(e instanceof KeyboardEvent&&addMenuRef.current?.contains(target))addTrigger.current?.focus();if(e instanceof PointerEvent&&target?.closest('.context-menu,.history-dialog'))return;setMenu(null);setHistory(null);setAdd(null);};window.addEventListener('keydown',dismiss,true);window.addEventListener('pointerdown',dismiss,true);return()=>{window.removeEventListener('keydown',dismiss,true);window.removeEventListener('pointerdown',dismiss,true);};},[]);
  const updateTitle=useCallback((r:Resource,title:string)=>{for(const p of dock.current?.panels||[])if(viewIdentity(p.params.resource)===viewIdentity(r))p.api.setTitle(r.mode==='diff'?title+' · Changes':title);},[]);
- function ready({api:apiDock}:any){
+ function ready({api:apiDock}:{api:DockviewApi}){
    dock.current=apiDock;
    apiDock.onWillDragPanel(e=>{if('dataTransfer' in e.nativeEvent&&e.nativeEvent.dataTransfer){e.nativeEvent.dataTransfer.setData('application/library-resource',JSON.stringify(e.panel.params.resource));e.nativeEvent.dataTransfer.setData('application/library-transfer',JSON.stringify({source:windowId.current,panelId:e.panel.id}));e.nativeEvent.dataTransfer.effectAllowed='move';}});
+   apiDock.onWillDrop(e=>moveTabGroupToWorkspaceEdge(apiDock,e));
    apiDock.onUnhandledDragOver(e=>{const n=e.nativeEvent as DragEvent;if(n.dataTransfer?.types.includes('application/library-resource')&&!ignoresChatFileDrop(n)&&!document.elementsFromPoint(n.clientX,n.clientY).some(el=>el.closest('.files-tab')))e.accept();});
-   apiDock.onDidDrop(e=>{if(ignoresChatFileDrop(e.nativeEvent as DragEvent))return;const raw='dataTransfer' in e.nativeEvent&&e.nativeEvent.dataTransfer?.getData('application/library-resource');if(!raw)return;try{const resource=JSON.parse(raw);if(!['chat','file','url','project'].includes(resource.kind))return;e.nativeEvent.preventDefault();const transferRaw='dataTransfer' in e.nativeEvent&&e.nativeEvent.dataTransfer?.getData('application/library-transfer');if(transferRaw){const transfer=JSON.parse(transferRaw);if(transfer.source!==windowId.current){channel.current?.postMessage({type:'drop-request',id:windowId.current,target:transfer.source,panelId:transfer.panelId,placement:{groupId:e.group?.id,position:e.position,index:e.index}});return;}}if(dropReplaceRef.current?.(resource,e)){setHistory(null);setHistoryDragging(false);return;}dropWorkspaceResource(apiDock,openRef.current,resource,e);setHistory(null);setHistoryDragging(false);}catch{notify('The dragged item could not be opened.');}});
+   apiDock.onDidDrop(e=>{
+    if(ignoresChatFileDrop(e.nativeEvent as DragEvent))return;
+    const transferData='dataTransfer' in e.nativeEvent?e.nativeEvent.dataTransfer:undefined;
+    const raw=transferData?.getData('application/library-resource');
+    if(!raw)return;
+    try{
+     const transferRaw=transferData?.getData('application/library-transfer');
+     if(transferRaw){
+      const {source,panelId}=JSON.parse(transferRaw);
+      if(source!==windowId.current)channel.current?.postMessage({type:'drop-request',id:windowId.current,target:source,panelId,placement:{groupId:e.group?.id,position:e.position,index:e.index}});
+      else{
+       const panel=apiDock.getPanel(panelId);
+       panel?.api.moveTo({group:e.group||panel.group,position:e.position,index:e.index});
+      }
+      e.nativeEvent.preventDefault();
+      return;
+     }
+     const resource=JSON.parse(raw);
+     if(!['chat','file','url','project'].includes(resource.kind))return;
+     e.nativeEvent.preventDefault();
+     if(!dropReplaceRef.current?.(resource,e))dropWorkspaceResource(apiDock,openRef.current,resource,e);
+     setHistory(null);setHistoryDragging(false);
+    }catch{notify('The dragged item could not be opened.');}
+   });
    const saved=load(layoutKey.current,utilityWindow?null:load('workbench-layout-'+identity.restoreId,null));
    let restored=false;
    if(saved)try{
@@ -407,13 +472,17 @@ export default function App(){
    if(link&&(!restored||!reload)){openRef.current(link,'tab');if(utilityWindow)document.title=(link.title||'Workspace')+' · Library';}
    else if(!restored)apiDock.addPanel({id:'welcome',component:'resource',title:'Workspace',params:{resource:{kind:'welcome'}}});
    const address=new URL(location.href),entry=address.searchParams.get('command');
-   if(entry==='new-note'||entry==='group-tabs'){
+   if(entry==='new-note'||entry==='group-tabs'||entry==='open-tab-group'){
     address.searchParams.delete('command');history.replaceState(history.state,'',address);
     const pane=apiDock.activeGroup;
     if(pane&&entry==='group-tabs')groupPaneTabs(pane);
+    if(entry==='open-tab-group')setCatalog(true);
     if(pane&&entry==='new-note'){const box=pane.element.getBoundingClientRect();setAdd({groupId:pane.id,x:Math.max(12,Math.min(box.right-250,innerWidth-252)),y:box.top+38})}
    }
-   for(const event of [apiDock.onDidCreateTabGroup,apiDock.onDidDestroyTabGroup,apiDock.onDidTabGroupChange])event(()=>refreshGroups(v=>v+1));
+   for(const {group} of liveGroups())initializeGroupId(group);
+   if(initialArchives.length&&archiveKey!==previousArchiveKey)saveArchives(initialArchives);
+   apiDock.onDidCreateTabGroup(({tabGroup})=>{initializeGroupId(tabGroup);refreshGroups(v=>v+1)});
+   for(const event of [apiDock.onDidDestroyTabGroup,apiDock.onDidTabGroupChange])event(()=>refreshGroups(v=>v+1));
    setActive(apiDock.activePanel);setGroupCount(apiDock.groups.length);syncPaneOptions();
    for(const g of apiDock.groups)if(g.activePanel)nav.current.visit(g.id,g.activePanel.params.resource);saveHistory();
    narrowController.current=createNarrowPaneController(apiDock);narrowController.current.sync(matchMedia('(max-width:800px)').matches);
@@ -435,14 +504,13 @@ export default function App(){
  function resize(e:React.PointerEvent){e.preventDefault();const start=e.clientX,original=width;const move=(event:PointerEvent)=>setWidth(Math.min(430,Math.max(210,original+event.clientX-start)));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}
  const menuAction=(fn:()=>void)=>()=>{closeMenu();fn();};
  const panel=menuState?.panelId&&dock.current?.getPanel(menuState.panelId);
+ const openGroups=liveGroups().filter(({group})=>!group.isEmpty);
+ const liveIds=new Set(openGroups.map(({group})=>tabGroupId(group)));
+ const savedGroups=archives().filter(group=>!liveIds.has(group.id));
  const groupChoices=[
-  ...liveGroups().map(({pane,group})=>({id:'open:'+pane.id+':'+group.id,label:group.label,saved:false,select:()=>{
-   group.expand();
-   const activeMember=group.panelIds.includes(pane.activePanel?.id)?pane.activePanel?.id:group.panelIds[0];
-   if(activeMember)dock.current!.getPanel(activeMember)?.api.setActive();
-  }})),
-  ...archives().map(saved=>({id:'saved:'+saved.id,label:saved.label,saved:true,select:()=>reopenGroup(saved)}))
- ];
+  ...openGroups.map(({group})=>({id:tabGroupId(group),label:group.label,saved:false})),
+  ...savedGroups.map(({id,label})=>({id,label,saved:true}))
+ ].map(choice=>({...choice,select:()=>openGroup(choice.id)}));
  const {openPage,tabGroups:utilityGroups,popup,closePopup}=useUtilityWindows(open,groupChoices,utilityPlacement(preferences),identity.id,notify);
  function command(id:string,label:string,action:()=>void,{disabled=false,separator=false,icon}:{
   disabled?:boolean,separator?:boolean,icon?:React.ReactNode
@@ -479,15 +547,24 @@ export default function App(){
   command('claude','Claude Code',()=>{setAdd(null);newChat(addState.groupId,addState.destination,undefined,'claude')},{icon:<MessageSquare size={14}/>}),
   command('codex','Codex',()=>{setAdd(null);newChat(addState.groupId,addState.destination,undefined,'codex')},{icon:<MessageSquare size={14}/>})
  ]:addState?[
-  command('chat','New chat',()=>{setAdd(null);newChat(addState.groupId,'tab',{x:addState.x,y:addState.y})}),
+  {id:'open-group',content:<MenuFlyout label="Open tab group">
+   {groupChoices.length?groupChoices.map(({id,label,saved})=><button role="menuitem" key={id} onClick={()=>{setAdd(null);openGroup(id,addState.groupId)}}>{label}{saved&&<small>Closed</small>}</button>):<span className="empty-note">No tab groups yet</span>}
+  </MenuFlyout>},
   command('note','Create new note',()=>void createNote(addState.groupId),{icon:<FileText size={14}/>}),
   command('group','Create tab group',()=>{const pane=dock.current?.groups.find(g=>g.id===addState.groupId);setAdd(null);if(pane)groupPaneTabs(pane)}),
   ...directions.map(([dest,label])=>command(dest,label,()=>{setAdd(null);newChat(addState.groupId,dest,{x:addState.x,y:addState.y})})),
-  command('folder','Open Folder…',()=>{setAdd(null);open({kind:'files',title:'Open workspace',root_id:''},'tab',addState.groupId)},{icon:<Folder size={14}/>}),
-  command('history','Conversation history',()=>{setAdd(null);showHistory(addState.groupId)}),
-  {id:'groups',content:<MenuFlyout label="Tab Groups">{groupChoices.length?groupChoices.map(group=><button role="menuitem" key={group.id} onClick={()=>{setAdd(null);group.select()}}>{group.label}{group.saved&&<small>Closed</small>}</button>):<span className="empty-note">No tab groups yet.</span>}</MenuFlyout>}
+  command('history','Open chat…',()=>{setAdd(null);showHistory(addState.groupId)}),
+  command('files','Files',()=>{setAdd(null);open({kind:'files',title:'Files'},'tab',addState.groupId)}),
+  command('file','Open file',()=>{
+   setAdd(null);
+   dock.current?.groups.find(pane=>pane.id===addState.groupId)?.api.setActive();
+   setMode('files');setSidebar(true);
+   requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.sidebar input[aria-label="Open file or folder path"]')?.focus());
+  }),
+  command('folder','Open folder',()=>{setAdd(null);open({kind:'files',title:'Open workspace',root_id:''},'tab',addState.groupId)},{icon:<Folder size={14}/>})
  ]:[];
  const paneItems:MenuItem[]=menuState?.pane&&panel?[
+  command('group-pane','Create group from all tabs in pane',menuAction(()=>groupPaneTabs(panel.group,[...panel.group.panels],true))),
   command('close-pane','Close pane',menuAction(()=>[...panel.group.panels].forEach(p=>p.api.close()))),
   command('tab-groups','Tab groups',menuAction(()=>setCatalog(true))),
   command('maximize',dock.current!.hasMaximizedGroup()?'Restore pane':'Maximize pane',
@@ -503,18 +580,17 @@ export default function App(){
  const tabItems:MenuItem[]=[];
  if(menuState&&!menuState.pane&&menuState.resource){
   const resource=menuState.resource as Resource;
-  const groups=liveGroups();
-  const savedGroups=archives();
   if(panel){
    tabItems.push(
     command('group-tab','New group with this tab',menuAction(()=>groupPaneTabs(panel.group,[panel]))),
     command('group-pane','New tab group from pane',menuAction(()=>groupPaneTabs(panel.group)))
    );
-   if(groups.length||savedGroups.length)tabItems.push({id:'add-group',content:<MenuFlyout label="Add tab to group">
-    {[...groups.map(entry=>({id:entry.pane.id+':'+entry.group.id,label:entry.group.label,get:()=>entry})),
-      ...savedGroups.map(saved=>({id:saved.id,label:saved.label,get:()=>reopenGroup(saved)}))].map(item=>
+   if(groupChoices.length)tabItems.push({id:'add-group',content:<MenuFlyout label="Add tab to group">
+    {groupChoices.map(item=>
       <button role="menuitem" key={item.id} onClick={menuAction(()=>{
-       const {pane,group}=item.get();
+       const target=openGroup(item.id,panel.group.id);
+       if(!target)return;
+       const {pane,group}=target;
        if(panel.group!==pane)panel.api.moveTo({group:pane});
        dock.current!.addPanelToTabGroup({groupId:pane.id,tabGroupId:group.id,panelId:panel.id});
       })}>{item.label}</button>)}
@@ -544,9 +620,9 @@ export default function App(){
    </MenuFlyout>});
   }
  }
- return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,addMenu,newChat,history:showHistory,sidebar,toggleSidebar:()=>setSidebar(v=>!v),navigate,canNavigate,navRevision}}>
+ return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,addMenu,addMenuPane:addState?.groupId,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
  <PathContextMenu/><SeenReporter dock={dock} active={active} groups={groupCount}/><div className={'app '+(utilityWindow?'utility-window sidebar-hidden':!sidebar?'sidebar-hidden':'')} style={{'--sidebar-width':width+'px'} as any}>
-  {!utilityWindow&&<ActivityRail mode={mode} sidebar={sidebar} onSelect={next=>{setMode(next);setSidebar(true)}}/>}
+  {!utilityWindow&&<ActivityRail mode={mode} sidebar={sidebar} onSelect={next=>{setSidebar(!(sidebar&&(mode===next||next==='chats'&&mode==='search')));setMode(next)}}/>}
   {sidebar&&!utilityWindow&&<><Sidebar mode={mode} setMode={setMode} onContext={showMenu} onDismiss={()=>setSidebar(false)}/><button className="sidebar-scrim" aria-label="Dismiss navigation overlay" onClick={()=>setSidebar(false)}/></>}
   {sidebar&&!utilityWindow&&<div role="separator" aria-label="Resize navigation" aria-orientation="vertical" className="sidebar-resizer" onPointerDown={resize} tabIndex={0} onKeyDown={e=>{if(e.key==='ArrowLeft')setWidth(w=>Math.max(210,w-20));if(e.key==='ArrowRight')setWidth(w=>Math.min(430,w+20));}}/>}
   <main className="workspace">
@@ -559,32 +635,39 @@ export default function App(){
     const raw=e.dataTransfer.getData('application/library-resource');
     if(!target||!raw)return;
     const transfer=e.dataTransfer.getData('application/library-transfer');
-    let r:Resource;
+    let r:Resource,panelId:string|undefined;
     try{
-     if(transfer&&JSON.parse(transfer).source!==windowId.current)return;
-     r=JSON.parse(raw);if(r?.kind!=='chat')return;
+     if(transfer){
+      const dragged=JSON.parse(transfer);
+      if(dragged.source!==windowId.current)return;
+      panelId=dragged.panelId;
+     }
+     r=JSON.parse(raw);if(!panelId&&!['chat','file','url'].includes(r?.kind))return;
     }catch{return}
-    const tab=target.matches('.dv-tab-group-chip')?target.nextElementSibling:target;
+    const chip=target.matches('.dv-tab-group-chip');
+    const tab=chip?target.nextElementSibling:target;
     const member=dock.current?.getPanel(tab?.querySelector<HTMLElement>('[data-panel-id]')?.dataset.panelId||'');
     if(!member)return;
     const pane=member.group,group=dock.current!.getTabGroupForPanel({groupId:pane.id,panelId:member.id});
-    if(!group)return;
+    if(!group||(!chip&&panelId&&group.containsPanel(panelId)))return;
     e.preventDefault();e.stopPropagation();
-    const panel=findOpenChat(dock.current!.panels,r)||open(r,'tab',pane.id);
+    const panel=panelId?dock.current!.getPanel(panelId):open(r,'tab',pane.id);
     if(!panel)return;
     if(panel.group!==pane)panel.api.moveTo({group:pane});
-    dock.current!.addPanelToTabGroup({groupId:pane.id,tabGroupId:group.id,panelId:panel.id});
+    const bounds=target.getBoundingClientRect();
+    const index=chip?undefined:group.panelIds.indexOf(member.id)+Number(e.clientX>bounds.left+bounds.width/2);
+    dock.current!.addPanelToTabGroup({groupId:pane.id,tabGroupId:group.id,panelId:panel.id,index});
     group.expand();panel.api.setActive();setHistory(null);setHistoryDragging(false);
    }}>
-    {!groupCount&&<SecondaryToggle float/>}{!sidebar&&!groupCount&&<IconButton className="icon-button sidebar-reveal sidebar-reveal-float" label="Show sidebar (⌘B)" onClick={()=>setSidebar(true)}><PanelLeft size={16}/></IconButton>}
-    <DockviewReact tabGroupColors={groupColors} className="dockview-theme-workbench" components={{resource:Panel}} defaultTabComponent={Tab} rightHeaderActionsComponent={GroupActions} prefixHeaderActionsComponent={LeftActions} onReady={ready} getTabGroupChipContextMenuItems={({tabGroup,group,api})=>['rename','colorPicker','collapse',{label:'Close group',action:()=>closeGroup(group.id,tabGroup.id)},{label:'Dissolve group',action:()=>api.dissolveTabGroup({groupId:group.id,tabGroupId:tabGroup.id})}]} watermarkComponent={Welcome} disableFloatingGroups={false}/>
+    {!groupCount&&<SecondaryToggle float/>}
+    <DockviewReact tabGroupColors={groupColors} className="dockview-theme-workbench" components={{resource:Panel}} defaultTabComponent={Tab} rightHeaderActionsComponent={GroupActions} onReady={ready} getTabGroupChipContextMenuItems={({tabGroup,group})=>[{label:'Close group',action:()=>closeGroup(group.id,tabGroup.id)},{label:'Dissolve group',action:()=>dissolveGroup(group.id,tabGroup)}]} watermarkComponent={Welcome} disableFloatingGroups={false}/>
    </div>
   </main>
   <NotificationsPanel/>
  </div>
  {popup&&<UtilityPopup resource={popup} dismiss={closePopup}/>}
  <NotificationHost status={toast} dismissStatus={()=>setToast(null)} openPane={()=>openPage({kind:'notifications',title:'Notifications'},'tab')}/>
- {addState&&<><div className="menu-backdrop" onPointerDown={()=>setAdd(null)}/><div className="context-menu reorderable-menu" role="menu" aria-label={addState.pick?'New chat':'Open in this pane'} style={{left:addState.x,top:addState.y}}><OrderedMenu key={String(!!addState.pick)} name={addState.pick?'provider':'plus'} items={addItems}/></div></>}
+ {addState&&<><div className="menu-backdrop" onPointerDown={()=>setAdd(null)}/><div ref={addMenuRef} className="context-menu reorderable-menu" role="menu" aria-label={addState.pick?'New chat':'Open in this pane'} style={{left:addState.x,top:addState.y}}><OrderedMenu key={String(!!addState.pick)} name={addState.pick?'provider':'plus'} first={addState.pick?undefined:'open-group'} items={addItems}/></div></>}
  {menuState&&<><div className="menu-backdrop" onPointerDown={closeMenu}/><div className="context-menu reorderable-menu" role="menu" aria-label={menuState.pane?'Pane options':'Tab actions'} style={{left:menuState.x,top:Math.max(12,menuState.y)}}>
   <OrderedMenu key={String(menuState.pane)} name={menuState.pane?'pane':panel?'tab':'resource'} first={menuState.pane?undefined:'copy-path'} items={menuState.pane?paneItems:tabItems}/>
  </div></>}
@@ -603,9 +686,9 @@ export default function App(){
  {groupPicker&&dock.current&&<GroupPicker api={dock.current} {...groupPicker} colors={[...groupColors].sort((a,b)=>Number(b.id===groupPicker.color)-Number(a.id===groupPicker.color))} onClose={()=>setGroupPicker(null)}/>}
  {catalog&&<div className="dialog-backdrop" onPointerDown={()=>setCatalog(false)}><div className="history-dialog" role="dialog" aria-label="Tab groups" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==='Escape')setCatalog(false)}}>
   <div className="history-search"><strong>Tab groups</strong><button autoFocus onClick={()=>setCatalog(false)}>Done</button></div>
-  <div className="group-directory">{liveGroups().map(({pane,group})=><div key={group.id}><details><summary>{group.label} · {group.size} open tabs</summary><ul>{group.panelIds.map(id=><li key={id}>{dock.current?.getPanel(id)?.api.title}</li>)}</ul></details><button onClick={()=>{group.expand();dock.current!.getPanel(group.panelIds[0])?.api.setActive();setCatalog(false)}}>Show</button><button onClick={()=>{closeGroup(pane.id,group.id);setNavRevision(v=>v+1)}}>Close group</button></div>)}
-  {archives().map(saved=><div key={saved.id}><details><summary>{saved.label} · {saved.tabs.length} saved tabs</summary><ul>{saved.tabs.map((tab,i)=><li key={i}>{tab.title}</li>)}</ul></details><button onClick={()=>{reopenGroup(saved);setCatalog(false)}}>Reopen</button><button onClick={()=>{saveArchives(archives().filter(g=>g.id!==saved.id));setNavRevision(v=>v+1)}}>Delete group</button></div>)}
-  {!liveGroups().length&&!archives().length&&<p>No tab groups yet.</p>}</div>
+  <div className="group-directory">{openGroups.map(({pane,group})=><div key={tabGroupId(group)}><details><summary>{group.label} · {group.size} open tabs</summary><ul>{group.panelIds.map(id=><li key={id}>{dock.current?.getPanel(id)?.api.title}</li>)}</ul></details><button onClick={()=>{openGroup(tabGroupId(group));setCatalog(false)}}>Show</button><button onClick={()=>closeGroup(pane.id,group.id)}>Close group</button></div>)}
+  {savedGroups.map(saved=><div key={saved.id}><details><summary>{saved.label} · {saved.tabs.length} saved tabs</summary><ul>{saved.tabs.map((tab,i)=><li key={i}>{tab.title}</li>)}</ul></details><button onClick={()=>{openGroup(saved.id);setCatalog(false)}}>Reopen</button><button onClick={()=>forgetArchive(saved.id)}>Delete group</button></div>)}
+  {!groupChoices.length&&<p>No tab groups yet.</p>}</div>
  </div></div>}
 
  {historyState&&<div className="dialog-backdrop" style={historyDragging?{opacity:0,pointerEvents:'none'}:undefined} onPointerDown={()=>setHistory(null)}><div className="history-dialog" role="dialog" aria-modal="true" aria-label="Conversation history" onPointerDown={e=>e.stopPropagation()}><div className="history-search"><Search size={18}/><input autoFocus placeholder="Find a conversation…" aria-label="Find a conversation" value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setHistory(null);}}/><IconButton label="Close history" onClick={()=>setHistory(null)}><X size={17}/></IconButton></div><div className="history-providers" role="group" aria-label="Filter history by agent">{[['','All agents'],['codex','Codex'],['claude','Claude']].map(([value,label])=><button key={value} aria-pressed={historyProvider===value} onClick={()=>setHistoryProvider(value)}>{label}</button>) }<select aria-label="Filter by workspace" value={workspace} onChange={e=>setWorkspace(e.target.value)}><option value="">All workspaces</option>{Array.from(new Set<string>((data?.chats||[]).map(c=>c.cwd).filter(Boolean))).sort().map(path=><option key={path} value={path}>{path}</option>)}</select></div><div className="history-list">{filteredHistory.length===0&&<p className="empty-note" role="status">No matching conversations.</p>}{filteredHistory.map(c=><button key={c.key} draggable onDragStart={e=>{e.dataTransfer.setData('application/library-resource',JSON.stringify({kind:'chat',key:c.key,title:c.title,meta:c}));e.dataTransfer.effectAllowed='copyMove';setHistoryDragging(true);}} onDragEnd={()=>setHistoryDragging(false)} onClick={()=>pickHistory(c)}><MessageSquare size={16}/><span>{c.title}<small>{providerLabel(c)}{c.cwd?' · '+c.cwd:''}</small></span><time>{relativeDate(c.ts_last)}</time></button>)}</div></div></div>}

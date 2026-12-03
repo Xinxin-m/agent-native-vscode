@@ -2,7 +2,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {localReviewStore,resolveReviewEditor,flushEditors}=require('../document-review.cjs');
-async function fixture(){
+function memento(){const values=new Map();return {get:(k,d)=>values.has(k)?values.get(k):d,update:async(k,v)=>{values.set(k,v)}};}
+async function fixture(globalState=memento()){
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lc-review-'));
  const value={version:'one',text:'First paragraph'};
  const uri={scheme:'library-file',authority:'photos',path:'/a.md',toString:()=>'library-file://photos/a.md'};
@@ -21,10 +22,11 @@ async function fixture(){
  const vscode={Uri:{joinPath:(s,n)=>s+'/'+n},workspace:{onDidChangeTextDocument:()=>({dispose(){}})}};
  let receive,close;const events=[];
  const panel={webview:{cspSource:'https://viewer.invalid',asWebviewUri:x=>x,onDidReceiveMessage:fn=>{receive=fn;return{dispose(){}}},postMessage:m=>{events.push(m);return Promise.resolve(true);}},onDidDispose:fn=>close=fn};
- await resolveReviewEditor(vscode,{extensionUri:'ext',globalStorageUri:{fsPath:dir}},{uri,getText:()=>value.text},panel,{api,bytes:async()=>Buffer.from(value.text)});
+ await resolveReviewEditor(vscode,{extensionUri:'ext',globalStorageUri:{fsPath:dir},globalState},{uri,getText:()=>value.text},panel,{api,bytes:async()=>Buffer.from(value.text)});
  const stage=(text,n)=>receive({type:'document-review',action:'stage',id:String(n),revision:n,version:'one',text});
  const request=async(action,extra={})=>{const id=String(Math.random());receive({type:'document-review',action,id,...extra});await flushEditors();return events.find(e=>e.id===id);};
- return {dir,uri,value,calls,close,stage,events,request};
+ const boot=JSON.parse(panel.webview.html.match(/__DOCUMENT_REVIEW__=(.*?);<\/script>/)[1]);
+ return {dir,uri,value,calls,close,stage,events,request,boot};
 }
 test('closing during debounce flushes the final document to its original host',async()=>{
  const f=await fixture();f.stage('First change',1);f.stage('Final change',2);
@@ -56,4 +58,19 @@ test('renew reads a changed remote document before updating the visible editor',
   const update=f.events.find(e=>e.type==='review-update');
   assert.equal(update.version,'two');assert.equal(update.text,'Second paragraph');
  }finally{f.close();await flushEditors();}
+});
+
+test('text size is remembered per document and Fit width forgets it',async()=>{
+ const state=memento(),first=await fixture(state);
+ try{
+  assert.equal(first.boot.zoom,100);
+  assert.equal((await first.request('zoom',{value:130})).error,undefined);
+  assert.match((await first.request('zoom',{value:135})).error,/10% steps/);
+ }finally{first.close();await flushEditors();}
+ const reopened=await fixture(state);
+ try{
+  assert.equal(reopened.boot.zoom,130);
+  await reopened.request('zoom',{value:100});
+  assert.deepEqual(state.get('library.documentZoom'),{});
+ }finally{reopened.close();await flushEditors();}
 });

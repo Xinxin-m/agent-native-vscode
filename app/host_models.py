@@ -94,11 +94,26 @@ def _binding(host, provider, account_id):
     return (host.get('machine_id'), host.get('job_id'), host.get('execution_alias'), host.get('connector_path'), json.dumps(public, sort_keys=True, separators=(',', ':')))
 
 
+def catalog_account(host, provider, model=None):
+    available = [a for a in host.get('accounts', []) if a.get('tool') == provider
+                 and not a.get('disabled') and a.get('eligible') is not False
+                 and a.get('logged_in') is not False and (a.get('usage') or {}).get('logged_in') is not False
+                 and (not model or not a.get('models') or any(
+                     host_connector._model_family(item) == host_connector._model_family(model) for item in a['models']))]
+    if not available:
+        raise ValueError('No available ' + provider + ' accounts on this host. Check cluster sign-in.')
+    preferred = (host.get('active_accounts') or {}).get(provider) or provider + '-default'
+    return next((a['id'] for a in available if a['id'] == preferred),
+                next((a['id'] for a in available if a.get('logged_in') is True), available[0]['id']))
+
+
 def discover(host_id, provider, account_id, cwd):
     host_connector.validate_request(provider, cwd, None, None, None, 'exec')
+    host = hosts.get_host(host_id)
+    if account_id == '':
+        account_id = catalog_account(host, provider)
     if not isinstance(account_id, str) or not host_connector.PROFILE.fullmatch(account_id):
         raise ValueError('Choose a valid account for model discovery')
-    host = hosts.get_host(host_id)
     binding = _binding(host, provider, account_id)
     request = dict(host_id=host_id, machine_id=binding[0], job_id=binding[1], tool=provider, account_id=account_id, cwd=cwd)
     key = (host_id, provider, account_id, cwd, binding)

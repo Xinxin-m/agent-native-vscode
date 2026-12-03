@@ -221,7 +221,7 @@ function activate(context){
    else await vscode.commands.executeCommand('simpleBrowser.show',u.href,{viewColumn:column,preserveFocus:false});return;
   }
   if(resource.kind==='chat'&&await officialChats.open(resource,explicitColumn))return;
-  if(resource.kind==='chat'&&resource.draftId&&!resource.key&&Object.keys(resource.meta||{}).every(k=>k==='source')&&!explicitColumn&&dest==='tab'&&await agentTabs.focusNewChat(vscode,'library'))return;
+  if(resource.kind==='chat'&&resource.draftId&&!resource.key&&Object.keys(resource.meta||{}).every(k=>k==='source')&&dest==='tab'&&await vscode.commands.executeCommand('_library.focusUnusedChat',column))return;
   if(utility!==undefined&&await revealExisting(vscode,resource,column))return;
   const key=resourceKey(resource);if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});panel.reveal(destination||explicitColumn?column:undefined);return;}
   if(await revealExisting(vscode,resource,destination||explicitColumn?column:undefined))return;
@@ -404,9 +404,22 @@ function activate(context){
  }));
  command('library.splitRight',()=>vscode.commands.executeCommand('workbench.action.newGroupRight'));
  command('library.splitDown',()=>vscode.commands.executeCommand('workbench.action.newGroupBelow'));
- // The tab-bar plus starts a chat with the active chat's provider, else the default provider, else asks.
- const newChatSources=new Map(),activeLibraryProvider=()=>{for(const [key,panel] of panels)if(panel.active&&panel.viewColumn===vscode.window.tabGroups.activeTabGroup?.viewColumn)return /^chat:(claude|codex)-/.exec(key)?.[1]||newChatSources.get(key);};
- command('library.new',async()=>{const source=await agentTabs.chooseProvider(vscode,context.globalState,activeLibraryProvider());if(!source)return;const draftId=randomUUID();newChatSources.set('chat:'+draftId,source);return open({kind:'chat',draftId,title:'New chat',meta:{source}});});
+ // The pane plus opens immediately. Other launchers can still ask which provider to use.
+ const newChatSources=new Map();
+ function libraryProvider(column){
+  for(const [key,panel] of panels)if(panel.visible&&panel.viewColumn===column)return /^chat:(claude|codex)-/.exec(key)?.[1]||newChatSources.get(key);
+ }
+ command('library.new',async options=>{
+  const column=options?.column||vscode.window.tabGroups.activeTabGroup.viewColumn;
+  const group=vscode.window.tabGroups.all.find(group=>group.viewColumn===column);
+  const source=options?.immediate
+   ? agentTabs.providerOf(group?.activeTab)||libraryProvider(column)||(['codex','claude'].includes(preferences.defaultProvider)?preferences.defaultProvider:'claude')
+   : await agentTabs.chooseProvider(vscode,context.globalState,libraryProvider(column));
+  if(!source)return;
+  const draftId=randomUUID();
+  newChatSources.set('chat:'+draftId,source);
+  return open({kind:'chat',draftId,title:'New chat',meta:{source}},'tab',column);
+ });
  command('library.newNote',async()=>{trusted();return require('./notes.cjs').createNote(vscode,context);});
  command('library.openChat',()=>choosePaneChat(vscode,api,open,context.globalState));
  command('library.show',()=>layout(false));command('library.development',()=>layout(true));

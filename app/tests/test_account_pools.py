@@ -211,6 +211,79 @@ class PoolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pools.parse_codex_lb({'detail': 'unauthorized'}, {'requests': []})
 
+    def test_claude_pool_auth_incident_survives_unknown_and_resolves_on_verified_login(self):
+        raw = json.loads(json.dumps(CCS_RAW))
+        raw['accounts'][0].update(needs_reauth=True, quota_ok=False)
+        self.run_poll(pools.parse_ccs(raw), pools.parse_ccs(raw))
+        raw['accounts'][0].update(needs_reauth=False, quota_ok=False)
+        self.run_poll(pools.parse_ccs(raw))
+        incidents = [r for r in notices.listing(self.path, NOW)['notices'] if r.get('pool_login')]
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]['pool_login'], {'pool': 'ccs', 'account_id': 'a@x.test'})
+        self.assertNotIn('resolved_at', incidents[0])
+        raw['accounts'][0].update(quota_ok=True)
+        self.run_poll(pools.parse_ccs(raw), now=NOW + 1)
+        verified = next(r for r in notices.listing(self.path, NOW + 1)['notices'] if r.get('pool_login'))
+        self.assertEqual(verified['resolved_at'], NOW + 1)
+
+    def test_codex_pool_rate_limit_is_not_a_signout(self):
+        self.run_poll(pools.parse_codex_lb(*codex_lb(100, status_a='rate_limited')))
+        self.assertFalse(any(r.get('pool_login') for r in notices.listing(self.path, NOW)['notices']))
+        self.run_poll(pools.parse_codex_lb(*codex_lb(100, status_a='reauth_required')))
+        incident = next(r for r in notices.listing(self.path, NOW)['notices'] if r.get('pool_login'))
+        self.assertEqual(incident['pool_login'], {'pool': 'codex-lb', 'account_id': 'acc-a'})
+
+    def test_codex_pool_browser_login_targets_the_exact_seat(self):
+        auth = {'method': 'browser', 'authorizationUrl': 'https://auth.openai.com/oauth/authorize?state=fake'}
+        with patch.object(pools, '_port_owners', side_effect=[{42}, set(), {42}]), \
+                patch.object(pools, '_codex_lb_json', return_value=auth) as request, \
+                patch.object(pools, '_open_pool_login', return_value=True) as browser:
+            pools.start_login('codex-lb', 'account-workspace-seat')
+        request.assert_called_once_with('/api/oauth/start', {'accountId': 'account-workspace-seat', 'forceMethod': 'browser'})
+        browser.assert_called_once_with(auth['authorizationUrl'], {'auth.openai.com'})
+
+    def test_codex_pool_does_not_open_browser_without_its_callback_listener(self):
+        for port_owners in ([{42}, {99}], [{42}, set(), set()]):
+            with self.subTest(port_owners=port_owners), \
+                    patch.object(pools, '_port_owners', side_effect=port_owners), \
+                    patch.object(pools, '_codex_lb_json') as request, \
+                    patch.object(pools, '_open_pool_login') as browser:
+                with self.assertRaisesRegex((ValueError, RuntimeError), '1455'):
+                    pools.start_login('codex-lb', 'account-workspace-seat')
+                browser.assert_not_called()
+                self.assertEqual(request.call_count, len(port_owners) - 2)
+
+    def test_claude_pool_login_targets_the_expired_credential_without_opening_another_flow(self):
+        url = 'https://claude.ai/oauth/authorize?state=fake'
+
+        class Running:
+            def poll(self):
+                return None
+
+        def launch(argv, **kwargs):
+            self.assertEqual(argv[-1], 'work@example.test')
+            self.assertIn('expectedAccountId', argv[2])
+            self.assertIn('killProcessOnPort=()=>false', argv[2])
+            kwargs['stdout'].write(('Authorization: ' + url + '\n').encode())
+            kwargs['stdout'].flush()
+            return Running()
+
+        with patch.object(pools, '_ccs_login', {}), patch.object(pools, '_port_owners', return_value=set()), \
+                patch.object(pools.subprocess, 'Popen', side_effect=launch) as run, \
+                patch.object(pools, '_open_pool_login', return_value=True):
+            pools.start_login('ccs', 'work@example.test')
+            pools.start_login('ccs', 'work@example.test')
+            with self.assertRaisesRegex(ValueError, 'already in progress'):
+                pools.start_login('ccs', 'personal@example.test')
+        run.assert_called_once()
+
+    def test_claude_pool_leaves_existing_callback_owner_alone(self):
+        with patch.object(pools, '_ccs_login', {}), patch.object(pools, '_port_owners', return_value={99}), \
+                patch.object(pools.subprocess, 'Popen') as run:
+            with self.assertRaisesRegex(ValueError, '54545'):
+                pools.start_login('ccs', 'work@example.test')
+        run.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

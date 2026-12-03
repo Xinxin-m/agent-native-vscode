@@ -9,7 +9,29 @@ function runPhase(run,events=[],awaiting=false,fallback='Ready'){
  const stall=[...events].reverse().find(e=>e.event==='state'&&typeof e.data?.stalled==='boolean');
  if((stall&&(!Number.isFinite(run?.last_seq)||stall.seq>run.last_seq)?stall.data.stalled:run?.stalled)===true)return 'Stalled';
  const native=[...events].reverse().find(e=>e.event==='provider_event'&&e.data?.event?.type==='system'&&e.data.event.subtype==='status')?.data?.event;
- const background=[...events].reverse().find(e=>e.event==='state'&&e.data?.phase)?.data;if(background?.phase==='background'){const n=background.background?.length||0;return n>1?n+' background tasks running':'Background task running'}if(background?.phase==='idle')return 'Finished';
+ const phaseEvent=[...events].reverse().find(e=>e.event==='state'&&e.data?.phase);
+ // A snapshot's journal cursor can advance even when its phase has not changed.
+ const useEvent=phaseEvent&&(!run?.phase||phaseEvent.data.phase===run.phase||!Number.isFinite(run.last_seq)||phaseEvent.seq>=run.last_seq);
+ const phase=useEvent?phaseEvent.data:run;
+ if(phase?.phase==='background'){
+  const count=phase.background?.length||0;
+  return count>1?count+' background tasks running':'Background task running';
+ }
+ if(phase?.phase==='idle'){
+  const cutoff=useEvent?phaseEvent.seq:run.last_seq;
+  const phaseIndex=phaseEvent?events.lastIndexOf(phaseEvent):-1;
+  const hasNewWork=events.some((event,index)=>{
+   const newer=Number.isFinite(cutoff)&&Number.isFinite(event.seq)?event.seq>cutoff:
+    phaseIndex>=0&&index>phaseIndex;
+   if(!newer)return false;
+   if(['start','steered','delta','tool'].includes(event.event))return true;
+   if(event.event!=='provider_event')return false;
+   const provider=event.data?.event;
+   return provider?.method==='turn/started'||(provider?.type==='stream_event'&&!provider.parent_tool_use_id&&
+    ['message_start','content_block_start','content_block_delta'].includes(provider.event?.type));
+  });
+  if(!hasNewWork)return 'Finished';
+ }
  if(native?.status==='compacting'||(run?.operation==='compact'&&!compacted))return 'Compacting';
  if(['running','starting','waiting'].includes(status))return 'Thinking';
  return fallback;
@@ -18,7 +40,7 @@ function runPhase(run,events=[],awaiting=false,fallback='Ready'){
 function runActive(run,events=[],awaiting=false){
  const done=[...events].reverse().find(e=>e.event==='done');
  const status=done?.data?.status||(done?undefined:run?.status);
- return !awaiting&&['starting','running','waiting','interrupting'].includes(status)&&runPhase(run,events,awaiting)!=='Stalled';
+ return !awaiting&&['starting','running','waiting','interrupting'].includes(status)&&!['Stalled','Finished'].includes(runPhase(run,events,awaiting));
 }
 if(typeof module!=="undefined")module.exports={runPhase,runActive};else {globalThis.LibraryRunPhase=runPhase;globalThis.LibraryRunActive=runActive;}
 

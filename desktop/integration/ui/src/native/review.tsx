@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
 import {MessageSquare, Trash2} from 'lucide-react';
 import {RenderedHtmlEditor,type HtmlParagraph,type HtmlParagraphEditor} from '../viewers/RenderedHtmlEditor';
@@ -48,6 +48,7 @@ function Editor(){
  const html=boot.format==='html';
  const [assets,setAssets]=useState(boot.assets),[renewal,setRenewal]=useState(0),[busy,setBusy]=useState(false);
  const [interactive,setInteractive]=useState<boolean|null>(null),[webAssets,setWebAssets]=useState(false);
+ const [zoom,setZoom]=useState<number>(boot.zoom);
  const livePreview=html&&boot.previewUrl&&!editing&&(interactive??/<script[\s>]|\son(?:click|load)\s*=|\btarget\s*=\s*["']?_blank\b|\\[[(]|\$\$|\$[^\s$<][^$<\n]*\$/i.test(text));
  const liveUrl=livePreview&&mode==='Preview'?boot.previewUrl+'?version='+encodeURIComponent(version.current)+'&renewal='+renewal+'&network='+Number(webAssets):'';
  const fail=(e:Error)=>{setError(e.message);};
@@ -126,6 +127,7 @@ function Editor(){
   try{await request(action,{version:version.current});setEditing(editOnOpen);}
   catch(e){fail(e as Error);}finally{setBusy(false);}
  }
+ function resize(value:number){setZoom(value);request('zoom',{value}).catch(fail);}
  function toggle(){
   if(editing)void save();else setMode('Preview');
   setEditing(!editing);
@@ -134,6 +136,12 @@ function Editor(){
  return <>
   <header className="review-bar">
    <nav aria-label="Document views">{['Preview','Source','Diff'].map(tab=><button key={tab} aria-pressed={mode===tab} disabled={blocked} onClick={()=>{if(editing)void save();setEditing(false);setMode(tab);}}>{tab}</button>)}</nav>
+   {!html&&<span role="group" aria-label="Text size" className="review-zoom">
+    <button aria-label="Smaller text" title="Smaller text" disabled={zoom<=50} onClick={()=>resize(zoom-10)}>−</button>
+    <output>{zoom}%</output>
+    <button aria-label="Larger text" title="Larger text" disabled={zoom>=200} onClick={()=>resize(zoom+10)}>+</button>
+    <button aria-pressed={zoom===100} title="Text at 100%, wrapped to the pane width" onClick={()=>resize(100)}>Fit width</button>
+   </span>}
    <button disabled={busy||(!conflict.current&&latest.current!==base.current)} onClick={()=>void fileAction('renew')}>Renew</button>
    {mode==='Diff'&&review?.previous!=null&&<button disabled={busy||boot.readOnly||conflict.current||latest.current!==base.current} onClick={()=>void fileAction('rewind')}>Rewind to previous version</button>}
    <button aria-pressed={editing} disabled={boot.readOnly||blocked||conflict.current} title={boot.readOnly?'Read-only file':editing?'Finish editing':'Edit rendered text'} onClick={toggle}>{editing?'Edit':'Read Only'}</button>
@@ -148,7 +156,7 @@ function Editor(){
   {recover!==undefined&&!stored.some(d=>d.text===recover)&&<div className="review-alert">A draft is available. <button onClick={()=>request('recover',{text:recover}).catch(fail)}>Open draft as a copy</button></div>}
   {html&&find&&mode==='Preview'&&<div className="review-bar"><input autoFocus aria-label="Find in document" value={search} onChange={e=>setSearch(e.target.value)}/><button onClick={()=>setNext(n=>n+1)}>Next</button><button onClick={()=>setFind(false)}>Close</button></div>}
   <div className="review-layout">
-  <section ref={body} className="review-body" onScrollCapture={hide} onPointerMove={e=>{
+  <section ref={body} className="review-body" style={{'--zoom':zoom/100} as CSSProperties} onScrollCapture={hide} onPointerMove={e=>{
    if(html||mode!=='Preview')return;
    const el=(e.target as Element).closest<HTMLElement>('.tiptap p');
    if(!el){hide();return;}

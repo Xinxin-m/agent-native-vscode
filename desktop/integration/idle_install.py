@@ -1,4 +1,4 @@
-"""Queue a signed Library Code release and install it when Library agents stop."""
+"""Queue a signed Library Code release for a safe install."""
 import argparse
 import fcntl
 import hashlib
@@ -68,6 +68,13 @@ def session_idle(row):
                {'complete', 'aborted', 'error'} for path in rollouts)
 
 
+def frontmost_bundle_id():
+    script = 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js'
+    result = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', '-e', script],
+                            capture_output=True, text=True, timeout=5, check=True)
+    return result.stdout.strip()
+
+
 def require_idle():
     check_runs(api('runs').get('runs'))
     live = api('live')
@@ -84,6 +91,13 @@ def require_idle():
     for folder in JOURNALS.iterdir():
         if folder.is_dir():
             check_runs([json.loads((folder / 'run.json').read_bytes())])
+    if frontmost_bundle_id() == 'local.library.code':
+        raise Busy('Waiting for Library Code to leave the foreground before updating.')
+
+
+def require_closed_client():
+    if install.client_processes(install.processes(), install.APP):
+        raise Busy('Waiting for Library Code to quit so its workspace can be preserved.')
 
 
 def atomic_write(path, value):
@@ -149,8 +163,10 @@ def refresh_backend(job, path):
 
 
 def poll(job, path):
+    closed_only = job.get('when_app_closed') and not job.get('backend')
+    check_ready = require_closed_client if closed_only else require_idle
     try:
-        require_idle()
+        check_ready()
     except (Busy, OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         reason = str(exc)
         if job.get('waiting') != reason:
@@ -162,7 +178,7 @@ def poll(job, path):
         refresh_backend(job, path)
         require_idle()
     result = install.install(Path(job['candidate']), job['sha256'], job['extension'],
-                             restart=True, before_replace=require_idle, expected_previous=job['previous'])
+                             restart=not closed_only, before_replace=check_ready, expected_previous=job['previous'])
     save(STATE / 'last-install.json', dict(job, result=result))
     path.unlink()
 
@@ -176,7 +192,10 @@ def main():
     queue.add_argument('candidate', type=Path)
     queue.add_argument('sha256')
     queue.add_argument('extension')
-    queue.add_argument('--refresh-backend', action='store_true')
+    mode = queue.add_mutually_exclusive_group()
+    mode.add_argument('--refresh-backend', action='store_true')
+    mode.add_argument('--when-app-closed', action='store_true',
+                      help='replace only the closed desktop bundle, independent of provider activity')
     args = parser.parse_args()
     STATE.mkdir(exist_ok=True, parents=True, mode=0o700)
     if args.mode == 'enable':
@@ -195,6 +214,8 @@ def main():
                    'extension': args.extension, 'previous': previous}
             if args.refresh_backend:
                 job['backend'] = backend_hash()
+            if args.when_app_closed:
+                job['when_app_closed'] = True
             save(path, job)
         elif path.exists():
             job = json.loads(path.read_text())
@@ -210,7 +231,7 @@ def main():
                 reason = str(exc)
                 if reason.startswith(('Dirty native editor', 'Client owns external processes', 'New agent activity')):
                     save(path, dict(job, waiting=reason))
-                elif reason in (
+                elif (job.get('when_app_closed') and reason.startswith(('Client is running;', 'Client reopened'))) or reason in (
                     'The daily client must use the verified 19342 debugging endpoint for preservation checks',
                     'Cannot verify the daily client debugging endpoint',
                     'Debugging endpoint does not belong to the selected client process tree',

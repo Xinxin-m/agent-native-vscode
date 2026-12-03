@@ -236,6 +236,8 @@ def continue_run(obj, rid, launch, ctrl):
         proc = ctrl.get('proc')
         if not proc or proc.poll() is None or launch.get('transport', 'local') != 'local':
             raise ValueError('The prior local provider process has not been verified exited.')
+        if launch.get('env', {}) is None:
+            raise ValueError('The prior provider transcript location could not be verified.')
         if any(ctrl.get(k) for k in ('background', 'pending_requests', 'claude_inputs', 'pending_rpc', 'auto_compacting')):
             raise ValueError('Background work, pending permission or unconfirmed steering requires manual review.')
         if not run.get('account_id') or not run.get('session_id'):

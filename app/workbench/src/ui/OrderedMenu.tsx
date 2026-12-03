@@ -97,7 +97,20 @@ export function MenuFlyout({label,children}:{label:string,children:ReactNode}){
   onPointerLeave={()=>setOpen(false)}
   onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)}}
   onKeyDown={e=>{
-   if(e.altKey||e.target!==trigger.current||!['ArrowRight','ArrowDown'].includes(e.key))return;
+   if(e.altKey)return;
+   if(submenu.current?.contains(e.target as Node)){
+    const items=Array.from(submenu.current.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    if(e.key==='ArrowLeft'){
+     e.preventDefault();trigger.current?.focus();setOpen(false);
+    }else if(items.length&&['ArrowUp','ArrowDown','Home','End'].includes(e.key)){
+     e.preventDefault();
+     const current=items.indexOf(document.activeElement as HTMLButtonElement);
+     const next=e.key==='Home'?0:e.key==='End'?items.length-1:(current+(e.key==='ArrowUp'?-1:1)+items.length)%items.length;
+     items[next].focus();
+    }
+    return;
+   }
+   if(e.target!==trigger.current||!['ArrowRight','ArrowDown'].includes(e.key))return;
    e.preventDefault();
    setOpen(true);
    requestAnimationFrame(()=>submenu.current?.querySelector<HTMLButtonElement>('button')?.focus());

@@ -8,3 +8,15 @@ it('keeps a second pending steer visible after an identical earlier receipt',()=
 it('does not hide current steering behind an older same-text transcript message',()=>{expect(submittedMessages([{role:'user',text:'Continue',ts:'2026-11-14T10:00:00Z'}],[],{id:'r',created_at:'2026-11-14T11:00:00Z'},[{seq:1,event:'steered',data:{message:'Continue'},ts:'2026-11-14T11:01:00Z'}])).toHaveLength(1)});
 it('reports background work after a turn and a new turn after that',()=>{const bg={event:'state',data:{status:'running',phase:'background',background:['sleep job']}};expect(runPhase({status:'running'},[bg as any])).toBe('Background task running');expect(runPhase({status:'running'},[{...bg,data:{...bg.data,background:['a','b']}}] as any)).toBe('2 background tasks running');expect(runPhase({status:'running'},[bg,{event:'state',data:{status:'running',phase:'turn'}}] as any)).toBe('Thinking');expect(runPhase({status:'running'},[{event:'state',data:{phase:'idle'}}] as any)).toBe('Finished');});
 it('does not infer success from a done event with unknown status',()=>{for(const status of ['unknown','disconnected',undefined])expect(runPhase({status:'running'},[{event:'done',data:{status}}],false,'Activity unknown')).toBe('Activity unknown');expect(runPhase({status:'running'},[{event:'done',data:{status:'stopped'}}])).toBe('Stopped')});
+
+it('does not keep an earlier Finished phase after a subsequent reply starts',()=>{
+ const idle={seq:5,event:'state',data:{phase:'idle'}};
+ const reply={seq:6,event:'delta',data:{text:'Still replying'}};
+ expect(runPhase({status:'running'},[idle,reply])).toBe('Thinking');
+ expect(runPhase({status:'running',phase:'turn',last_seq:6},[idle])).toBe('Thinking');
+ expect(runPhase({status:'running',phase:'idle',last_seq:7},[idle,reply])).toBe('Thinking');
+ expect(runPhase({status:'running',phase:'idle',last_seq:7},[idle,reply,{...idle,seq:7}])).toBe('Finished');
+ expect(runPhase({status:'running'},[idle,{seq:6,event:'provider_event',data:{event:{method:'turn/started'}}}])).toBe('Thinking');
+ expect(runPhase({status:'running'},[idle,{seq:6,event:'steered',data:{message:'Follow-up'}}])).toBe('Thinking');
+ expect(runPhase({status:'running'},[idle,{...reply,seq:4}])).toBe('Finished');
+});

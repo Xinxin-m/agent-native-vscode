@@ -16,12 +16,18 @@ class IdleInstallTests(unittest.TestCase):
         self.enterContext(patch.object(hook, 'JOURNALS', self.root))
         self.live = {'fetched_at': time.time(), 'nodes': [{'name': 'mac', 'ok': True}], 'sessions': []}
         self.runs = {'runs': []}
+        self.frontmost = self.enterContext(patch.object(hook, 'frontmost_bundle_id', return_value='com.apple.finder'))
         self.enterContext(patch.object(hook, 'api', side_effect=lambda route: self.live if route == 'live' else self.runs))
 
     def test_completed_and_observed_idle_pass(self):
         self.runs['runs'].append({'status': 'completed'})
         self.live['sessions'].append({'alive': True, 'live_status': 'idle'})
         hook.require_idle()
+
+    def test_foreground_workspace_is_left_open(self):
+        self.frontmost.return_value = 'local.library.code'
+        with self.assertRaisesRegex(hook.Busy, 'foreground'):
+            hook.require_idle()
 
     def test_unattributed_activity_and_stale_inventory_defer(self):
         self.live['sessions'] = [{'alive': True, 'process_only': True}]
@@ -110,3 +116,27 @@ class IdleInstallTests(unittest.TestCase):
             self.assertFalse(hook.session_idle(row))
             result.returncode = 1
             self.assertFalse(hook.session_idle(row))
+
+
+    def test_closed_app_install_leaves_running_chats_untouched(self):
+        pending = self.root / 'pending.json'
+        job = {'candidate': 'candidate.app', 'sha256': 'hash', 'extension': 'ext',
+               'previous': 'old', 'when_app_closed': True}
+        hook.save(pending, job)
+        self.runs['runs'] = [{'status': 'running'}]
+        with patch.object(hook, 'STATE', self.root), \
+             patch.object(hook, 'require_idle') as idle, \
+             patch.object(hook, 'refresh_backend') as refresh, \
+             patch.object(hook.install, 'processes', return_value={}), \
+             patch.object(hook.install, 'client_processes', side_effect=[[123], []]), \
+             patch.object(hook.install, 'bundle_hash', return_value='old'), \
+             patch.object(hook.install, 'install', return_value={'ok': True}) as install:
+            hook.poll(job, pending)
+            self.assertIn('Waiting for Library Code to quit', json.loads(pending.read_text())['waiting'])
+            install.assert_not_called()
+            hook.poll(job, pending)
+            self.assertFalse(install.call_args.kwargs['restart'])
+            self.assertIs(install.call_args.kwargs['before_replace'], hook.require_closed_client)
+            self.assertFalse(pending.exists())
+            idle.assert_not_called()
+            refresh.assert_not_called()

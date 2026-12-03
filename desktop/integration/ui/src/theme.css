@@ -54,3 +54,13 @@
 @keyframes mk-spin{to{transform:rotate(360deg)}}
 [data-page-hidden] .mk.work{animation-play-state:paused}
 .mk-slot.compact{width:12px;align-self:center}
+
+.chat-cluster-settings>summary{white-space:nowrap}
+.chat-cluster-panel{width:min(370px,calc(100cqw - 24px));max-height:min(440px,60vh);overflow:auto}
+.chat-cluster-actions{display:flex;flex-wrap:wrap;gap:8px}
+.chat-cluster-form{display:grid;gap:8px;padding:8px 0}
+.chat-cluster-form label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.chat-cluster-form input{min-width:0}
+.chat-cluster-list{list-style:none;padding:0;margin:0}
+.chat-cluster-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0}
+.chat-cluster-list small{display:block;overflow-wrap:anywhere}

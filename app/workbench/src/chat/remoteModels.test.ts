@@ -54,6 +54,11 @@ describe('remote account and binding context',()=>{
   expect(remoteModelContext({...state,account:'explicit'},'old-bound',false,{}).account_id).toBe('explicit');
   expect(remoteModelContext(state,'native-bound',true,{}).account_id).toBe('native-bound');
  });
+ it('uses the verified remote account for Auto without adopting a stale Mac choice',()=>{
+  const host={active_accounts:{claude:'default'},accounts:[{id:'default',tool:'claude',logged_in:true},{id:'second',tool:'claude',logged_in:true}]};
+  expect(remoteModelContext(state,'',false,host).account_id).toBe('default');
+  expect(remoteModelContext(state,'',false,{...host,accounts:[{...host.accounts[0],logged_in:false},host.accounts[1]]}).account_id).toBe('second');
+ });
  it('invalidates a displayed catalog for host route and account binding changes',()=>{
   const account={id:'explicit',tool:'claude',email:'first',usage:{logged_in:true}};
   const host={execution_alias:'compute-a',connector_path:'/connector',accounts:[account]};
