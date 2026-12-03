@@ -14,7 +14,7 @@ REPO=Path(__file__).resolve().parent
 if REPO.name == "scripts":
     REPO=REPO.parent
 ROOT=REPO/"app" if (REPO/"app/server.py").is_file() else REPO
-MODULES='pools project_suggestions label_model json_cache session_reference sessions_cli attention_watch quota_failover auth_failure auth_recovery accounts automation broker classify clis commands conversation_settings doctor enrich file_service cross_host_transfer notices host_connector host_models model_updates hosts indexer live open_destinations pipeline preview_server projects remote_files remote_sync search_api search_chats server session_lineage session_start_refresh stream usage_history settings_insights workspace_groups project_review provider_host agent_activity autoclassify debug_agent live_library live_refresh notifications sidebar'.split()
+MODULES='pools project_suggestions label_model json_cache session_reference sessions_cli attention_watch quota_failover auth_failure auth_recovery accounts automation broker classify clis commands conversation_settings doctor enrich file_service cross_host_transfer notices host_connector host_models model_updates hosts indexer live open_destinations pipeline preview_server projects remote_files remote_sync search_api search_chats server session_lineage session_start_refresh stream usage_history settings_insights workspace_groups project_review provider_host agent_activity autoclassify debug_agent live_library live_refresh notifications sidebar task_capture task_ledger turn_ledger remote_task_observer'.split()
 EXACT=['README.md','LICENSE','docs/RELEASE.md','.gitignore','web/settings-insights.js','web/settings-insights.css',*(name+'.py' for name in MODULES),'install.sh','scripts/install_daily_label.sh','scripts/prune_bundles.py','scripts/restart_server.py','scripts/check_one_badge.py','scripts/ccs_pool_state.cjs','run.sh','package_workspace.py','start_project_map.py','data/config.example.json','workbench/package.json','workbench/package-lock.json','workbench/tsconfig.json','workbench/vite.config.ts','workbench/index.html']
 TEST_HELPERS={'accounts_guard.py','enrich_fixture.py'}
 TESTS_NOT_SHIPPED={'test_privacy_scan.py','test_workspace_package.py','test_sent_messages.py'}  # the first two exercise this private-tree packager; the third reads a real local transcript
@@ -78,6 +78,7 @@ def files_to_ship(root=ROOT):
 # this file carries no private text. A rule applies only while the private text is present;
 # the privacy scan still gates the result.
 SANITIZE={
+ 'turn_ledger.py': [('^LOG = .*$', 'LOG = ROOT / "data/workspace_tasks.jsonl"')],
  'debug_agent.py':[
   (r"^RULES = '/[^']*'$","RULES = os.environ.get('LIBRARY_MONITOR_RULES', str(Path.home() / '.library-monitor' / 'monitor' / 'findings.md'))"),
   (r"^POLICY = '/(?:Users|home)/[^']*/\.claude/hooks/approval_policy\.py'$","POLICY = str(Path.home() / '.claude' / 'hooks' / 'approval_policy.py')")],

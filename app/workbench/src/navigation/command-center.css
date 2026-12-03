@@ -1,0 +1,47 @@
+.cc-dialog{width:720px;height:560px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);box-shadow:0 18px 60px #0003;overflow:hidden}
+.cc-dialog::backdrop{background:#1115}
+.cc-surface{background:var(--panel);color:var(--ink);height:100%;display:flex;flex-direction:column;min-height:0;text-align:left}
+dialog .cc-surface{border-radius:inherit}
+.cc-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);min-height:49px}
+.cc-head h1{font-size:15px;line-height:1.25;font-weight:650;margin:0}
+.cc-head button,.cc-resize{display:grid;place-items:center;width:28px;height:28px}
+.cc-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 18px 20px}
+.cc-body h2{font-size:12px;font-weight:650;margin:0 0 8px}
+.cc-body p{font-size:12px;color:var(--muted);margin:8px 0}
+.cc-attention{margin-bottom:18px}
+.cc-attention .cc-rows{border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.cc-attention .cc-rows:empty{display:none}
+.cc-project{border:1px solid var(--line);border-radius:8px;margin:0 0 8px}
+.cc-project h3{font-size:12px;font-weight:650;margin:0;padding:8px 10px;background:var(--paper);border-radius:8px 8px 0 0}
+.cc-thread{border-top:1px solid var(--line)}
+.cc-thread>summary{display:grid;grid-template-columns:14px minmax(0,1fr) max-content;align-items:center;gap:7px;padding:7px 10px;min-height:32px;font-size:12px}
+.cc-thread>summary::-webkit-details-marker{display:none}
+.cc-thread>summary svg{transition:transform 100ms linear}
+.cc-thread[open]>summary svg{transform:rotate(90deg)}
+.cc-thread-text{display:flex;flex-direction:column;gap:2px;min-width:0}.cc-thread-peek{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cc-thread[open]>summary .cc-thread-peek{display:none}
+.cc-surface summary{cursor:pointer}
+.cc-surface summary:hover,.cc-rows button:hover{background:var(--hover)}
+.cc-thread small,.cc-task-copy small,.cc-done,.cc-foot{color:var(--muted);font-size:11px}
+.cc-rows{margin:0;padding:0;list-style:none}
+.cc-rows li+li{border-top:1px solid var(--line)}
+.cc-rows button,.cc-row-static{width:100%;border-radius:0;display:grid;grid-template-columns:10px minmax(0,1fr) 14px;align-items:center;gap:8px;text-align:left;padding:7px 11px;min-height:36px}
+.cc-thread .cc-rows{padding-left:20px}
+.cc-task-copy{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.cc-task-copy strong,.cc-thread strong{font-weight:550;overflow-wrap:anywhere}
+.cc-mark{width:7px;height:7px;border-radius:50%;border:1px solid var(--muted)}
+.cc-mark.cc-running{background:var(--accent);border-color:var(--accent)}
+.cc-mark.cc-urgent{background:#ba7622;border-color:#ba7622}
+.cc-done>summary{padding:7px 10px}
+.cc-foot{flex:none;border-top:1px solid var(--line);padding:8px 36px 8px 18px}
+.cc-resize{position:absolute;bottom:2px;right:2px;color:var(--muted);cursor:nwse-resize;touch-action:none;z-index:1}
+.cc-surface :focus-visible,.cc-resize:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:520px){.cc-dialog{width:100vw!important;height:100dvh!important;max-width:none;max-height:none;border-radius:0;border:0}.cc-resize{display:none}.cc-head{padding:10px 13px}.cc-head button{width:42px;height:42px}.cc-body{padding:12px 13px}.cc-thread>summary,.cc-rows button{min-height:44px}.cc-foot{padding-left:13px}}
+@media(prefers-reduced-motion:reduce){.cc-thread>summary svg{transition:none}}
+.cc-excerpt{overflow-wrap:anywhere;color:var(--ink)!important}
+.cc-registered{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;font-size:12px}
+.cc-registered strong{font-weight:550}.cc-registered small{white-space:normal;text-align:right}
+.cc-source{margin-top:10px;border:1px solid var(--line);border-radius:8px}
+.cc-source ul{margin:0 10px 8px;padding-left:15px;overflow-wrap:anywhere}
+.cc-source li+li{margin-top:3px}
+
+.cc-next{padding:8px 10px;font-size:12px;color:var(--muted)}

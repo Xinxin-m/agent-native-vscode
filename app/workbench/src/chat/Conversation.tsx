@@ -1,5 +1,5 @@
 import {SessionWork,SessionWorkLayout,type SessionPanelView} from './SessionWork';
-import {sessionFiles,sessionTasks} from './sessionWorkData';
+import {sessionFiles} from './sessionWorkData';
 import {modelDisplay} from './modelDisplay';
 import {quotaHandoffNotice,showPreviousConversation} from './quotaHandoff';
 import {recoverRemotePending} from './recoverRemotePending';
@@ -88,7 +88,6 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const newerWork=['Finished','Compacted'].includes(phase)&&(busy||summary.finished&&activity.running);
  const statusLabel=run.error?'Connection interrupted':awaiting?'Waiting for you':activity.live==='stalled'?'Stalled':newerWork?'Working':phase;
  const statusActive=!run.error&&!awaiting&&statusLabel!=='Stalled'&&(newerWork||(state.runId?summary.active:activity.running));
- const recordedPlan=run.run.task_plan??wb.runs.find(row=>row.key===nativeKey&&Array.isArray(row.task_plan))?.task_plan;
  const evidence=activityEvents(run.events,pending);
  const subagents=useSubagentActivity(nativeKey,resource.meta?.panelVisible!==false&&!state.forkSourceKey,run);
  const subagentCount=subagents.length?(' · '+subagents.length+' active subagent'+(subagents.length===1?'':'s')):'';
@@ -293,7 +292,7 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
   {find&&<div className="chat-find"><Search size={14}/><input ref={findInput} autoFocus aria-label="Find in current conversation" placeholder="Find messages…" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>{setSearch('');findInput.current?.focus()}}><X size={14}/></IconButton>}<small>{visibleTurns.length} messages</small><IconButton label="Close search" onClick={()=>{setFind(false);setSearch('')}}><X size={14}/></IconButton></div>}
   {mapOpen&&nativeKey&&!embedded&&<AgentMap sessionKey={nativeKey} selected={nativeKey} mode={wb.preferences.agentMapView||'popup'} onClose={()=>setMapOpen(false)} prompts={prompts} onPrompt={n=>{if((wb.preferences.agentMapView||'popup')==='popup')setMapOpen(false);jumpToPrompt(n)}} renderChat={(child,slot)=><Conversation resource={{...child,meta:{...child.meta,viewId:'agent-tree:'+child.key}}} embedded={slot}/>} onOpen={(node,where)=>{setMapOpen(false);const child:Resource={kind:'chat',key:node.key,title:node.title,meta:node};if(where==='current'&&wb.replace){const {viewId,panelVisible,...meta}=resource.meta||{};wb.replace(viewId,{...child,meta:{...node,returnTo:{...resource,meta}}})}else wb.open(child,'tab')}}/>}
   {loadError&&<div className="chat-error" role="alert">{loadError} <button onClick={()=>setReload(v=>v+1)}>Retry</button></div>}
-  <SessionWorkLayout panel={workView&&<SessionWork view={workView} tasks={sessionTasks(run.events,recordedPlan)} files={sessionFiles(chat?.files_changed,run.events,run.run.cwd||metadata.cwd||state.cwd)} live={statusActive} loading={Boolean(nativeKey&&!chat&&!loadError)} close={()=>{setWorkView(null);workOpener.current?.focus()}} openFile={path=>wb.open({kind:'file',host_id:boundHost,path,title:path.split('/').at(-1),meta:{chat_key:nativeKey}},'right')}/>}>
+  <SessionWorkLayout panel={workView&&<SessionWork view={workView} sessionKey={nativeKey} files={sessionFiles(chat?.files_changed,run.events,run.run.cwd||metadata.cwd||state.cwd)} loading={Boolean(nativeKey&&!chat&&!loadError)} close={()=>{setWorkView(null);workOpener.current?.focus()}} openFile={path=>wb.open({kind:'file',host_id:boundHost,path,title:path.split('/').at(-1),meta:{chat_key:nativeKey}},'right')}/>}>
   <div className="chat-scroll" ref={scroll} tabIndex={0} role="region" aria-label="Conversation history" onScroll={()=>{
    const el=scroll.current;
    if(resource.meta?.panelVisible===false||!el?.clientHeight)return;

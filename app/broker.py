@@ -367,19 +367,8 @@ class HostedProcess:
 
 
 def recorded_plan(entries):
-    """Return the replicated task fields from an authoritative provider plan."""
-    if not isinstance(entries, list):
-        return None
-    tasks = []
-    for index, entry in enumerate(entries[:80]):
-        if not isinstance(entry, dict):
-            continue
-        title = entry.get('step') or entry.get('content')
-        state = str(entry.get('status') or '').replace('_', '').lower()
-        status = {'inprogress': 'doing', 'pending': 'todo', 'completed': 'done'}.get(state)
-        if isinstance(title, str) and title.strip() and status:
-            tasks.append({'id': str(index), 'title': title.strip()[:500], 'status': status})
-    return tasks if tasks or not entries else None
+    from task_capture import normalize_plan
+    return normalize_plan(entries)
 
 
 class RunStore:
@@ -437,11 +426,11 @@ class RunStore:
         with self.lock:
             return copy.deepcopy(self._record(rid))
 
-    def list(self, summaries=False, key=None):
+    def list(self, summaries=False, key=None, task_history=False):
         with self.lock:
             rows = [r for r in self.records.values() if not key or key in (r.get('key'), r.get('conversation_key'))]
             if summaries:
-                rows = [{k: v for k, v in r.items() if k not in ('text', 'prompt')} for r in rows]
+                rows = [{k: v for k, v in r.items() if k not in ('text', 'prompt') and (task_history or k != 'task_plan_history')} for r in rows]
             return copy.deepcopy(sorted(rows, key=lambda r: r.get('created_at', ''), reverse=True))
 
     def find_request(self, request_id):
@@ -584,6 +573,12 @@ class RunStore:
                 run['text'] = run.get('text', '') + str(data.get('text') or '')
             elif event == 'task_plan':
                 run['task_plan'] = copy.deepcopy(data['tasks'])
+                run['task_plan_at'] = entry['ts']
+                run['task_plan_turn'] = data.get('turn_id')
+                history = run.setdefault('task_plan_history', {})
+                history[run['task_plan_turn'] or ''] = {
+                    'items':run['task_plan'], 'at':entry['ts'], 'turn_id':run['task_plan_turn'],
+                }
             self._flush(rid, force=event in ('state', 'done', 'failure', 'error', 'steered', 'goal', 'task_plan'))
             self._changed(rid)
             return copy.deepcopy(entry)
@@ -2194,7 +2189,7 @@ class Broker:
             elif method == 'turn/plan/updated' and p.get('threadId') == run.get('session_id'):
                 tasks = recorded_plan(p.get('plan'))
                 if tasks is not None:
-                    self.store.emit(rid, 'task_plan', {'tasks': tasks})
+                    self.store.emit(rid, 'task_plan', {'tasks': tasks, 'turn_id':p.get('turnId') or ctrl.get('turn_id')})
             elif method == 'turn/diff/updated':
                 self.store.emit(rid, 'file_change', p)
             elif method in ('item/started', 'item/completed'):
@@ -2448,7 +2443,7 @@ class Broker:
                         elif block['type'] == 'tool_result':
                             tasks = pending_plans.pop(block.get('tool_use_id'), None)
                             if tasks is not None and not block.get('is_error'):
-                                self.store.emit(rid, 'task_plan', {'tasks': tasks})
+                                self.store.emit(rid, 'task_plan', {'tasks': tasks, 'turn_id':ctrl.get('turn_id')})
                     if block['type'] == 'tool_use' and block.get('name') in ('Edit', 'Write', 'MultiEdit'):
                         path = (block.get('input') or {}).get('file_path')
                         if path and block.get('id'):

@@ -3,6 +3,7 @@ import {Activity,ChevronRight,Files,ListTodo,Search,MessageSquare,Settings,UserR
 import {useWorkbench} from '../state/context';
 import {NotificationBell} from '../notifications/NotificationBell';
 import './activity-rail.css';
+import {CommandCenterButton} from './CommandCenter';
 
 const views=[{id:'chats',label:'Chats',Icon:MessageSquare},{id:'files',label:'Explorer',Icon:Files},{id:'live',label:'Live',Icon:Activity},{id:'search',label:'Search chats',Icon:Search},{id:'tasks',label:'Tasks',Icon:ListTodo}];
 
@@ -24,7 +25,7 @@ export function ActivityRail({mode,sidebar,onSelect}:{mode:string;sidebar:boolea
    window.removeEventListener('blur',dismiss);
   };
  },[touchOpen]);
- if(visibility==='hidden')return null;
+ if(visibility==='hidden')return <CommandCenterButton hideTrigger/>;
  const autoHide=visibility==='autoHide';
  return <div ref={shell} className={'activity-rail-shell'+(autoHide?' auto-hide':'')+(touchOpen?' touch-open':'')}>
   {autoHide&&<>
@@ -35,6 +36,7 @@ export function ActivityRail({mode,sidebar,onSelect}:{mode:string;sidebar:boolea
    if(touchOpen&&(event.target as Element).closest('button'))setTouchOpen(false);
   }}>
   {views.map(({id,label,Icon})=><button key={id} aria-label={label} title={label} aria-pressed={sidebar&&(mode===id||id==='chats'&&mode==='search')} onClick={()=>onSelect(id)}><Icon size={18}/></button>)}
+  <CommandCenterButton/>
   <span className="rail-spacer"/>
   <NotificationBell/>
   <button aria-label="Profile and connected accounts" title="Profile and connected accounts" onClick={()=>open({kind:'settings',title:'Accounts',meta:{settingsTab:'Accounts'}},'tab')}><UserRound size={18}/></button>

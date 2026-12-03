@@ -7,6 +7,7 @@ function targetColumn(columns,active,destination,limit=3){
 }
 // Explicit placements still belong to their caller. Ordinary utility clicks follow the saved preference.
 function utilityDestination(kind,destination,column,preferences){
+ if(kind==='command-center'&&!column)return 'popup';
  if(column||destination&&destination!=='tab'||!['settings','accounts','notifications','recent','projects'].includes(kind))return undefined;
  if(['popup','window','pane'].includes(preferences.utilityPlacement))return preferences.utilityPlacement;
  return preferences.utilityPopups===false?'pane':'popup';

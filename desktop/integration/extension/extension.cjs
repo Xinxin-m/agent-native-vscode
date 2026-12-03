@@ -289,9 +289,11 @@ function activate(context){
    if(m.action==='storage'){if(!m.values||typeof m.values!=='object'||JSON.stringify(m.values).length>12000000)throw Error('Draft storage limit exceeded; keep this tab open.');await context.workspaceState.update(storageKey,m.values);return true;}
    if(m.action==='copy'){if(typeof m.text==='string')await vscode.env.clipboard.writeText(m.text);return true;}
    if(m.action==='open'){
-    const navigateFromUtility=['settings','accounts','notifications','recent','projects'].includes(kind)&&['chat','project-map'].includes(m.resource?.kind);
+    const navigateFromUtility=['command-center','settings','accounts','notifications','recent','projects'].includes(kind)&&['chat','project-map'].includes(m.resource?.kind);
+    // Leaving a utility modal disposes its webview panel before the command resolves.
+    const fromColumn=navigateFromUtility?undefined:view.viewColumn;
     const column=navigateFromUtility?await vscode.commands.executeCommand('_library.utilityColumn','pane'):undefined;
-    return open(m.resource,m.destination,column,view.viewColumn);
+    return open(m.resource,m.destination,column,fromColumn);
    }
    if(m.action==='history')return choosePaneChat(vscode,api,async(next,destination,column)=>{
     // A tab with a draft or a running turn keeps it; the chosen chat opens beside it in this pane.

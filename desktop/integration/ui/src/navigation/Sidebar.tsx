@@ -2,7 +2,7 @@ import {modelDisplay} from '../chat/modelDisplay';
 import {dismissPopover} from './dismissPopover';
 import {sessionReferenceMenu} from '../chat/sessionReference';
 import React,{useState,useEffect,useMemo,useRef} from 'react';
-import {UserRound,MessageSquare,Activity,Folder,Search,Plus,ChevronRight,ChevronDown,File,RefreshCw,ArrowUp,Archive,SlidersHorizontal,MoreHorizontal,ExternalLink,X,Trash2,Check,FolderInput} from 'lucide-react';
+import {Grid2X2,UserRound,MessageSquare,Activity,Folder,Search,Plus,ChevronRight,ChevronDown,File,RefreshCw,ArrowUp,Archive,SlidersHorizontal,MoreHorizontal,ExternalLink,X,Trash2,Check,FolderInput} from 'lucide-react';
 import {useWorkbench} from '../state/context';
 import {api,query,ApiError,available} from '../api/client';
 import {useChatActivities,markChatViewed} from '../state/activity';
@@ -139,6 +139,7 @@ export function Sidebar({mode,setMode,onContext,onDismiss,hideFiles=false}:{mode
   <div className="sidebar-top"><a className="brand" href="/" title="Open original Library"><span className="brand-mark"><MessageSquare size={17}/></span>Library</a><IconButton className="icon-button sidebar-dismiss" label="Close navigation" onClick={onDismiss}><X size={18}/></IconButton></div>
   <div className={hideFiles?'sidebar-header':'sidebar-navigation'}>
    <div className="sidebar-modes" role="tablist" aria-label="Navigation view">{[['chats','Chats',MessageSquare],['live','Live',Activity],...(!hideFiles?[['files','Files',Folder]]:[])].map(([id,label,Icon]:any)=>{const active=mode===id||(id==='chats'&&mode==='search');return <button key={id} role="tab" aria-selected={active} className={active?'selected':''} onClick={()=>setMode(id)}>{!hideFiles&&<Icon size={15}/>}<span>{label}</span></button>})}</div>
+   <IconButton label="Command center" aria-haspopup="dialog" onClick={()=>open({kind:'command-center',title:'Command center'})}><Grid2X2 size={16}/></IconButton>
   </div>
   {mode==='files'?<><div className="library-search-scope" role="group" aria-label="Search scope"><button type="button" aria-pressed={false} onClick={openChatSearch}>Chats</button><button type="button" aria-pressed={true}>Files</button></div><FileTree onContext={onContext} startSearching/></>:mode==='live'?<LiveList onContext={onContext} actions={refreshButton}/>:<>
    <div className="section-label projects-label"><button className="section-heading" aria-label="Projects, open all projects" title="Open all projects" onClick={()=>open({kind:'projects' as any,title:'Projects'})} onContextMenu={e=>{e.preventDefault();e.stopPropagation();setHeaderMenu({x:Math.max(8,Math.min(e.clientX,innerWidth-220)),y:Math.max(8,Math.min(e.clientY,innerHeight-60))});}}>Projects</button><span className="sidebar-row-actions"><IconButton label="Search conversations" aria-expanded={searchVisible} aria-controls="conversation-search" onClick={toggleSearch}><Search size={16}/></IconButton>{refreshButton}<IconButton label="New chat" onClick={start}><Plus size={17}/></IconButton></span></div>

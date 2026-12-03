@@ -1,14 +1,19 @@
 import {useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {ArrowUpRight, Check, Circle, File, X} from 'lucide-react';
-import {taskLabels, taskStatuses, type Task} from './sessionWorkData';
+import type {Task} from './sessionWorkData';
+import {useTaskIndex,recordedTaskStatus,taskIndexLabels,type IndexedTask} from './taskIndex';
+
+const sessionTaskOrder:IndexedTask['status'][]=['doing','blocked','todo','done','cancelled'];
 import './session-work.css';
 
 export type SessionPanelView = 'tasks' | 'files';
 
-export function SessionWork({view, tasks, files, live, loading, close, openFile}: {
- view: SessionPanelView; tasks: Task[]; files: string[]; live: boolean; loading: boolean;
+export function SessionWork({view, sessionKey, files, loading, close, openFile}: {
+ view: SessionPanelView; sessionKey?: string; files: string[]; loading: boolean;
  close: () => void; openFile: (path: string) => void;
 }) {
+ const read=useTaskIndex(view==='tasks'&&Boolean(sessionKey),sessionKey);
+ const tasks=read.data?.tasks||[];
  return <aside className="session-work" aria-label={view === 'tasks' ? 'Session tasks' : 'Session files'} onKeyDown={e => {
   if (e.key === 'Escape') { e.stopPropagation(); close(); }
  }}>
@@ -16,12 +21,18 @@ export function SessionWork({view, tasks, files, live, loading, close, openFile}
    <button type="button" title="Close session panel" aria-label="Close session panel" onClick={close}><X size={15}/></button>
   </div></header>
   <div className="session-work-scroll">{view === 'tasks' ? (
-   tasks.length ? taskStatuses.map(status => {
-    const group = tasks.filter(task => task.status === status);
-    return group.length > 0 && <section className="session-work-section" key={status}><h3>{status==='doing'&&!live?'Last reported in progress':taskLabels[status]} <span>{group.length}</span></h3>
-     <ul>{group.map(task => <li key={task.id}><TaskCard task={task} live={live}/></li>)}</ul>
-    </section>;
-   }) : <p>{loading ? 'Loading session…' : 'No task plan recorded for this chat.'}</p>
+   <>
+    {read.failed&&<p role="status">{read.data?'Task index unavailable. Showing recorded tasks.':'Task index unavailable.'}</p>}
+    {tasks.length ? sessionTaskOrder.map(status => {
+     const group=tasks.filter(task=>task.status===status);
+     return group.length>0&&<section className="session-work-section" key={status}><h3>{taskIndexLabels[status]} <span>{group.length}</span></h3>
+      <ul>{group.map(task=><li key={task.id}><TaskCard task={task} live={recordedTaskStatus(task,read.failed)==='Running'}>
+       {task.status==='doing'&&<small>{recordedTaskStatus(task,read.failed)}</small>}
+       {[task.dependency,task.evidence].filter(Boolean).join(' · ')&&<small>{[task.dependency,task.evidence].filter(Boolean).join(' · ')}</small>}
+      </TaskCard></li>)}</ul>
+     </section>;
+    }):!read.failed&&<p>{sessionKey&&!read.data?'Loading tasks…':'No tasks recorded for this chat.'}</p>}
+   </>
   ) : files.length ? <ul className="session-work-files">{files.map(path => {
    const slash = path.lastIndexOf('/');
    return <li key={path}><button type="button" onClick={() => openFile(path)} title={path}>
@@ -31,7 +42,7 @@ export function SessionWork({view, tasks, files, live, loading, close, openFile}
  </aside>;
 }
 
-export function TaskCard({task, live, children}: {task: Task; live: boolean; children?: ReactNode}) {
+export function TaskCard({task, live, children}: {task: Task|IndexedTask; live: boolean; children?: ReactNode}) {
  return <div className="session-task-card" data-state={task.status} data-live={live && task.status === 'doing'}>
   {task.status === 'done' ? <Check size={13}/> : <Circle size={task.status === 'doing' ? 9 : 12}/>}
   <div><strong>{task.title}</strong>{children}</div>

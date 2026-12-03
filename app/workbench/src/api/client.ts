@@ -15,7 +15,10 @@ export async function api<T = any>(path: string, body?: any, signal?: AbortSigna
   const route=path.split('?')[0];
   if(OPTIONAL_ROUTES.includes(route))await serverKnown;
   if(!available(route))throw new ApiError('Not available on this Library server',404,'not_available');
-  const response = await fetch(path, {signal, ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  let response = await fetch(path, {signal, ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  if(response.status===404 && route==='/api/tasks' && body===undefined && ['http://localhost:8744','http://127.0.0.1:8744'].includes(location.origin)){
+    response=await fetch('http://127.0.0.1:18744'+path,{signal,credentials:'omit',cache:'no-store'});
+  }
   const json = !!response.headers.get('Content-Type')?.includes('json');
   if(OPTIONAL_ROUTES.includes(route)){if(response.status===404&&!json){const wait=Math.min(2*(missing.get(route)?.wait||60000),600000);missing.set(route,{until:Date.now()+wait,wait});throw new ApiError('Not available on this Library server',404,'not_available');}missing.delete(route);}
   const data = await response.json().catch(() => ({error:`HTTP ${response.status}`}));

@@ -1,15 +1,15 @@
 "use strict";
 const http=require('node:http');const zlib=require('node:zlib');const {StringDecoder}=require('node:string_decoder');
-const read=new Set(['notices','project_suggestions','session/reference','state','revision','history_refresh','accounts','hosts','runs','run','run/events','conversation/run','conversation/defaults','capabilities','chat','attention','session_tree','search','live','live/policy','files/roots','files/list','files/stat','files/document-review','files/search','files/diff','usage_history','settings/resources','settings/resource','settings/tool-analytics','project_catalog','commands','client','run/queue','run/decisions','notifications','refresh','project_workspace','placements','accounts/picker'].map(x=>'/api/'+x));
+const read=new Set(['notices','project_suggestions','session/reference','state','tasks','revision','history_refresh','accounts','hosts','runs','run','run/events','conversation/run','conversation/defaults','capabilities','chat','attention','session_tree','search','live','live/policy','files/roots','files/list','files/stat','files/document-review','files/search','files/diff','usage_history','settings/resources','settings/resource','settings/tool-analytics','project_catalog','commands','client','run/queue','run/decisions','notifications','refresh','project_workspace','placements','accounts/picker'].map(x=>'/api/'+x));
 const write=new Set(['notices','project_suggestions','rescan','sync','models/discover','models/refresh','runs','run/control','run/recover','run/queue','attachments','conversation/folder','hosts/probe','hosts/accounts','live/refresh','live/policy','live/stop/preview','live/stop/commit','files/roots','files/document-review','files/document-save','files/document-rewind','files/move','files/reference','previews','project_catalog','projects','assign','chat_state','delete_chat','accounts/add','accounts/login','accounts/login/code','accounts/login/cancel','accounts/remove','accounts/refresh','accounts/config','accounts/default','accounts/verify','accounts/usage','accounts/delete','accounts/logout','accounts/rename','notifications/act','seen','view','refresh','live/stop_idle','config'].map(x=>'/api/'+x));
 function endpoint(value){const u=new URL(value);if(u.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(u.hostname)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Library endpoint must be an HTTP loopback origin.');return u.origin;}
 function route(value,method='GET'){
  if(typeof value!=='string'||!value.startsWith('/api/')||value.includes('#')||value.includes('\\')||value.length>32768)throw Error('Unsupported Library route');
  const pathname=value.split('?')[0];if(!(method==='GET'?read:write).has(pathname))throw Error('Unsupported Library route: '+pathname);return value;
 }
-function requestOnce(base,path,body){return new Promise((resolve,reject)=>{
+function requestOnce(base,path,body,headers={}){return new Promise((resolve,reject)=>{
  let origin,raw;try{origin=endpoint(base);route(path,body===undefined?'GET':'POST');raw=body===undefined?undefined:JSON.stringify(body);if(raw&&Buffer.byteLength(raw)>30*1024*1024)throw Error('Request too large');}catch(e){reject(e);return;}
- const req=http.request(origin+path,{method:raw===undefined?'GET':'POST',headers:raw===undefined?{}:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}},res=>{const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>64*1024*1024)res.destroy(Error('Library response exceeds 64 MB'));else chunks.push(chunk);});res.on('error',reject);res.on('end',()=>{try{let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{data={error:'HTTP '+res.statusCode,code:'not_json'};}if(res.statusCode<200||res.statusCode>=300||data.ok===false||data.error){const e=Error(data.error||'HTTP '+res.statusCode);e.status=res.statusCode;e.data=data;throw e;}resolve(data);}catch(e){reject(e);}});});
+ const req=http.request(origin+path,{method:raw===undefined?'GET':'POST',headers:raw===undefined?headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}},res=>{const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>64*1024*1024)res.destroy(Error('Library response exceeds 64 MB'));else chunks.push(chunk);});res.on('error',reject);res.on('end',()=>{try{let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{data={error:'HTTP '+res.statusCode,code:'not_json'};}if(res.statusCode<200||res.statusCode>=300||data.ok===false||data.error){const e=Error(data.error||'HTTP '+res.statusCode);e.status=res.statusCode;e.data=data;throw e;}resolve(data);}catch(e){reject(e);}});});
  const routePath=path.split('?')[0];
  // Slurm connector calls can take 55 seconds, including SSH through the cluster proxy.
  const remoteOperation=body!==undefined&&(routePath==='/api/hosts/probe'||routePath==='/api/models/discover'
@@ -19,6 +19,9 @@ function requestOnce(base,path,body){return new Promise((resolve,reject)=>{
 });}
 async function request(base,path,body){
  try{return await requestOnce(base,path,body);}catch(error){
+  if(error.status===404 && body===undefined && path.split('?')[0]==='/api/tasks' && ['http://127.0.0.1:8744','http://localhost:8744'].includes(endpoint(base))){
+   return requestOnce('http://127.0.0.1:18744',path,undefined,{Origin:endpoint(base)});
+  }
   if(path!=='/api/hosts/probe'||!['ECONNREFUSED','ECONNRESET'].includes(error.code))throw error;
  }
  await new Promise(resolve=>setTimeout(resolve,250));

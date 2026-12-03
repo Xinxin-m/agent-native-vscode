@@ -1067,7 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
 # Each optional module exposes ROUTES {(method, path): handler} and
 # BACKGROUND [(fn, interval_seconds)]. Missing or broken modules are skipped
 # so the core library keeps serving. Contracts: docs/V2-CONTRACTS.md.
-PLUGIN_MODULES = ("live", "accounts", "stream", "usage_history", "remote_sync", "projects", "hosts", "broker", "session_lineage", "commands", "file_service", "preview_server", "search_api", "open_destinations", "conversation_settings", "settings_insights", "session_reference", "host_models", "project_suggestions", "model_updates", "notifications", "sidebar")
+PLUGIN_MODULES = ("live", "accounts", "stream", "usage_history", "remote_sync", "projects", "hosts", "broker", "session_lineage", "commands", "file_service", "preview_server", "search_api", "open_destinations", "conversation_settings", "settings_insights", "session_reference", "host_models", "project_suggestions", "model_updates", "notifications", "sidebar", "task_ledger", "remote_task_observer")
 PLUGIN_ROUTES = {}
 PLUGIN_BACKGROUND = []
 

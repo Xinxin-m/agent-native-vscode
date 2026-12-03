@@ -38,7 +38,7 @@ import auth_failure
 
 # 11: preserve published Codex reasoning summaries when replaying transcript history.
 # 12: retain the first meaningful task for a chat that begins with setup or a greeting.
-META_V = 12
+META_V = 13
 LINEAGE_FIELDS = ('agent_id', 'parent_agent_id', 'parent_session_id', 'parent_key',
                   'root_key', 'root_session_id', 'is_child', 'agent_label',
                   'agent_path', 'spawned_children', 'lineage_source',
@@ -300,6 +300,8 @@ def _int(v):
 
 # ---------------------------------------------------------------- Claude parser
 def parse_claude(path):
+    from task_capture import Capture
+    capture = Capture()
     turns, files, title = [], {}, ""
     cwd = branch = ""
     ts_first = ts_last = ""
@@ -356,6 +358,8 @@ def parse_claude(path):
         if d.get("gitBranch") and not branch:
             branch = d["gitBranch"]
         tsv = d.get("timestamp")
+        if t in ('user','assistant') and not (d.get('isMeta') or d.get('isCompactSummary') or d.get('parentToolUseId')):
+            capture.claude(t, content, tsv, d.get('uuid'), result=result)
         if tsv:
             ts_first = ts_first or tsv
             ts_last = tsv
@@ -442,7 +446,7 @@ def parse_claude(path):
     fh.close()
 
     sid = os.path.splitext(os.path.basename(path))[0]
-    extra = {"claude_dir": slug}
+    extra = {"claude_dir": slug, "task_evidence":capture.result()}
     if delegated:
         root_sid = os.path.basename(os.path.dirname(os.path.dirname(path)))
         agent_id = agent_id or sid.removeprefix('agent-')
@@ -499,6 +503,8 @@ def codex_session_id(path):
 
 def parse_codex_file(path):
     """Parse one rollout file -> (cwd, turns, files, ts_first, ts_last)."""
+    from task_capture import Capture
+    capture = Capture()
     turns, files = [], {}
     cwd = ""
     ts_first = ts_last = ""
@@ -542,6 +548,7 @@ def parse_codex_file(path):
         if t in ("session-owner", "tools-used", "thread_settings_applied") or pt == "thread_settings_applied":
             continue
         tsv = d.get("timestamp")
+        capture.codex(t, p, tsv)
         if tsv:
             ts_first = ts_first or tsv
             ts_last = tsv
@@ -676,6 +683,7 @@ def parse_codex_file(path):
 
     # New native records have stable response IDs; token_count mirrors the
     # same calls and must not be added again. Older rollouts use the fallback.
+    metadata["task_evidence"] = capture.result()
     return (cwd, turns, files, ts_first, ts_last, status, attention_required,
             [e + (metadata.get('provider_account_id') or '',) for e in (native_usage or usage_events)],
             metadata, native_ids or usage_ids)
@@ -708,7 +716,13 @@ def parse_codex_group(sid, paths, thread_names):
     for (_, path, p_cwd, p_turns, p_files, p_tsf, p_tsl, p_status, p_attention,
          p_usage, p_meta, p_usage_ids) in parts:
         resume = {**metadata.get('resume', {}), **p_meta.get('resume', {})}
-        metadata.update({k: v for k, v in p_meta.items() if v not in ('', None)})
+        previous_evidence = metadata.get('task_evidence') or {}
+        evidence = p_meta.get('task_evidence') or {}
+        metadata.update({k: v for k, v in p_meta.items() if v not in ('', None) and k != 'task_evidence'})
+        if evidence:
+            plans = previous_evidence.get('plans', {}) | evidence.get('plans', {})
+            metadata['task_evidence'] = {**evidence, 'plans': plans}
+
         if resume:
             metadata['resume'] = resume
         for event, event_id in zip(p_usage, p_usage_ids):
@@ -839,7 +853,7 @@ def meta_of(chat, source_signature=None):
         "usage_buckets": chat.get("usage_buckets", []),
         **({'resume': chat['resume']} if chat.get('resume') else {}),
         **{k: chat[k] for k in LINEAGE_FIELDS if k in chat},
-        **{k: chat[k] for k in ('source_locations', 'account_attribution') if k in chat},
+        **{k: chat[k] for k in ('source_locations', 'account_attribution', 'task_evidence', 'task_evidence_host') if k in chat},
     }
 
 
@@ -1015,16 +1029,27 @@ def parse_unit(key, source, by_node, thread_names):
     copy is parsed and the one with the later ts_last wins; node lists every
     node the chat was found on, joined by '+' in root order (mac first)."""
     best = None
+    plans, native_tasks = {}, {}
     for node, paths in by_node.items():
         if source == "claude":
             candidates = [chat for path in sorted(set(paths)) if (chat := parse_claude(path))]
             chat = max(candidates, key=lambda c:c['ts_last']) if candidates else None
         else:
             chat = parse_codex_group(key[len("codex-"):], paths, thread_names)
+        if chat:
+            evidence = chat.get('task_evidence') or {}
+            for field, merged in (('plans', plans), ('tasks', native_tasks)):
+                for entry_id, entry in (evidence.get(field) or {}).items():
+                    prior = merged.get(entry_id) or {}
+                    if (entry.get('at') or '') >= (prior.get('at') or ''):
+                        merged[entry_id] = dict(entry, host_id=node)
         if chat and (best is None or chat["ts_last"] > best["ts_last"]):
             best = chat
             best['usage_host'] = node
+            best['task_evidence_host'] = node
     if best is not None:
+        if plans or native_tasks:
+            best['task_evidence'] = {'plans':plans,'tasks':native_tasks}
         best["node"] = "+".join(by_node)
         best["files_all"] = sorted(set(best["files_all"])
                                    | {p for ps in by_node.values() for p in ps})
