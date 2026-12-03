@@ -82,3 +82,4 @@
 .md-mirror .md-mark{opacity:.55}.md-mirror .md-b,.md-mirror .md-h{-webkit-text-stroke:.45px currentColor}.md-mirror .md-h{color:var(--accent,#2a6df4)}
 .md-mirror .md-i{color:var(--accent,#2a6df4)}.md-mirror .md-c,.md-mirror .md-fence{background:color-mix(in srgb,currentColor 11%,transparent);border-radius:3px}
 .md-mirror .md-q{opacity:.75;box-shadow:inset 2px 0 0 currentColor}
+.chat-icon.is-flagged{color:var(--accent)}

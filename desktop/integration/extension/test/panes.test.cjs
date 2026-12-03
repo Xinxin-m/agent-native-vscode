@@ -45,3 +45,15 @@ test('item 47: Arrange Panes sits at the bottom of the pane "..." menu, below ev
  const group=require('../package.json').contributes.menus['editor/title'].find(m=>m.command==='library.arrange').group.split('@')[0];
  for(const core of ['1_diff','3_open','5_close','7_settings','8_group_operations','9_configure'])assert.ok(group.localeCompare(core)>0,group+' after '+core);
 });
+test('a link clicked in a chat opens beside the chat\'s pane, whichever pane has focus',async()=>{
+ // Two side-by-side panes: the chat is in pane 1, focus is in pane 2 (and the reverse).
+ const fake=(active,calls=[])=>({calls,commands:{executeCommand:async(id)=>{calls.push(id);if(id==='_library.besideFileColumn')return active===1?2:1;if(id==='vscode.getEditorLayout')return {orientation:0,groups:[{size:1},{size:1}]};}},window:{tabGroups:{all:[{viewColumn:1,tabs:[]},{viewColumn:2,tabs:[]}],activeTabGroup:{viewColumn:active}}}});
+ const uri={toString:()=>'file:///tmp/report.html'};
+ const focusElsewhere=fake(2);
+ assert.equal(await panes.besideFileColumn(focusElsewhere,uri,1),2);
+ assert.ok(!focusElsewhere.calls.includes('_library.besideFileColumn'),'the chat\'s pane decides, not the focused one');
+ assert.equal(await panes.besideFileColumn(fake(1),uri,2),1);
+ const single={calls:[],commands:{executeCommand:async id=>{single.calls.push(id);if(id==='workbench.action.newGroupRight')single.window.tabGroups.activeTabGroup={viewColumn:2};}},window:{tabGroups:{all:[{viewColumn:1,tabs:[]}],activeTabGroup:{viewColumn:1}}}};
+ assert.equal(await panes.besideFileColumn(single,uri,1),2);
+ assert.deepEqual(single.calls,['workbench.action.newGroupRight']);
+});

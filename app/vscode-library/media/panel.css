@@ -43,3 +43,4 @@
 .md-mirror .md-mark{opacity:.55}.md-mirror .md-b,.md-mirror .md-h{-webkit-text-stroke:.45px currentColor}.md-mirror .md-h{color:var(--vscode-textLink-foreground)}
 .md-mirror .md-i{color:var(--vscode-textLink-foreground)}.md-mirror .md-c,.md-mirror .md-fence{background:color-mix(in srgb,currentColor 11%,transparent);border-radius:3px}
 .md-mirror .md-q{opacity:.75;box-shadow:inset 2px 0 0 currentColor}
+.flag-button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;margin-left:auto;border:0;background:transparent;color:var(--vscode-descriptionForeground);cursor:pointer}.flag-button[hidden]{display:none}.flag-button svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.flag-button[aria-pressed=true]{color:var(--vscode-textLink-foreground)}.flag-button[aria-pressed=true] svg{fill:currentColor}

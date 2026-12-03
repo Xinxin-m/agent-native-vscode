@@ -1,6 +1,6 @@
 import { DropdownMenuActionViewItem } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-import { IAction, SubmenuAction, toAction } from '../../../../base/common/actions.js';
+import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 /* Named groups within the native editor tab strip. */
 import { Emitter } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -189,10 +189,14 @@ function groupChoices(model: TabGroupModel, panes: readonly IEditorGroup[]) {
  return [...open, ...closed];
 }
 
-export function createLibraryPaneMenu(action: IAction, target: IEditorGroup, services: IInstantiationService, menus: IContextMenuService, menuAsChild = false) {
+export function createLibraryPaneMenu(action: IAction, target: IEditorGroup, services: IInstantiationService, menus: IContextMenuService, menuAsChild = false, extra: () => IAction[] = () => []) {
  return new DropdownMenuActionViewItem(action, {
-  getActions: () => services.invokeFunction(accessor => libraryPaneActions(accessor.get(IStorageService), accessor.get(IEditorGroupsService), target, accessor.get(ICommandService)))
- }, menus, {classNames:'codicon codicon-chevron-down', menuAsChild});
+  getActions: () => {
+   const actions = services.invokeFunction(accessor => libraryPaneActions(accessor.get(IStorageService), accessor.get(IEditorGroupsService), target, accessor.get(ICommandService)));
+   const additional = extra();
+   return additional.length ? [...actions, new Separator(), ...additional] : actions;
+  }
+ }, menus, {classNames:'codicon codicon-ellipsis', menuAsChild});
 }
 
 function libraryPaneActions(storage: IStorageService, groups: IEditorGroupsService, target: IEditorGroup, commands: ICommandService) {

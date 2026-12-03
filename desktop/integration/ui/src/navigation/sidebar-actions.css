@@ -49,7 +49,12 @@
 .sidebar .sidebar-chat .chat-row > span.chat-text{display:block}
 .sidebar .sidebar-chat .chat-row-actions{top:50%;margin-top:-12px;right:2px;width:24px;height:24px}
 .sidebar .sidebar-chat.dragging{opacity:.4}
-.sidebar .chat-star{margin-left:5px;color:#c99a00;vertical-align:-1px}
+.sidebar .chat-row .chat-text .sidebar-chat-title{display:flex;align-items:center}
+.sidebar .chat-title-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sidebar .chat-flag{display:none;flex:none;margin-left:5px;padding:1px;border-radius:4px;color:var(--muted);line-height:0;cursor:pointer}
+.sidebar .chat-flag.is-flagged{display:inline-flex;color:var(--accent)}
+.sidebar .sidebar-chat:hover .chat-flag{display:inline-flex}
+.sidebar .chat-flag:hover{color:var(--accent);background:var(--hover)}
 .sidebar .index-note{color:var(--ink)}
 .sidebar .project-block>.sidebar-chat>.chat-row{padding-left:0}
 .sidebar .project-block>.sidebar-chat>.chat-row>span{font-size:13px}

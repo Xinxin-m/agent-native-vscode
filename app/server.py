@@ -187,8 +187,17 @@ def compose_options():
     }
 
 
+# Flagged chats live under the key the star used, so chats starred before 2026-12-03 stay flagged.
+FLAGGED = "starred"
+
+
 def default_flags():
-    return {"archived": [], "starred": []}
+    return {"archived": [], FLAGGED: []}
+
+
+def sidebar_list(value):
+    value = "flagged" if value == "starred" else value
+    return value if value in sidebar.LISTS else "recent"
 
 
 def config_exclusions(cfg):
@@ -204,12 +213,12 @@ def build_state():
         flags = jload("flags", default_flags())
         titles = flags.get("titles") or {}
         archived = set(flags.get("archived", []))
-        starred = set(flags.get("starred", []))
+        flagged = set(flags.get(FLAGGED, []))
         cfg = jload("config", {})
         cfg = cfg if isinstance(cfg, dict) else {}
         excluded = config_exclusions(cfg)
         visible_agent_sessions = set(jload("visible_agent_sessions", []))
-        cfg = dict(cfg, excluded_cwds=excluded, sidebar_list=cfg.get("sidebar_list") if cfg.get("sidebar_list") in sidebar.LISTS else "recent")
+        cfg = dict(cfg, excluded_cwds=excluded, sidebar_list=sidebar_list(cfg.get("sidebar_list")))
         chats = []
         dirs = {}
         for k, m in index.items():
@@ -244,7 +253,7 @@ def build_state():
                           "transcript_revision": json.dumps(m.get("src_sig", [])),
                           "attention_required": bool(m.get("attention_required", False)),
                           "archived": k in archived or bool(automation_kind(m)),
-                          "starred": k in starred})
+                          "flagged": k in flagged})
         project_state = effective_projects(index, jload("projects", default_projects()))
         from session_lineage import effective_assignments
         project_state["assignments"] = effective_assignments(index, project_state["assignments"])
@@ -309,7 +318,8 @@ def chat_body(key):
     index = json_cache.latest(FILES["index"], {}) or {}
     meta = index.get(key) or {}
     indexed_title = conversation_title(key, meta, index, labels, titles)
-    version = (signature, indexed_title)
+    flagged = key in (flags.get(FLAGGED) or [] if isinstance(flags, dict) else [])
+    version = (signature, indexed_title, flagged)
     with _CHAT_LOCK:
         cached = _CHAT_CACHE.get(path)
         if cached and cached["version"] == version:
@@ -319,6 +329,7 @@ def chat_body(key):
             chat = json.load(handle)
         first = next((t.get("text") for t in chat.get("turns", []) if t.get("role") == "user"), "")
         chat["title"] = conversation_title(key, {**meta, **chat, "first_prompt": first[:300]}, index, labels, titles)
+        chat["flagged"] = flagged
         response = {**_serialized_json(chat), "version": version}
         _CHAT_CACHE[path] = response
         _CHAT_CACHE.move_to_end(path)
@@ -630,7 +641,7 @@ def delete_chat(key):
             jsave("projects", proj)
         flags = jload("flags", default_flags())
         changed = False
-        for name in ("archived", "starred"):
+        for name in ("archived", FLAGGED):
             if key in flags.get(name, []):
                 flags[name] = [item for item in flags[name] if item != key]
                 changed = True
@@ -950,20 +961,21 @@ class Handler(BaseHTTPRequestHandler):
                     m = index[key]
                     title = conversation_title(key, m, index, jload("enrich", {}), titles)
                 return self._json({"ok": True, "title": title})
-            if action not in ("archive", "unarchive", "star", "unstar"):
+            action = {"star": "flag", "unstar": "unflag"}.get(action, action)  # Library Code builds before 2026-12-03
+            if action not in ("archive", "unarchive", "flag", "unflag"):
                 return self._json({"ok": False, "error": "unknown chat-state action"}, 400)
             keys = body.get("keys") or [body.get("key")]
             keys = {key for key in keys if isinstance(key, str)}
             with LOCK:
                 flags = jload("flags", default_flags())
                 archived = set(flags.get("archived", []))
-                starred = set(flags.get("starred", []))
-                target = archived if "archive" in action else starred
+                flagged = set(flags.get(FLAGGED, []))
+                target = archived if "archive" in action else flagged
                 if action.startswith("un"):
                     target.difference_update(keys)
                 else:
                     target.update(keys)
-                flags = {**flags, "archived": sorted(archived), "starred": sorted(starred)}
+                flags = {**flags, "archived": sorted(archived), FLAGGED: sorted(flagged)}
                 jsave("flags", flags)
             return self._json({"ok": True, "chat_flags": flags})
 
@@ -993,7 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("auto_approve_tools", "attention_sound"):  # Settings > Agents
                     if isinstance(body.get(key), bool):
                         cfg[key] = body[key]
-                if body.get("sidebar_list") in sidebar.LISTS:  # the list under Projects: recent, starred, archive, unclassified
+                if body.get("sidebar_list") in sidebar.LISTS:  # the list under Projects: recent, flagged, archive, unclassified
                     cfg["sidebar_list"] = body["sidebar_list"]
                 if body.get("agent_questions") in ("defer", "ask"):
                     cfg["agent_questions"] = body["agent_questions"]

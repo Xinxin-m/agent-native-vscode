@@ -146,6 +146,196 @@ index 43db795ae04..9bb5e6e3396 100644
  	/**
  	 * The id of the notification. If provided, will be used to compare
  	 * notifications with others to decide whether a notification is
+diff --git a/src/vs/platform/quickinput/browser/quickInputController.ts b/src/vs/platform/quickinput/browser/quickInputController.ts
+index eea1dfbd9c4..0d6d236c43a 100644
+--- a/src/vs/platform/quickinput/browser/quickInputController.ts
++++ b/src/vs/platform/quickinput/browser/quickInputController.ts
+@@ -29,7 +29,6 @@ import { IContextKey, IContextKeyService } from '../../contextkey/common/context
+ import './quickInputActions.js';
+ import { IObservable, autorun, observableValue } from '../../../base/common/observable.js';
+ import { StandardMouseEvent } from '../../../base/browser/mouseEvent.js';
+-import { IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
+ import { IConfigurationService } from '../../configuration/common/configuration.js';
+ import { Platform, platform, setTimeout0 } from '../../../base/common/platform.js';
+ import { getWindowControlsStyle, WindowControlsStyle } from '../../window/common/window.js';
+@@ -43,7 +42,6 @@ import { getAnchorRect, IAnchor } from '../../../base/browser/ui/contextview/con
+ 
+ const $ = dom.$;
+ 
+-const VIEWSTATE_STORAGE_KEY = 'workbench.quickInput.viewState';
+ const QUICK_INPUT_MOTION_CLOSING_CLASS = 'quick-input-widget-closing';
+ const QUICK_INPUT_MOTION_SETTLED_CLASS = 'quick-input-widget-motion-settled';
+ const QUICK_INPUT_MOTION_OPEN_ANIMATION = 'quick-input-widget-open';
+@@ -114,7 +112,6 @@ export class QuickInputController extends Disposable {
+ 		@ILayoutService private readonly layoutService: ILayoutService,
+ 		@IInstantiationService private readonly instantiationService: IInstantiationService,
+ 		@IContextKeyService contextKeyService: IContextKeyService,
+-		@IStorageService private readonly storageService: IStorageService,
+ 		@IContextMenuService private readonly contextMenuService: IContextMenuService
+ 	) {
+ 		super();
+@@ -144,7 +141,6 @@ export class QuickInputController extends Disposable {
+ 				this.layout(this.layoutService.mainContainerDimension, this.layoutService.mainContainerOffset.quickPickTop);
+ 			}
+ 		}));
+-		this.viewState = this.loadViewState();
+ 	}
+ 
+ 	private registerKeyModsListeners(window: Window, disposables: DisposableStore): void {
+@@ -414,8 +410,7 @@ export class QuickInputController extends Disposable {
+ 					node: headerContainer,
+ 					includeChildren: false
+ 				}
+-			],
+-			this.viewState
++			]
+ 		));
+ 
+ 		// DnD update layout
+@@ -437,11 +432,6 @@ export class QuickInputController extends Disposable {
+ 			}
+ 
+ 			this.updateLayout();
+-
+-			// Save position
+-			if (dndViewState.done) {
+-				this.saveViewState(this.viewState);
+-			}
+ 		}));
+ 
+ 		// Mirror DnD alignment into the stable observable
+@@ -802,6 +792,9 @@ export class QuickInputController extends Disposable {
+ 
+ 		this.overlayLayoutCorrection = undefined;
+ 		ui.container.classList.toggle(QUICK_INPUT_OVERLAY_CLASS, controller.anchorPosition === 'overlay');
++		if (!controller.anchor && controller !== oldController) {
++			this.dndController?.reset();
++		}
+ 		ui.container.style.display = '';
+ 		this.updateLayout();
+ 		this.observeAnchorResize(controller);
+@@ -1232,30 +1225,6 @@ export class QuickInputController extends Disposable {
+ 			}
+ 		}
+ 	}
+-
+-	private loadViewState(): QuickInputViewState | undefined {
+-		try {
+-			const data = JSON.parse(this.storageService.get(VIEWSTATE_STORAGE_KEY, StorageScope.APPLICATION, '{}'));
+-			if (data.top !== undefined || data.left !== undefined) {
+-				return data;
+-			}
+-		} catch { }
+-
+-		return undefined;
+-	}
+-
+-	private saveViewState(viewState: QuickInputViewState | undefined): void {
+-		const isMainWindow = this.layoutService.activeContainer === this.layoutService.mainContainer;
+-		if (!isMainWindow) {
+-			return;
+-		}
+-
+-		if (viewState !== undefined) {
+-			this.storageService.store(VIEWSTATE_STORAGE_KEY, JSON.stringify(viewState), StorageScope.APPLICATION, StorageTarget.MACHINE);
+-		} else {
+-			this.storageService.remove(VIEWSTATE_STORAGE_KEY, StorageScope.APPLICATION);
+-		}
+-	}
+ }
+ 
+ export interface IQuickInputControllerHost extends ILayoutService { }
+@@ -1279,7 +1248,6 @@ class QuickInputDragAndDropController extends Disposable {
+ 		private _container: HTMLElement,
+ 		private readonly _quickInputContainer: HTMLElement,
+ 		private _quickInputDragAreas: { node: HTMLElement; includeChildren: boolean; excludeNodes?: HTMLElement[] }[],
+-		initialViewState: QuickInputViewState | undefined,
+ 		@ILayoutService private readonly _layoutService: ILayoutService,
+ 		@IContextKeyService contextKeyService: IContextKeyService,
+ 		@IConfigurationService private readonly configurationService: IConfigurationService
+@@ -1294,12 +1262,13 @@ class QuickInputDragAndDropController extends Disposable {
+ 		this._controlsOnRight = customWindowControls && (platform === Platform.Windows || platform === Platform.Linux);
+ 		this._registerLayoutListener();
+ 		this.registerMouseListeners();
+-		this.dndViewState.set({ ...initialViewState, done: true }, undefined);
+-		// Initialize alignment from restored state. The exact snap alignment will
+-		// be refined in layoutContainer() once pixel dimensions are available.
+-		if (initialViewState?.top !== undefined && initialViewState?.left !== undefined) {
+-			this._setAlignmentState(undefined);
+-		}
++		this.reset();
++	}
++
++	/** Returns the widget to its default place, centered at the top. */
++	reset(): void {
++		this.dndViewState.set({ top: undefined, left: undefined, done: true }, undefined);
++		this._setAlignmentState('top');
+ 	}
+ 
+ 	reparentUI(container: HTMLElement): void {
+@@ -1377,8 +1346,7 @@ class QuickInputDragAndDropController extends Disposable {
+ 				return;
+ 			}
+ 
+-			this.dndViewState.set({ top: undefined, left: undefined, done: true }, undefined);
+-			this._setAlignmentState('top');
++			this.reset();
+ 		}));
+ 
+ 		// Mouse down
+diff --git a/src/vs/platform/quickinput/test/browser/quickinput.test.ts b/src/vs/platform/quickinput/test/browser/quickinput.test.ts
+index 4f150ea9f05..bfbf5c1fc26 100644
+--- a/src/vs/platform/quickinput/test/browser/quickinput.test.ts
++++ b/src/vs/platform/quickinput/test/browser/quickinput.test.ts
+@@ -40,6 +40,7 @@ import { IAccessibilityService } from '../../../accessibility/common/accessibili
+ import { TestAccessibilityService } from '../../../accessibility/test/common/testAccessibilityService.js';
+ import { IMarkdownRendererService } from '../../../markdown/browser/markdownRenderer.js';
+ import { HoverService } from '../../../hover/browser/hoverService.js';
++import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../storage/common/storage.js';
+ 
+ // Sets up an `onShow` listener to allow us to wait until the quick pick is shown (useful when triggering an `accept()` right after launching a quick pick)
+ // kick this off before you launch the picker and then await the promise returned after you launch the picker.
+@@ -102,6 +103,8 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
+ 		instantiationService.stub(ILayoutService, {
+ 			_serviceBrand: undefined,
+ 			activeContainer: fixture,
++			activeContainerDimension: { width: 1000, height: 500 },
++			activeContainerOffset: { top: 0, quickPickTop: 0 },
+ 			onDidLayoutContainer: Event.None,
+ 			getContainer: () => fixture,
+ 		});
+@@ -228,6 +231,31 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
+ 		}, { checked: ['second'], focused: true, selected: true });
+ 	});
+ 
++	test('opens horizontally centered even when a moved position was stored by an earlier version', () => {
++		const storage = store.add(new InMemoryStorageService());
++		storage.store('workbench.quickInput.viewState', JSON.stringify({ top: 0.03, left: 0.73 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
++		instantiationService.stub(IStorageService, storage);
++		const created = store.add(instantiationService.createInstance(QuickInputController, Reflect.get(controller, 'options')));
++		created.layout({ height: 500, width: 1000 }, 0);
++		const picker = store.add(created.createQuickPick());
++		picker.show();
++		// 600px wide (the maximum) in a 1000px window leaves 200px on each side
++		const widgets = fixture.querySelectorAll<HTMLElement>('.quick-input-widget');
++		assert.strictEqual(widgets[widgets.length - 1].style.left, '200px');
++	});
++
++	test('a position moved while open does not carry over to the next open', () => {
++		controller.layout({ height: 500, width: 1000 }, 0);
++		const first = store.add(controller.createQuickPick());
++		first.show();
++		controller.setAlignment({ top: 0.1, left: 0.8 });
++		const moved = fixture.querySelector<HTMLElement>('.quick-input-widget')!.style.left;
++		first.hide();
++		const second = store.add(controller.createQuickPick());
++		second.show();
++		assert.deepStrictEqual({ moved, reopened: fixture.querySelector<HTMLElement>('.quick-input-widget')!.style.left }, { moved: '500px', reopened: '200px' });
++	});
++
+ 	test('quick widgets retain their content when shown again without disturbing focus on updates', () => {
+ 		const picker = store.add(controller.createQuickWidget());
+ 		const content = mainWindow.document.createElement('input');
 diff --git a/src/vs/platform/webview/common/webviewManagerService.ts b/src/vs/platform/webview/common/webviewManagerService.ts
 index d4f6f72ac37..28fb2eea60f 100644
 --- a/src/vs/platform/webview/common/webviewManagerService.ts
@@ -756,7 +946,7 @@ index 19346c2741b..cec4b6c16d6 100644
  			icon: maximizeIcon,
  			toggled: {
 diff --git a/src/vs/workbench/browser/parts/editor/editor.contribution.ts b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
-index 5a31ed48c37..a88811fe605 100644
+index 5a31ed48c37..8566f433691 100644
 --- a/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 +++ b/src/vs/workbench/browser/parts/editor/editor.contribution.ts
 @@ -3,6 +3,7 @@
@@ -815,7 +1005,7 @@ index 5a31ed48c37..a88811fe605 100644
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: TOGGLE_LOCK_GROUP_COMMAND_ID, title: localize('lockGroup', "Lock Group"), toggled: ActiveEditorGroupLockedContext }, group: '8_group_operations', order: 10, when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorPartModalContext.toNegated()) /* already a primary action for aux windows, not applicable to modal editor */ });
  MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: ConfigureEditorAction.ID, title: localize('configureEditors', "Configure Editors") }, group: '9_configure', order: 10, when: EditorPartModalContext.toNegated() /* not applicable to modal editor */ });
  
-@@ -1258,3 +1267,9 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
+@@ -1258,3 +1267,10 @@ MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
  
  
  registerEditorFontConfigurations(getFontSnippets);
@@ -823,7 +1013,8 @@ index 5a31ed48c37..a88811fe605 100644
 +// Library exposes the same pane-local add action in populated and empty groups.
 +for (const menu of [MenuId.EditorTitle, MenuId.EmptyEditorGroup]) {
 +	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneAdd', title: localize('library.paneAdd', "New chat"), icon: Codicon.add }, group: 'navigation', order: 1, when: ContextKeyExpr.has('config.library.layout') });
-+	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneMore', title: localize('library.paneMore', "Tab actions"), icon: Codicon.chevronDown }, group: 'navigation', order: 1.5, when: ContextKeyExpr.has('config.library.layout') });
++	MenuRegistry.appendMenuItem(menu, { command: { id: '_library.paneMore', title: localize('library.paneMore', "Pane options"), icon: Codicon.ellipsis }, group: 'navigation', order: 1.5, when: ContextKeyExpr.has('config.library.layout') });
++	MenuRegistry.appendMenuItem(menu, { command: { id: CLOSE_EDITORS_AND_GROUP_COMMAND_ID, title: localize('library.closePane', "Close pane"), icon: Codicon.close }, group: 'navigation', order: 1.6, when: ContextKeyExpr.has('config.library.layout') });
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/editor.ts b/src/vs/workbench/browser/parts/editor/editor.ts
 index c6087f21b4d..bc9c4ba409e 100644
@@ -1337,7 +1528,7 @@ index 97b5592d1ff..ff767104121 100644
  				}
  			}
 diff --git a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
-index c8330623fcb..02932a202ac 100644
+index c8330623fcb..cd7dc6a0e1a 100644
 --- a/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
 @@ -9,7 +9,7 @@ import { DataTransfers } from '../../../../base/browser/dnd.js';
@@ -1373,17 +1564,41 @@ index c8330623fcb..02932a202ac 100644
  
  export class EditorCommandsContextActionRunner extends ActionRunner {
  
-@@ -363,6 +371,9 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+@@ -130,6 +138,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+ 	private readonly editorActionsDisposables = this._register(new DisposableStore());
+ 	/** Whether the editor-actions toolbar currently has any actions (drives the layout-actions separator). */
+ 	private editorActionsToolbarHasActions = false;
++	private libraryPaneOverflow: IAction[] = [];
+ 
+ 	protected editorLayoutActionsSeparator: HTMLElement | undefined;
+ 	protected editorLayoutActionsToolbarContainer: HTMLElement | undefined;
+@@ -363,6 +372,9 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
  	}
  
  	private actionViewItemProvider(action: IAction, options: IBaseActionViewItemOptions): IActionViewItem | undefined {
 +		if (action.id === '_library.paneMore') {
-+			return createLibraryPaneMenu(action, this.groupView, this.instantiationService, this.contextMenuService, this.renderDropdownAsChildElement);
++			return createLibraryPaneMenu(action, this.groupView, this.instantiationService, this.contextMenuService, this.renderDropdownAsChildElement, () => this.libraryPaneOverflow);
 +		}
  		const activeEditorPane = this.groupView.activeEditorPane;
  
  		// Check Active Editor
-@@ -600,15 +611,31 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+@@ -403,7 +415,14 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
+ 		this.editorActionsDisposables.add(editorActions.onDidChange(() => this.updateEditorActionsToolbar()));
+ 
+ 		const editorActionsToolbar = assertReturnsDefined(this.editorActionsToolbar);
+-		const { primary, secondary } = this.prepareEditorActions(editorActions.actions);
++		let { primary, secondary } = this.prepareEditorActions(editorActions.actions);
++		this.libraryPaneOverflow = [];
++		if (primary.some(action => action.id === '_library.paneMore')) {
++			const moveToMenu = (action: IAction) => action.id.startsWith('workbench.action.splitEditor') || action.id.startsWith('workbench.action.terminal.');
++			this.libraryPaneOverflow = prepareActions([...primary.filter(moveToMenu), ...secondary]);
++			primary = primary.filter(action => !moveToMenu(action));
++			secondary = [];
++		}
+ 		editorActionsToolbar.setActions(prepareActions(primary), prepareActions(secondary));
+ 		this.editorActionsToolbarHasActions = primary.length > 0 || secondary.length > 0;
+ 
+@@ -600,15 +619,31 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
  			anchor = new StandardMouseEvent(getWindow(node), e);
  		}
  
@@ -1525,7 +1740,7 @@ index 3d6d8ebfc80..a9241585462 100644
 +.library-tabs-overflow:hover { background: var(--vscode-toolbar-hoverBackground); }
 +.library-tabs-overflow:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 diff --git a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-index b67d48d0768..5181b501ff6 100644
+index b67d48d0768..d86d7b227b8 100644
 --- a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 @@ -4,6 +4,10 @@
@@ -1849,7 +2064,7 @@ index b67d48d0768..5181b501ff6 100644
  		else {
  			return {
 -				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID),
-+				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID || action.id === '_library.paneAdd' || action.id === '_library.paneMore' || action.id === TOGGLE_MAXIMIZE_EDITOR_GROUP),
++				primary: this.groupsView.partOptions.alwaysShowEditorActions ? editorActions.primary : editorActions.primary.filter(action => action.id === UNLOCK_GROUP_COMMAND_ID || action.id === '_library.paneAdd' || action.id === '_library.paneMore' || action.id === 'workbench.action.closeEditorsAndGroup' || action.id === TOGGLE_MAXIMIZE_EDITOR_GROUP),
  				secondary: editorActions.secondary
  			};
  		}
@@ -2501,7 +2716,7 @@ index 0b62b5801da..98a44fa2fb0 100644
  		let multipleToastsHeightToGive = Math.round(heightToGive * 0.618);
  
 diff --git a/src/vs/workbench/browser/parts/paneCompositeBar.ts b/src/vs/workbench/browser/parts/paneCompositeBar.ts
-index 83595a02372..be37530b56c 100644
+index 83595a02372..5253e7ca225 100644
 --- a/src/vs/workbench/browser/parts/paneCompositeBar.ts
 +++ b/src/vs/workbench/browser/parts/paneCompositeBar.ts
 @@ -3,6 +3,7 @@
@@ -2512,7 +2727,15 @@ index 83595a02372..be37530b56c 100644
  import { localize } from '../../../nls.js';
  import { ActionsOrientation } from '../../../base/browser/ui/actionbar/actionbar.js';
  import { IActivityService } from '../../services/activity/common/activity.js';
-@@ -96,6 +97,7 @@ export class PaneCompositeBar extends Disposable {
+@@ -30,6 +31,7 @@ import { IAction, Separator, SubmenuAction, toAction } from '../../../base/commo
+ import { StringSHA1 } from '../../../base/common/hash.js';
+ import { GestureEvent } from '../../../base/browser/touch.js';
+ import { IPaneCompositePart } from './paneCompositePart.js';
++import { ICommandService } from '../../../platform/commands/common/commands.js';
+ import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+ import { IViewsService } from '../../services/views/common/viewsService.js';
+ import { RunOnceScheduler } from '../../../base/common/async.js';
+@@ -96,6 +98,7 @@ export class PaneCompositeBar extends Disposable {
  	readonly dndHandler: ICompositeDragAndDrop;
  	private readonly compositeActions = this._register(new DisposableMap<string, { activityAction: ViewContainerActivityAction; pinnedAction: ToggleCompositePinnedAction; badgeAction: ToggleCompositeBadgeAction; dispose: () => void }>());
  
@@ -2520,7 +2743,7 @@ index 83595a02372..be37530b56c 100644
  	private hasExtensionsRegistered: boolean = false;
  	private dimension: Dimension | undefined;
  	private needsSizeRecompute = false;
-@@ -185,7 +187,7 @@ export class PaneCompositeBar extends Disposable {
+@@ -185,7 +188,7 @@ export class PaneCompositeBar extends Disposable {
  
  		// Move View Container
  		const moveActions = [];
@@ -2529,7 +2752,7 @@ index 83595a02372..be37530b56c 100644
  			if (currentLocation !== location) {
  				moveActions.push(this.createMoveAction(viewContainer, location, defaultLocation));
  			}
-@@ -367,6 +369,13 @@ export class PaneCompositeBar extends Disposable {
+@@ -367,6 +370,13 @@ export class PaneCompositeBar extends Disposable {
  				this.compositeBar.pin(viewContainer.id);
  			}
  
@@ -2543,8 +2766,23 @@ index 83595a02372..be37530b56c 100644
  			// Active
  			const visibleViewContainer = this.paneCompositePart.getActivePaneComposite();
  			if (visibleViewContainer?.getId() === viewContainer.id) {
-@@ -831,7 +840,7 @@ class ViewContainerActivityAction extends CompositeBarAction {
+@@ -806,6 +816,7 @@ class ViewContainerActivityAction extends CompositeBarAction {
+ 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
+ 		@IConfigurationService private readonly configurationService: IConfigurationService,
+ 		@IActivityService private readonly activityService: IActivityService,
++		@ICommandService private readonly commandService: ICommandService,
+ 	) {
+ 		super(compositeBarActionItem);
+ 		this.updateActivity();
+@@ -829,9 +840,14 @@ class ViewContainerActivityAction extends CompositeBarAction {
+ 			return; // do not run on right click
+ 		}
  
++		if (this.part === Parts.ACTIVITYBAR_PART && this.compositeBarActionItem.id === 'workbench.view.search' && this.configurationService.getValue<boolean>('library.layout')) {
++			await this.commandService.executeCommand('library.search');
++			return;
++		}
++
  		// prevent accident trigger on a doubleclick (to help nervous people)
  		const now = Date.now();
 -		if (now > this.lastRun /* https://github.com/microsoft/vscode/issues/25830 */ && now - this.lastRun < ViewContainerActivityAction.preventDoubleClickDelay) {

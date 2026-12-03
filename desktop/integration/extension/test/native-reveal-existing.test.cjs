@@ -54,7 +54,7 @@ test('a submitted draft is revealed by native history key while other drafts rem
 });
 test('concurrent opens create only one panel after a shared lookup miss', async () => {
  const src = fs.readFileSync(path.join(__dirname, '../extension.cjs'), 'utf8');
- const start = src.indexOf(' async function open(resource,destination,explicitColumn){');
+ const start = src.indexOf(' async function open(resource,destination,explicitColumn,fromColumn){');
  const end = src.indexOf('\n function connect(', start);
  assert.ok(start >= 0 && end > start);
  let release; const barrier = new Promise(resolve => { release = resolve; });
@@ -74,7 +74,7 @@ test('restored overview and project maps match only their own provider and proje
 });
 test('file opening uses the configured destination only when one is not supplied', async () => {
  const src = fs.readFileSync(path.join(__dirname, '../extension.cjs'), 'utf8');
- const start = src.indexOf(' async function open(resource,destination,explicitColumn){'), end = src.indexOf('\n function connect(', start);
+ const start = src.indexOf(' async function open(resource,destination,explicitColumn,fromColumn){'), end = src.indexOf('\n function connect(', start);
  const calls = [], group = { viewColumn: 1 };
  const folder={uri:{scheme:'file',fsPath:'/tmp',toString:()=> 'file:///tmp'},name:'tmp'};
  const vscode = { FileType:{Directory:2},workspace:{getWorkspaceFolder:()=>folder,fs:{stat:async()=>({type:1})}},window: { tabGroups: { all: [group], activeTabGroup: group } }, Uri: { file: path => ({ path,fsPath:path,scheme:'file' }) }, commands: { executeCommand: async (...args) => { calls.push(args); } } };

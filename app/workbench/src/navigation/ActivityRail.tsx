@@ -1,10 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
-import {Activity,ChevronRight,Files,MessageSquare,Settings,UserRound} from 'lucide-react';
+import {Activity,ChevronRight,Files,ListTodo,Search,MessageSquare,Settings,UserRound} from 'lucide-react';
 import {useWorkbench} from '../state/context';
 import {NotificationBell} from '../notifications/NotificationBell';
 import './activity-rail.css';
 
-const views=[{id:'chats',label:'Chats',Icon:MessageSquare},{id:'files',label:'Explorer',Icon:Files},{id:'live',label:'Live',Icon:Activity}];
+const views=[{id:'chats',label:'Chats',Icon:MessageSquare},{id:'files',label:'Explorer',Icon:Files},{id:'live',label:'Live',Icon:Activity},{id:'search',label:'Search chats',Icon:Search},{id:'tasks',label:'Tasks',Icon:ListTodo}];
 
 export function ActivityRail({mode,sidebar,onSelect}:{mode:string;sidebar:boolean;onSelect:(id:string)=>void}){
  const {open,preferences}=useWorkbench();

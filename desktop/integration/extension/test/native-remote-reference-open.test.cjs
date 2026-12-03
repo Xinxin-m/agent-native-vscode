@@ -6,7 +6,7 @@ function fixture(roots=[],record={file_id:'one',host_id:'cluster',path:'/r/repor
  const api=async(route,body)=>{calls.push([route,body]);if(route.startsWith('/api/files/roots'))return {roots};return {resource:record};};
  const bytes=async route=>{calls.push([route]);return Buffer.from('one');};
  const scope={fileOpens:require('../file-tab.cjs').serializeFileOpens(),revealFileTab:require('../file-tab.cjs').revealFileTab,preferenceWrites:{settled:Promise.resolve()},utilityDestination:require('../panes.cjs').utilityDestination,vscode,path,URLSearchParams,preferences:{maxAutoPanes:3,openDefault:'tab'},targetColumn:()=>2,base:()=> 'http://127.0.0.1:8750',api,remoteProvider:{readFile:bytes},referenceProvider:createProvider(vscode,api,bytes),context:{globalStorageUri:{fsPath:'/fixture'}},randomUUID:()=> 'copy',fs:{stat:async()=>{throw Object.assign(Error('missing'),{code:'ENOENT'})},mkdir:async()=>{},writeFile:async(...args)=>calls.push(['write',...args])},require:()=>({openExternal:async(...args)=>{calls.push(['external',...args]);return true;}})};
- const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn){'),end=source.indexOf('\n function connect(',start);
+ const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn,fromColumn){'),end=source.indexOf('\n function connect(',start);
  vm.runInNewContext(source.slice(start,end)+'\nthis.open=open;',scope);
  return {scope,calls};
 }
@@ -77,4 +77,9 @@ test('an uncovered first-party Workbench file preserves encoded conversation evi
  assert.equal(calls[0][0],'/api/files/roots?host_id=sc');
  assert.deepEqual([calls[1][0],calls[1][1].chat_key],['/api/files/reference','source-chat']);
  assert.equal(calls.find(([action])=>action==='vscode.open')[1].scheme,'library-reference');
+});
+test('an SC file link opened beside the chat is a kept tab, not a preview that replaces another tab',async()=>{
+ const {scope,calls}=fixture([{id:'root',host_id:'cluster',path:'/r'}]);
+ await scope.open({kind:'file',host_id:'cluster',path:'/r/report.html'},'right');
+ assert.equal(calls.find(([command])=>command==='vscode.open')[2].preview,false);
 });

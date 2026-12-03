@@ -33,7 +33,7 @@ async function choosePaneChat(vscode, api, open, storage){
  const items=(state.chats||[]).filter(historyChat).map(chat=>{
   const source=String(chat.source||chat.provider||'').toLowerCase();
   const provider=source==='claude'?'Claude':source==='codex'?'Codex':source;
-  return {label:chat.title||'Untitled conversation',description:[provider,projects.get(assignments[chat.key])].filter(Boolean).join(' · '),detail:[chat.node||chat.host_id,chat.key].filter(Boolean).join(' · '),chat,provider:source};   // the key in the detail line lets a session ID (full or prefix) find the chat
+  return {label:chat.title||'Untitled conversation',description:[provider,projects.get(assignments[chat.key])].filter(Boolean).join(' · '),detail:[chat.model_main,chat.node||chat.host_id,chat.key].filter(Boolean).join(' · '),chat,provider:source};   // the key in the detail line lets a session ID (full or prefix) find the chat
  });
  const options=[{id:'all',label:'All agents',icon:'list-unordered'},{id:'codex',label:'Codex',icon:'code'},{id:'claude',label:'Claude',icon:'comment-discussion'}];
  const saved=storage.get('paneHistoryProvider','all');let provider=options.some(option=>option.id===saved)?saved:'all',saveQueue=Promise.resolve();
@@ -123,11 +123,12 @@ function activate(context){
   await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
   await vscode.commands.executeCommand(development?'workbench.view.explorer':'workbench.view.extension.library');
  }
- async function open(resource,destination,explicitColumn){
-  if(resource?.kind==='file')return fileOpens(()=>openResolved(resource,destination,explicitColumn));
-  return openResolved(resource,destination,explicitColumn);
+ // fromColumn: the pane of the tab that asked (a link in a chat opens beside that chat, not beside the focused pane).
+ async function open(resource,destination,explicitColumn,fromColumn){
+  if(resource?.kind==='file')return fileOpens(()=>openResolved(resource,destination,explicitColumn,fromColumn));
+  return openResolved(resource,destination,explicitColumn,fromColumn);
  }
- async function openResolved(resource,destination,explicitColumn){
+ async function openResolved(resource,destination,explicitColumn,fromColumn){
   if(!resource||typeof resource.kind!=='string')throw Error('Invalid resource');
   await preferenceWrites.settled;
   const utility=utilityDestination(resource.kind,destination,explicitColumn,preferences);
@@ -198,8 +199,8 @@ function activate(context){
     }
     if(await revealFileTab(vscode,uri,api))return;
     await place();
-    if(beside)column=await besideFileColumn(vscode,uri);
-    await vscode.commands.executeCommand('vscode.open',uri,{viewColumn:column,preview:dest!=='tab'});return;
+    if(beside)column=await besideFileColumn(vscode,uri,fromColumn);
+    await vscode.commands.executeCommand('vscode.open',uri,{viewColumn:column,preview:false});return;
    }
    if(typeof resource.path!=='string'||!path.isAbsolute(resource.path)||resource.path.includes('\0'))throw Error('An absolute file path is required');
    const stat=await fs.stat(resource.path);if(!stat.isFile())throw Error('Select a regular file');
@@ -208,10 +209,10 @@ function activate(context){
    const selection=resource.line?{selection:new vscode.Range(Math.max(0,resource.line-1),0,Math.max(0,resource.line-1),0)}:{};
    if(await revealFileTab(vscode,uri,api,selection))return;
    await place();
-   if(beside)column=await besideFileColumn(vscode,uri);
+   if(beside)column=await besideFileColumn(vscode,uri,fromColumn);
    // Adding the first workspace folder can restart the extension host. Open the
    // requested document first so the editor is present when the window restores.
-   await vscode.commands.executeCommand('vscode.open',uri,{viewColumn:column,preview:dest!=='tab',...selection});
+   await vscode.commands.executeCommand('vscode.open',uri,{viewColumn:column,preview:false,...selection});
    await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId,uri);return;
   }
   await place();
@@ -275,6 +276,13 @@ function activate(context){
     if(kind!=='sidebar'||!officialChats.enabled())throw Error('Official recovery is unavailable in this view.');
     return officialChats.recover(m.key);
    }
+   if(m.action==='projectChatGroup'&&kind==='chat'&&typeof m.key==='string'){
+    const state=await api('/api/state');
+    const assignments=state.projects?.assignments||{},id=assignments[m.key];
+    if(!id)return {id:null,chats:[]};
+    const chats=(state.chats||[]).filter(chat=>assignments[chat.key]===id).map(({key,title,root_key,parent_key,source,host_id,execution_host,node,cwd})=>({key,title,root_key,parent_key,source,host_id,execution_host,node,cwd}));
+    return {id,chats};
+   }
    if(m.action==='workspaceRoots')return filesTab.request('/api/files/roots');
    if(m.action==='setWorkspaceChoice'&&chatNavigationViews.has(webview))return workspaceChoice.set(m.choice);
    if(m.action==='tabIdentityReady')return vscode.commands.executeCommand('_library.refreshTabGroups');
@@ -283,7 +291,7 @@ function activate(context){
    if(m.action==='open'){
     const navigateFromUtility=['settings','accounts','notifications','recent','projects'].includes(kind)&&['chat','project-map'].includes(m.resource?.kind);
     const column=navigateFromUtility?await vscode.commands.executeCommand('_library.utilityColumn','pane'):undefined;
-    return open(m.resource,m.destination,column);
+    return open(m.resource,m.destination,column,view.viewColumn);
    }
    if(m.action==='history')return choosePaneChat(vscode,api,async(next,destination,column)=>{
     // A tab with a draft or a running turn keeps it; the chosen chat opens beside it in this pane.
@@ -331,6 +339,7 @@ function activate(context){
   disposables.push((view.onDidChangeViewState||view.onDidChangeVisibility).call(view,()=>void webview.postMessage({type:'visibility',visible:view.visible})));
  }
  context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.navigation',{resolveWebviewView(view){connect(view,'sidebar',null,'sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
+ context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.tasksSidebar',{resolveWebviewView(view){connect(view,'tasks',null,'tasks:sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
  // The secondary side bar (Cmd+L) lists what waits for her and what failed; same cards as the Notifications pane.
  let notificationsView=null;
  context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.notificationsSidebar',{resolveWebviewView(view){notificationsView=view;view.onDidDispose(()=>{if(notificationsView===view)notificationsView=null});connect(view,'notifications',{kind:'notifications',meta:{view:'sidebar'}},'notifications:sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
@@ -390,7 +399,7 @@ function activate(context){
  command('library.arrange',async()=>{const choice=await vscode.window.showQuickPick([{label:'Arrange automatically',command:'library.arrangeAutomatically'},{label:'Split right',command:'workbench.action.newGroupRight'},{label:'Split down',command:'workbench.action.newGroupBelow'},{label:'Stack panes vertically',command:'workbench.action.editorLayoutTwoRows'},{label:'Move whole pane left',command:'workbench.action.moveActiveEditorGroupLeft'},{label:'Move whole pane right',command:'workbench.action.moveActiveEditorGroupRight'},{label:'Move whole pane up',command:'workbench.action.moveActiveEditorGroupUp'},{label:'Move whole pane down',command:'workbench.action.moveActiveEditorGroupDown'}],{title:'Arrange panes',ignoreFocusOut:false});if(!choice)return;await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');return vscode.commands.executeCommand(choice.command||'_library.arrangeEditors',choice.preset);});
  command('library.transferFiles',async request=>{trusted();return require('./transfer-files.cjs').transferFiles(vscode,filesTab,request,async()=>{remoteProvider.refresh();refreshFiles();await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');});});
  command('library.removeWorkspace',uri=>{const folder=(vscode.workspace.workspaceFolders||[]).find(f=>f.uri.toString()===uri);if(folder&&!vscode.workspace.updateWorkspaceFolders(folder.index,1))throw Error('Could not close workspace');});
- command('library.search',()=>{for(const w of views)void w.postMessage({type:'search'});});
+ command('library.search',async()=>{await vscode.commands.executeCommand('library.navigation.focus');for(const w of chatNavigationViews)void w.postMessage({type:'search'});});
  command('library.refresh',require('./history-refresh.cjs').createHistoryRefresh({
   api,
   redraw:()=>{

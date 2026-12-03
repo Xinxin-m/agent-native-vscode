@@ -37,15 +37,16 @@ function layoutRects(layout){
  })(layout.groups,layout.orientation===0,{left:0,right:1000,top:0,bottom:1000});
  return out;
 }
-async function besideFileColumn(vscode,uri){
- const native=await vscode.commands.executeCommand('_library.besideFileColumn',uri).catch(error=>{if(!/command .*not found/i.test(error.message))throw error;});
+// from: the view column of the pane the link was clicked in. Without it the focused pane decides (the core command).
+async function besideFileColumn(vscode,uri,from){
+ const native=from?undefined:await vscode.commands.executeCommand('_library.besideFileColumn',uri).catch(error=>{if(!/command .*not found/i.test(error.message))throw error;});
  if(Number.isInteger(native)&&native>0)return native;
  const groups=vscode.window.tabGroups;
  const shown=groups.all.find(group=>group.tabs?.some(tab=>tab.input?.uri?.toString()===uri.toString()));
  if(shown)return shown.viewColumn;
  if(groups.all.length>1){
   const layout=await vscode.commands.executeCommand('vscode.getEditorLayout');
-  const choice=fileTargetPane(layoutRects(layout),groups.activeTabGroup.viewColumn);
+  const choice=fileTargetPane(layoutRects(layout),from||groups.activeTabGroup.viewColumn);
   if('group' in choice)return choice.group;
  }
  await vscode.commands.executeCommand('workbench.action.newGroupRight');

@@ -177,6 +177,8 @@ def _ssh_probe_error(stderr, host):
         return 'SSH could not verify the execution host key.'
     if 'permission denied (' in detail or 'too many authentication failures' in detail:
         return 'SSH authentication failed for this execution host.'
+    if 'connection refused' in detail:
+        return 'The SC SSH route refused the connection. Retry to check the current allocation.' if host.get('kind') == 'slurm' else 'The execution host refused its SSH connection.'
     if 'timed out' in detail or 'operation timeout' in detail:
         return 'The SSH connection to the execution host timed out.'
     if "can't open file" in detail and 'no such file or directory' in detail:
@@ -191,6 +193,14 @@ def _probe_inventory(host, timeout):
     try:
         argv = host_connector.ssh_command(host, 'inventory')
         result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        transient = ('connection refused', 'connection reset by peer', 'connection closed by remote host',
+                     'operation timed out', 'kex_exchange_identification: read: connection reset')
+        remaining = started + timeout - time.monotonic()
+        if (host.get('kind') == 'slurm' and result.returncode == 255 and
+                any(reason in (result.stderr or '').lower() for reason in transient) and remaining > 1):
+            time.sleep(.25)
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=max(.1, started + timeout - time.monotonic()))
         if result.returncode:
             raise ValueError(_ssh_probe_error(result.stderr, host))
         if len(result.stdout) > 2_000_000:

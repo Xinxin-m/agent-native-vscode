@@ -7,7 +7,7 @@ function route(value,method='GET'){
  if(typeof value!=='string'||!value.startsWith('/api/')||value.includes('#')||value.includes('\\')||value.length>32768)throw Error('Unsupported Library route');
  const pathname=value.split('?')[0];if(!(method==='GET'?read:write).has(pathname))throw Error('Unsupported Library route: '+pathname);return value;
 }
-function request(base,path,body){return new Promise((resolve,reject)=>{
+function requestOnce(base,path,body){return new Promise((resolve,reject)=>{
  let origin,raw;try{origin=endpoint(base);route(path,body===undefined?'GET':'POST');raw=body===undefined?undefined:JSON.stringify(body);if(raw&&Buffer.byteLength(raw)>30*1024*1024)throw Error('Request too large');}catch(e){reject(e);return;}
  const req=http.request(origin+path,{method:raw===undefined?'GET':'POST',headers:raw===undefined?{}:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}},res=>{const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>64*1024*1024)res.destroy(Error('Library response exceeds 64 MB'));else chunks.push(chunk);});res.on('error',reject);res.on('end',()=>{try{let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{data={error:'HTTP '+res.statusCode,code:'not_json'};}if(res.statusCode<200||res.statusCode>=300||data.ok===false||data.error){const e=Error(data.error||'HTTP '+res.statusCode);e.status=res.statusCode;e.data=data;throw e;}resolve(data);}catch(e){reject(e);}});});
  const routePath=path.split('?')[0];
@@ -17,10 +17,18 @@ function request(base,path,body){return new Promise((resolve,reject)=>{
  const timeout=routePath==='/api/hosts/accounts'?150000:remoteOperation?65000:routePath==='/api/files/move'?3600000:routePath==='/api/models/refresh'?750000:routePath==='/api/accounts/login/code'?40000:routePath==='/api/accounts/login'?25000:routePath==='/api/run/recover'?150000:20000;
  req.setTimeout(timeout,()=>req.destroy(Error(raw===undefined?'Library did not answer within 20 seconds.':'Library timed out. Retry keeps the same request ID.')));req.on('error',reject);req.end(raw);
 });}
+async function request(base,path,body){
+ try{return await requestOnce(base,path,body);}catch(error){
+  if(path!=='/api/hosts/probe'||!['ECONNREFUSED','ECONNRESET'].includes(error.code))throw error;
+ }
+ await new Promise(resolve=>setTimeout(resolve,250));
+ return requestOnce(base,path,body);
+}
 function eventParser(receive){const decoder=new StringDecoder('utf8');let buffer='';return chunk=>{buffer+=decoder.write(chunk);if(buffer.length>8*1024*1024)throw Error('Oversized event');let end;while((end=buffer.indexOf('\n\n'))>=0){const record=buffer.slice(0,end);buffer=buffer.slice(end+2);const data=record.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');if(data)receive(JSON.parse(data));}};}
 function subscribe(base,id,after,receive,onEnd){
  const path='/api/run/events?'+new URLSearchParams({id,after:String(after||0)});const parse=eventParser(receive);let closed=false;
  const req=http.get(endpoint(base)+path,res=>{if(res.statusCode!==200){res.resume();onEnd(Error('Event stream HTTP '+res.statusCode));return;}res.on('data',chunk=>{try{parse(chunk);}catch(e){req.destroy(e);}});res.on('end',()=>{if(!closed)onEnd();});res.on('error',e=>{if(!closed)onEnd(e);});});
+ req.setTimeout(25000,()=>req.destroy(Error('Library event stream timed out')));
  req.on('error',e=>{if(!closed)onEnd(e);});return()=>{closed=true;req.destroy();};
 }
 module.exports={endpoint,route,request,eventParser,subscribe};

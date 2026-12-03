@@ -33,11 +33,13 @@ export function relativeTime(value:any,now=Date.now()){
 }
 export const TAB_TITLE_MAX=24;
 export function cutTitle(title:string,max=TAB_TITLE_MAX){const text=String(title||'').replace(/\s+/g,' ').trim();return text.length>max?text.slice(0,max).trimEnd()+'…':text;}
-export type SidebarList='recent'|'starred'|'archive'|'unclassified';
-export const sidebarLists:[SidebarList,string][]=[['recent','Recent'],['starred','Starred'],['archive','Archive'],['unclassified','Unclassified']];
+export type SidebarList='recent'|'flagged'|'archive'|'unclassified';
+export const sidebarLists:[SidebarList,string][]=[['recent','Recent'],['flagged','Flagged'],['archive','Archive'],['unclassified','Unclassified']];
 export function inSidebarList(chat:any,list:string){
- if(list==='starred')return !!chat.starred&&!chat.archived;
+ if(list==='flagged')return !!chat.flagged&&!chat.archived;
  if(list==='archive')return !!chat.archived;
  if(list==='unclassified')return !chat.project_id&&!chat.archived&&!chat.is_child;
  return !chat.archived;
 }
+/** Flagged chats lead the list; each part keeps its incoming order. */
+export function flaggedFirst<T extends {flagged?:boolean}>(chats:T[]):T[]{return [...chats.filter(c=>c.flagged),...chats.filter(c=>!c.flagged)];}

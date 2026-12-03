@@ -95,7 +95,7 @@
       },
       {
         "command": "library.arrange",
-        "title": "Arrange Panes\u2026",
+        "title": "Arrange Panes…",
         "icon": "$(layout)"
       },
       {
@@ -198,6 +198,11 @@
           "id": "library",
           "title": "Chats",
           "icon": "library.svg"
+        },
+        {
+          "id": "library-tasks",
+          "title": "Tasks",
+          "icon": "$(tasklist)"
         }
       ],
       "secondarySidebar": [
@@ -220,6 +225,13 @@
         {
           "id": "library.notificationsSidebar",
           "name": "Notifications",
+          "type": "webview"
+        }
+      ],
+      "library-tasks": [
+        {
+          "id": "library.tasksSidebar",
+          "name": "Tasks",
           "type": "webview"
         }
       ]
@@ -396,52 +408,144 @@
         "viewType": "library.audio",
         "displayName": "Audio Player",
         "selector": [
-          {"filenamePattern": "*.3ga"},
-          {"filenamePattern": "*.8svx"},
-          {"filenamePattern": "*.aac"},
-          {"filenamePattern": "*.ac3"},
-          {"filenamePattern": "*.adts"},
-          {"filenamePattern": "*.aif"},
-          {"filenamePattern": "*.aifc"},
-          {"filenamePattern": "*.aiff"},
-          {"filenamePattern": "*.alac"},
-          {"filenamePattern": "*.amr"},
-          {"filenamePattern": "*.ape"},
-          {"filenamePattern": "*.au"},
-          {"filenamePattern": "*.caf"},
-          {"filenamePattern": "*.dff"},
-          {"filenamePattern": "*.dsf"},
-          {"filenamePattern": "*.dts"},
-          {"filenamePattern": "*.eac3"},
-          {"filenamePattern": "*.flac"},
-          {"filenamePattern": "*.it"},
-          {"filenamePattern": "*.m4a"},
-          {"filenamePattern": "*.m4b"},
-          {"filenamePattern": "*.m4r"},
-          {"filenamePattern": "*.mka"},
-          {"filenamePattern": "*.mlp"},
-          {"filenamePattern": "*.mp2"},
-          {"filenamePattern": "*.mp3"},
-          {"filenamePattern": "*.mpc"},
-          {"filenamePattern": "*.oga"},
-          {"filenamePattern": "*.ogg"},
-          {"filenamePattern": "*.oma"},
-          {"filenamePattern": "*.opus"},
-          {"filenamePattern": "*.ra"},
-          {"filenamePattern": "*.s3m"},
-          {"filenamePattern": "*.shn"},
-          {"filenamePattern": "*.snd"},
-          {"filenamePattern": "*.spx"},
-          {"filenamePattern": "*.tak"},
-          {"filenamePattern": "*.thd"},
-          {"filenamePattern": "*.tta"},
-          {"filenamePattern": "*.voc"},
-          {"filenamePattern": "*.wav"},
-          {"filenamePattern": "*.wave"},
-          {"filenamePattern": "*.weba"},
-          {"filenamePattern": "*.wma"},
-          {"filenamePattern": "*.wv"},
-          {"filenamePattern": "*.xm"}
+          {
+            "filenamePattern": "*.3ga"
+          },
+          {
+            "filenamePattern": "*.8svx"
+          },
+          {
+            "filenamePattern": "*.aac"
+          },
+          {
+            "filenamePattern": "*.ac3"
+          },
+          {
+            "filenamePattern": "*.adts"
+          },
+          {
+            "filenamePattern": "*.aif"
+          },
+          {
+            "filenamePattern": "*.aifc"
+          },
+          {
+            "filenamePattern": "*.aiff"
+          },
+          {
+            "filenamePattern": "*.alac"
+          },
+          {
+            "filenamePattern": "*.amr"
+          },
+          {
+            "filenamePattern": "*.ape"
+          },
+          {
+            "filenamePattern": "*.au"
+          },
+          {
+            "filenamePattern": "*.caf"
+          },
+          {
+            "filenamePattern": "*.dff"
+          },
+          {
+            "filenamePattern": "*.dsf"
+          },
+          {
+            "filenamePattern": "*.dts"
+          },
+          {
+            "filenamePattern": "*.eac3"
+          },
+          {
+            "filenamePattern": "*.flac"
+          },
+          {
+            "filenamePattern": "*.it"
+          },
+          {
+            "filenamePattern": "*.m4a"
+          },
+          {
+            "filenamePattern": "*.m4b"
+          },
+          {
+            "filenamePattern": "*.m4r"
+          },
+          {
+            "filenamePattern": "*.mka"
+          },
+          {
+            "filenamePattern": "*.mlp"
+          },
+          {
+            "filenamePattern": "*.mp2"
+          },
+          {
+            "filenamePattern": "*.mp3"
+          },
+          {
+            "filenamePattern": "*.mpc"
+          },
+          {
+            "filenamePattern": "*.oga"
+          },
+          {
+            "filenamePattern": "*.ogg"
+          },
+          {
+            "filenamePattern": "*.oma"
+          },
+          {
+            "filenamePattern": "*.opus"
+          },
+          {
+            "filenamePattern": "*.ra"
+          },
+          {
+            "filenamePattern": "*.s3m"
+          },
+          {
+            "filenamePattern": "*.shn"
+          },
+          {
+            "filenamePattern": "*.snd"
+          },
+          {
+            "filenamePattern": "*.spx"
+          },
+          {
+            "filenamePattern": "*.tak"
+          },
+          {
+            "filenamePattern": "*.thd"
+          },
+          {
+            "filenamePattern": "*.tta"
+          },
+          {
+            "filenamePattern": "*.voc"
+          },
+          {
+            "filenamePattern": "*.wav"
+          },
+          {
+            "filenamePattern": "*.wave"
+          },
+          {
+            "filenamePattern": "*.weba"
+          },
+          {
+            "filenamePattern": "*.wma"
+          },
+          {
+            "filenamePattern": "*.wv"
+          },
+          {
+            "filenamePattern": "*.xm"
+          }
         ],
         "priority": "default"
       },
@@ -490,6 +594,11 @@
         "command": "workbench.action.terminal.toggleTerminal",
         "key": "ctrl+t",
         "mac": "cmd+t"
+      },
+      {
+        "command": "library.search",
+        "key": "ctrl+shift+g",
+        "mac": "cmd+shift+g"
       },
       {
         "command": "library.toggleNotificationsSidebar",

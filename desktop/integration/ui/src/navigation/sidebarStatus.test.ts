@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {stoppableIdle} from './sessionControl';
-import {rowStatus,relativeTime,cutTitle,inSidebarList,statusWords,matchesSessionId,historyChats} from './chats';
+import {rowStatus,relativeTime,cutTitle,inSidebarList,flaggedFirst,statusWords,matchesSessionId,historyChats} from './chats';
 describe('row status priority',()=>{
  it('failed beats waiting beats working beats new; live idle has no mark',()=>{
   expect(rowStatus('waiting',true)).toBe('waiting');
@@ -41,9 +41,10 @@ describe('title cut',()=>{
  it('keeps 24 characters plus an ellipsis',()=>{expect(cutTitle('x'.repeat(40))).toBe('x'.repeat(24)+'…');expect(cutTitle('short')).toBe('short');expect(cutTitle('y'.repeat(24))).toBe('y'.repeat(24));});
 });
 describe('sidebar list filter',()=>{
- const chats=[{key:'a'},{key:'b',starred:true},{key:'c',archived:true},{key:'d',project_id:'p'},{key:'e',is_child:true}];
+ const chats=[{key:'a'},{key:'b',flagged:true},{key:'c',archived:true},{key:'d',project_id:'p'},{key:'e',is_child:true},{key:'f',flagged:true}];
  const keys=(list:string)=>chats.filter(c=>inSidebarList(c,list)).map(c=>c.key);
- it('lists',()=>{expect(keys('recent')).toEqual(['a','b','d','e']);expect(keys('starred')).toEqual(['b']);expect(keys('archive')).toEqual(['c']);expect(keys('unclassified')).toEqual(['a','b']);});
+ it('lists',()=>{expect(keys('recent')).toEqual(['a','b','d','e','f']);expect(keys('flagged')).toEqual(['b','f']);expect(keys('archive')).toEqual(['c']);expect(keys('unclassified')).toEqual(['a','b','f']);});
+ it('puts flagged chats first and keeps the order within each part',()=>{expect(flaggedFirst(chats.filter(c=>inSidebarList(c,'recent'))).map(c=>c.key)).toEqual(['b','f','a','d','e']);});
 });
 describe('stoppable idle sessions',()=>{
  const base:any={alive:true,live_status:'idle',stop_allowed:true,observed_at:1000};

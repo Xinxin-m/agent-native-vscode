@@ -23,13 +23,13 @@ const dragging:{current:DragItem[]|null}={current:null};
 const announce=(moves:Moved[],touched:string[],deleted:Deleted[]=[])=>window.dispatchEvent(new CustomEvent('library-files-moved',{detail:{moves,touched,deleted}}));
 
 // All workspace roots in one tree. Drag moves files and folders within and across roots and trees; Alt copies.
-export function FileTree({onContext,tab}:{onContext?:any,tab?:Tab}){
+export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,tab?:Tab,startSearching?:boolean}){
  const {hosts,open,preferences}=useWorkbench(),hidden=(path:string)=>!preferences.showHidden&&/(^|\/)\./.test(path);
  const [roots,setRoots]=useState<any[]>([]),[host,setHost]=useState('mac'),[input,setInput]=useState(''),[error,setError]=useState('');
  const [expanded,setExpanded]=useState<Set<string>>(()=>{try{return new Set(JSON.parse(localStorage.getItem(tab?.storageKey||'workbench-file-tree')||'[]'));}catch{return new Set();}});
  const [children,setChildren]=useState<Record<string,{entries:any[],next:string,error:string,busy:boolean}>>({});
  const [selected,setSelected]=useState<string[]>([]),[anchor,setAnchor]=useState(''),[dropKey,setDropKey]=useState(''),[dropBad,setDropBad]=useState(false);
- const [fileSearch,setFileSearch]=useState(''),[searchOpen,setSearchOpen]=useState(false),[results,setResults]=useState<any[]|null>(null),[truncated,setTruncated]=useState(false),[focusRoot,setFocusRoot]=useState('');
+ const [fileSearch,setFileSearch]=useState(''),[searchOpen,setSearchOpen]=useState(startSearching),[results,setResults]=useState<any[]|null>(null),[truncated,setTruncated]=useState(false),[focusRoot,setFocusRoot]=useState('');
  const [ask,setAsk]=useState<Ask|null>(null),[toast,setToast]=useState<{text:string,token?:string,refresh?:string[],recovery?:any[]}|null>(null),[transferring,setTransferring]=useState('');
  const lastMove=useRef<{token:string,refresh:string[],moves:Moved[]}|null>(null),spring=useRef<{key:string,timer:any}|null>(null);
  const createNameId=React.useId();

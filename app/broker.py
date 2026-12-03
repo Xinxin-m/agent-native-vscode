@@ -366,6 +366,22 @@ class HostedProcess:
             os.kill(self.pid, sig)
 
 
+def recorded_plan(entries):
+    """Return the replicated task fields from an authoritative provider plan."""
+    if not isinstance(entries, list):
+        return None
+    tasks = []
+    for index, entry in enumerate(entries[:80]):
+        if not isinstance(entry, dict):
+            continue
+        title = entry.get('step') or entry.get('content')
+        state = str(entry.get('status') or '').replace('_', '').lower()
+        status = {'inprogress': 'doing', 'pending': 'todo', 'completed': 'done'}.get(state)
+        if isinstance(title, str) and title.strip() and status:
+            tasks.append({'id': str(index), 'title': title.strip()[:500], 'status': status})
+    return tasks if tasks or not entries else None
+
+
 class RunStore:
     def __init__(self, root, collect_failure=None):
         self.root = Path(root)
@@ -566,7 +582,9 @@ class RunStore:
             run.update(last_seq=entry['seq'], updated_at=entry['ts'])
             if event == 'delta':
                 run['text'] = run.get('text', '') + str(data.get('text') or '')
-            self._flush(rid, force=event in ('state', 'done', 'failure', 'error', 'steered', 'goal'))
+            elif event == 'task_plan':
+                run['task_plan'] = copy.deepcopy(data['tasks'])
+            self._flush(rid, force=event in ('state', 'done', 'failure', 'error', 'steered', 'goal', 'task_plan'))
             self._changed(rid)
             return copy.deepcopy(entry)
 
@@ -2173,6 +2191,10 @@ class Broker:
                 self.store.emit(rid, 'delta', self._separated(ctrl, {'text': p.get('delta', ''), 'item_id': p.get('itemId')}))
             elif method == 'item/commandExecution/outputDelta':
                 self.store.emit(rid, 'output', p)
+            elif method == 'turn/plan/updated' and p.get('threadId') == run.get('session_id'):
+                tasks = recorded_plan(p.get('plan'))
+                if tasks is not None:
+                    self.store.emit(rid, 'task_plan', {'tasks': tasks})
             elif method == 'turn/diff/updated':
                 self.store.emit(rid, 'file_change', p)
             elif method in ('item/started', 'item/completed'):
@@ -2417,6 +2439,16 @@ class Broker:
             for block in (ev.get('message') or {}).get('content') or []:
                 if isinstance(block, dict) and block.get('type') in ('tool_use', 'tool_result'):
                     paths = ctrl.setdefault('document_edit_paths', {})
+                    if not ev.get('parent_tool_use_id'):
+                        pending_plans = ctrl.setdefault('pending_task_plans', {})
+                        if block['type'] == 'tool_use' and block.get('name') == 'TodoWrite' and block.get('id'):
+                            tasks = recorded_plan((block.get('input') or {}).get('todos'))
+                            if tasks is not None:
+                                pending_plans[block['id']] = tasks
+                        elif block['type'] == 'tool_result':
+                            tasks = pending_plans.pop(block.get('tool_use_id'), None)
+                            if tasks is not None and not block.get('is_error'):
+                                self.store.emit(rid, 'task_plan', {'tasks': tasks})
                     if block['type'] == 'tool_use' and block.get('name') in ('Edit', 'Write', 'MultiEdit'):
                         path = (block.get('input') or {}).get('file_path')
                         if path and block.get('id'):

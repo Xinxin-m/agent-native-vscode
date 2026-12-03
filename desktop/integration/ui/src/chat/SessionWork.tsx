@@ -1,0 +1,71 @@
+import {useRef, useState, type CSSProperties, type ReactNode} from 'react';
+import {ArrowUpRight, Check, Circle, File, X} from 'lucide-react';
+import {taskLabels, taskStatuses, type Task} from './sessionWorkData';
+import './session-work.css';
+
+export type SessionPanelView = 'tasks' | 'files';
+
+export function SessionWork({view, tasks, files, live, loading, close, openFile}: {
+ view: SessionPanelView; tasks: Task[]; files: string[]; live: boolean; loading: boolean;
+ close: () => void; openFile: (path: string) => void;
+}) {
+ return <aside className="session-work" aria-label={view === 'tasks' ? 'Session tasks' : 'Session files'} onKeyDown={e => {
+  if (e.key === 'Escape') { e.stopPropagation(); close(); }
+ }}>
+  <header><strong>{view === 'tasks' ? 'Tasks' : 'Files'}</strong><div className="session-work-actions">
+   <button type="button" title="Close session panel" aria-label="Close session panel" onClick={close}><X size={15}/></button>
+  </div></header>
+  <div className="session-work-scroll">{view === 'tasks' ? (
+   tasks.length ? taskStatuses.map(status => {
+    const group = tasks.filter(task => task.status === status);
+    return group.length > 0 && <section className="session-work-section" key={status}><h3>{status==='doing'&&!live?'Last reported in progress':taskLabels[status]} <span>{group.length}</span></h3>
+     <ul>{group.map(task => <li key={task.id}><TaskCard task={task} live={live}/></li>)}</ul>
+    </section>;
+   }) : <p>{loading ? 'Loading session…' : 'No task plan recorded for this chat.'}</p>
+  ) : files.length ? <ul className="session-work-files">{files.map(path => {
+   const slash = path.lastIndexOf('/');
+   return <li key={path}><button type="button" onClick={() => openFile(path)} title={path}>
+    <File size={14}/><span><strong>{path.slice(slash + 1)}</strong><small dir="ltr">{path.slice(0, slash) || '/'}</small></span><ArrowUpRight size={13}/>
+   </button></li>;
+  })}</ul> : <p>{loading ? 'Loading session…' : 'No created or modified files recorded.'}</p>}</div>
+ </aside>;
+}
+
+export function TaskCard({task, live, children}: {task: Task; live: boolean; children?: ReactNode}) {
+ return <div className="session-task-card" data-state={task.status} data-live={live && task.status === 'doing'}>
+  {task.status === 'done' ? <Check size={13}/> : <Circle size={task.status === 'doing' ? 9 : 12}/>}
+  <div><strong>{task.title}</strong>{children}</div>
+ </div>;
+}
+
+export function SessionWorkLayout({panel, children}: {panel: ReactNode; children: ReactNode}) {
+ const root = useRef<HTMLDivElement>(null);
+ const [width, setWidth] = useState(248);
+ const drag = useRef<{pointer: number; x: number; initial: number} | null>(null);
+ function resize(next: number) {
+  setWidth(Math.max(192, Math.min(next, 420, Math.max(192, (root.current?.clientWidth ?? 450) - 24))));
+ }
+ return <div ref={root} className={'session-work-layout'+(panel ? ' has-panel' : '')} style={{'--session-panel-width':width+'px'} as CSSProperties}>
+  <div className="session-work-main">{children}</div>
+  {panel && <div className="session-work-dock">
+   <div role="separator" aria-label="Resize session panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={192} aria-valuemax={420}
+    tabIndex={0} className="session-work-resize"
+    onPointerDown={e => {
+     if (e.button !== 0) return;
+     drag.current = {pointer:e.pointerId, x:e.clientX, initial:e.currentTarget.parentElement!.getBoundingClientRect().width};
+     e.currentTarget.setPointerCapture(e.pointerId);
+    }}
+    onPointerMove={e => {
+     const start = drag.current;
+     if (start?.pointer === e.pointerId) resize(start.initial + start.x - e.clientX);
+    }}
+    onLostPointerCapture={() => { drag.current = null; }}
+    onKeyDown={e => {
+     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+     e.preventDefault();
+     resize(width + (e.key === 'ArrowLeft' ? 16 : -16));
+    }}/>
+   {panel}
+  </div>}
+ </div>;
+}

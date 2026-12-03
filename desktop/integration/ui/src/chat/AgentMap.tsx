@@ -1,3 +1,5 @@
+import {ProjectWork} from './ProjectWork';
+import {useWorkbench} from '../state/context';
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {ChevronLeft,ExternalLink,MoreHorizontal,X} from 'lucide-react';
@@ -71,7 +73,19 @@ type ChatSlot={lead:React.ReactNode;actions:React.ReactNode;status:React.ReactNo
 export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='popup',prompts,onPrompt}:{sessionKey:string;selected:string;onOpen:(node:any,where:Exclude<OpenWhere,'preview'>)=>void;onClose:()=>void;renderChat?:(resource:any,slot:ChatSlot)=>React.ReactNode;mode?:'popup'|'inline';prompts?:UserPrompt[];onPrompt?:(index:number)=>void}){
  const [tree,setTree]=useState<any>(null),[live,setLive]=useState<any>(null),[runs,setRuns]=useState<any[]>([]),[error,setError]=useState('');
  const [retry,setRetry]=useState(0),[preview,setPreview]=useState<any>(null),[menu,setMenu]=useState<{node:any;x:number;y:number;from:HTMLElement|null}|null>(null),[focusKey,setFocusKey]=useState(selected);
- const [tab,setTab]=useState<'tree'|'prompts'>('tree'),promptList=useRef<HTMLOListElement>(null);
+ const {data,runs:projectRuns}=useWorkbench();
+ const projectAssignments=data?.projects?.assignments||{};
+ const [nativeProject,setNativeProject]=useState<{id:string;chats:any[]}|null>(null);
+ useEffect(()=>{
+  let closed=false;const rpc=(window as any).libraryRpc;
+  setNativeProject(null);
+  if(rpc)void rpc('projectChatGroup',{key:sessionKey}).then((group:any)=>{if(!closed)setNativeProject(group)}).catch(()=>{});
+  return()=>{closed=true};
+ },[sessionKey]);
+ const projectID=nativeProject?.id||projectAssignments[sessionKey];
+ const projectChats=nativeProject?.chats??(projectID?(data?.chats||[]).filter((chat:any)=>projectAssignments[chat.key]===projectID):[]);
+
+ const [tab,setTab]=useState<'tree'|'prompts'|'board'>('tree'),promptList=useRef<HTMLOListElement>(null);
  const titleId=useId(),dialog=useRef<HTMLDivElement>(null),menuRef=useRef<HTMLDivElement>(null),close=useRef(onClose);close.current=onClose;
  const state=useRef({preview,menu});state.current={preview,menu};
  useEffect(()=>{
@@ -163,8 +177,8 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
  const sc:Record<string,number>=tree?.counts?{starting:tree.counts.starting,running:tree.counts.working,waiting:tree.counts.waiting,idle:tree.counts.idle,finished:tree.counts.finished,stopped:tree.counts.stopped,failed:tree.counts.failed,unknown:tree.counts.unknown}:counts;
  const summary=[sc.starting&&sc.starting+' starting',sc.running&&sc.running+' working',sc.waiting&&sc.waiting+' waiting',sc.idle&&sc.idle+' idle',sc.finished&&sc.finished+' finished',sc.stopped&&sc.stopped+' stopped',sc.failed&&sc.failed+' failed',sc.unknown&&sc.unknown+' unknown'].filter(Boolean).join(', ');
  const treeColumn=<div className="agent-map-tree">
-  <header><div>{prompts?<div className="agent-map-tabs" role="tablist" aria-label="Agent tree views"><button type="button" role="tab" id={titleId} aria-selected={tab==='tree'} onClick={()=>setTab('tree')}>Agent tree</button><button type="button" role="tab" aria-selected={tab==='prompts'} onClick={()=>setTab('prompts')}>My prompts</button></div>:<h2 id={titleId}>Agent tree</h2>}<p>{tab==='prompts'?`${prompts?.length||0} ${prompts?.length===1?'prompt':'prompts'} in this chat`:tree?summary||'No agents':'Loading…'}</p></div>{mode==='popup'&&<button type="button" className="agent-map-icon" aria-label="Close agent tree" title="Close (Esc)" onClick={onClose}><X size={16}/></button>}</header>
-  {tab==='prompts'?(prompts?.length?<ol className="agent-map-scroll agent-map-prompts" ref={promptList} aria-label="My prompts">{prompts.map((p,i)=><li key={i}><button type="button" title={p.text.slice(0,600)} onClick={()=>onPrompt?.(i)}><span>{firstLine(p.text,200)}</span>{p.ts&&Date.parse(p.ts)?<small>{new Date(p.ts).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small>:null}</button></li>)}</ol>:<p className="agent-map-note">No prompts in this chat yet.</p>):<>
+  <header><div>{prompts?<div className="agent-map-tabs" role="tablist" aria-label="Agent tree views"><button type="button" role="tab" id={titleId} aria-selected={tab==='tree'} onClick={()=>setTab('tree')}>Agent tree</button><button type="button" role="tab" aria-selected={tab==='prompts'} onClick={()=>setTab('prompts')}>My prompts</button>{projectID&&<button type="button" role="tab" aria-selected={tab==='board'} onClick={()=>{setPreview(null);setTab('board')}}>Project board</button>}</div>:<h2 id={titleId}>Agent tree</h2>}<p>{tab==='prompts'?`${prompts?.length||0} ${prompts?.length===1?'prompt':'prompts'} in this chat`:tree?summary||'No agents':'Loading…'}</p></div>{mode==='popup'&&<button type="button" className="agent-map-icon" aria-label="Close agent tree" title="Close (Esc)" onClick={onClose}><X size={16}/></button>}</header>
+  {tab==='board'?<ProjectWork chats={projectChats} runs={projectRuns||[]} open={node=>onOpen(node,'tab')} initial="board"/>:tab==='prompts'?(prompts?.length?<ol className="agent-map-scroll agent-map-prompts" ref={promptList} aria-label="My prompts">{prompts.map((p,i)=><li key={i}><button type="button" title={p.text.slice(0,600)} onClick={()=>onPrompt?.(i)}><span>{firstLine(p.text,200)}</span>{p.ts&&Date.parse(p.ts)?<small>{new Date(p.ts).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small>:null}</button></li>)}</ol>:<p className="agent-map-note">No prompts in this chat yet.</p>):<>
   {error&&<p role="alert" className="agent-map-note">{error} <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>}
   {!tree&&!error&&<p role="status" className="agent-map-note">Loading agent tree…</p>}
   {tree&&<div className="agent-map-scroll">{items.length?<ul className="agent-map-roots" aria-labelledby={titleId}>{branches(items)}</ul>:<p className="agent-map-note">No explicit agent lineage found.</p>}</div>}
@@ -179,6 +193,6 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
   <button type="button" role="menuitem" onClick={()=>act(menu.node,'tab')}>Open in new tab</button>
   <button type="button" role="menuitem" onClick={()=>act(menu.node,'current')}>Open in current tab</button>
  </div>;
- const content=<div className={'agent-map'+(mode==='inline'?' is-inline':'')+(chat?' has-chat':'')} role={mode==='popup'?'dialog':'region'} aria-modal={mode==='popup'?true:undefined} aria-label="Agent tree" ref={dialog} tabIndex={-1} onPointerDown={mode==='inline'?e=>e.stopPropagation():undefined}>{treeColumn}{chat}{menuNode}</div>;
+ const content=<div className={'agent-map'+(mode==='inline'?' is-inline':'')+(chat?' has-chat':'')+(tab==='board'?' has-project':'')} role={mode==='popup'?'dialog':'region'} aria-modal={mode==='popup'?true:undefined} aria-label="Agent tree" ref={dialog} tabIndex={-1} onPointerDown={mode==='inline'?e=>e.stopPropagation():undefined}>{treeColumn}{chat}{menuNode}</div>;
  return mode==='popup'?createPortal(<div className="agent-map-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}>{content}</div>,document.body):content;
 }

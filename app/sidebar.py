@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, 'data')
 _LOCK = threading.RLock()
 KEY = re.compile(r'^(claude|codex)-[A-Za-z0-9_.-]{1,200}$')
-LISTS = ('recent', 'starred', 'archive', 'unclassified')
+LISTS = ('recent', 'flagged', 'archive', 'unclassified')
 RUN_DONE = {'completed', 'failed', 'interrupted'}
 
 
