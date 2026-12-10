@@ -91,3 +91,28 @@ test('opening a utility from another webview waits for the persisted preference 
  const opened=other({action:'open'});slowSave.resolve();
  assert.equal(await opened,false);await write;slowConfig.resolve();await rail;
 });
+
+test('native pickers cannot block the clipboard or a durable chat send',async()=>{
+ for(const picker of [{action:'history'},{action:'endpoint'},{action:'api',path:'/api/conversation/folder',body:{host_id:'mac'}}]){
+  const selection=deferred(),saved=deferred(),events=[];
+  const dispatch=flow.createDispatcher(async message=>{
+   events.push(message.tag);
+   if(message.tag==='picker')await selection.promise;
+   if(message.tag==='save')await saved.promise;
+   return message.tag;
+  });
+  const choosing=dispatch({...picker,tag:'picker'});
+  await tick();
+  const storage=dispatch({action:'storage',tag:'save'});
+  const send=dispatch({action:'api',path:'/api/runs',body:{message:'follow-up'},tag:'send'});
+  const copy=dispatch({action:'copy',tag:'copy'});
+  await tick();
+  assert.deepEqual([...events].sort(),['copy','picker','save']);
+  assert.equal(await copy,'copy');
+  saved.resolve();
+  assert.deepEqual(await Promise.all([storage,send]),['save','send']);
+  assert.ok(events.indexOf('save')<events.indexOf('send'));
+  selection.resolve();
+  assert.equal(await choosing,'picker');
+ }
+});

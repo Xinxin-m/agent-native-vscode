@@ -15,3 +15,17 @@
 .account-identity .nm{font-size:14px;color:var(--ink)}
 .account-row .account-identity{display:block}.account-row{gap:6px!important}.account-row .account-quotas{margin-top:10px}
 .account-provider>.account-row:last-child{border-bottom:0}
+
+/* Where each account is signed in: one tag per saved place, in the status-mark colours. */
+.place-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.place-tag{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border:1px solid var(--line);border-radius:10px;background:transparent;font-size:11.5px;line-height:18px;color:var(--muted);white-space:nowrap}
+.place-tag>i{width:6px;height:6px;border-radius:50%;flex:none;display:none}
+.place-tag.is-signed-in{color:var(--ink)}.place-tag.is-signed-in>i{display:block;background:var(--status-new)}
+.place-tag.is-active{background:var(--accent);border-color:var(--accent);color:var(--panel)}.place-tag.is-active>i{display:block;background:var(--panel)}
+.place-tag.is-attention{border-color:var(--status-fail);color:var(--status-fail)}.place-tag.is-attention>i{display:block;background:var(--status-fail)}
+.place-tag.is-unchecked{border-style:dashed}
+button.place-tag{cursor:pointer}button.place-tag:hover{background:var(--hover)}button.place-tag:disabled{cursor:default;opacity:.6}
+button.place-tag:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.place-problem{display:flex;align-items:center;gap:8px;margin:10px 0 0;font-size:12.5px;color:var(--ink)}
+.place-problem button{background:var(--rail);padding:4px 9px;font-size:12px}
+.account-login a{align-self:center;font-size:12px}

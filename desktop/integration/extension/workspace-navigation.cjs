@@ -1,12 +1,13 @@
 'use strict';
 
-async function openWorkspaceFolder(vscode,{uri,name}){
- // A first folder can restart this extension host. Select Explorer before requesting the change.
- await vscode.commands.executeCommand('workbench.view.explorer');
- const folders=vscode.workspace.workspaceFolders||[];
- if(!folders.some(folder=>folder.uri.toString()===uri.toString())&&!vscode.workspace.updateWorkspaceFolders(folders.length,0,{uri,name})){
-  throw Error('Could not add workspace');
- }
+async function revealWorkspaceFolder(vscode,api,state,{host_id,path,access}){
+ // Registering a Files root leaves VS Code's existing workspace and chats untouched.
+ const {root}=await api('/api/files/roots',{host_id,path,access});
+ const workspace={id:root.id||root.root_id,host_id,path:root.path,label:root.label||root.path};
+ await state.update('library.pendingWorkspace',workspace);
+ await vscode.commands.executeCommand('workbench.view.extension.library');
+ await vscode.commands.executeCommand('library.navigation.focus');
+ return root;
 }
 
 async function showInitialChats(vscode,state,openWelcome){
@@ -34,4 +35,6 @@ function createWorkspaceChoice(state,publish){
  };
 }
 
-module.exports={openWorkspaceFolder,showInitialChats,createWorkspaceChoice};
+function canBrowseFilesHost(host){return host?.can_browse_files??(host?.configured!==false);}
+
+module.exports={revealWorkspaceFolder,showInitialChats,createWorkspaceChoice,canBrowseFilesHost};

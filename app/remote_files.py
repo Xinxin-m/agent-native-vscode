@@ -369,7 +369,7 @@ def host_config(host_id):
         host = hosts.get_host(host_id)
     except ValueError as exc:
         raise fs.FileError('remote_unsupported',str(exc),501)
-    if not host.get('configured') or not host.get('read_alias'):
+    if not host.get('read_alias'):
         raise fs.FileError('remote_unsupported','This host has no enrolled read-only SSH alias',501)
     return host
 

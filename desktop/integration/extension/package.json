@@ -55,6 +55,11 @@
         "title": "Library: Development Layout"
       },
       {
+        "command": "library.commandCenter",
+        "title": "Library: Command center",
+        "icon": "$(editor-layout)"
+      },
+      {
         "command": "library.settings",
         "title": "Library: Settings",
         "icon": "$(settings-gear)"

@@ -8,6 +8,7 @@ import {parseFileLink} from '../open/links';
 import {refusal,moving,confirmation,parentPath,place,type DragItem,type Target,type Moved,type Deleted} from './fileMoves';
 import type {Resource} from '../state/types';
 import {creationLocation,initialWorkspace} from './fileCreation';
+import {canBrowseFilesHost} from './workspaceScope';
 import {dismissPopover} from './dismissPopover';
 import './file-tree.css';
 
@@ -175,7 +176,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
 
  return <>
   {tab?<div className="file-location"><select aria-label="Workspace" value={tab.root} onChange={e=>{setContextFolder(null);setSelected([]);setFocusRoot(e.target.value==='all'?roots[0]?.id||'':e.target.value);localStorage.setItem('library.files.workspace',e.target.value);tab.choose(e.target.value,e.target.value==='all'?'Files':rootLabel(e.target.value));}}>{!tab.root&&<option value="">Choose a workspace</option>}{roots.map(r=><option key={r.id||r.root_id} value={r.id||r.root_id}>{r.label||r.path}</option>)}<option value="all">All workspaces</option></select></div>:<>
-  <div className="file-location"><select aria-label="File location" value={host} onChange={e=>setHost(e.target.value)}>{hosts.filter(h=>h.configured!==false).map(h=><option key={h.id} value={h.id}>{h.label||h.id}</option>)}</select><button className="icon-button" title="Find filenames" aria-label={searchOpen?'Close filename search':'Find filenames in workspace'} onClick={()=>{setSearchOpen(v=>!v);setFileSearch('');}}><Search size={14}/></button><button className="icon-button" title="Refresh files" aria-label="Refresh files" onClick={refreshAll}><RefreshCw size={14}/></button></div>
+  <div className="file-location"><select aria-label="File location" value={host} onChange={e=>setHost(e.target.value)}>{hosts.filter(canBrowseFilesHost).map(h=><option key={h.id} value={h.id}>{h.label||h.id}</option>)}</select><button className="icon-button" title="Find filenames" aria-label={searchOpen?'Close filename search':'Find filenames in workspace'} onClick={()=>{setSearchOpen(v=>!v);setFileSearch('');}}><Search size={14}/></button><button className="icon-button" title="Refresh files" aria-label="Refresh files" onClick={refreshAll}><RefreshCw size={14}/></button></div>
   <form onSubmit={openPath} className="search-field"><Folder size={14}/><input aria-label="Open file or folder path" placeholder="Add workspace or open file…" value={input} onChange={e=>setInput(e.target.value)}/></form>
   {searchOpen&&<div className="file-breadcrumb"><input autoFocus aria-label="Find filenames in workspace" placeholder={'Find filenames in '+rootLabel(focusRoot)+'…'} value={fileSearch} onChange={e=>setFileSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setSearchOpen(false);setFileSearch('');}}}/></div>}</>}
   {transferring&&<p className="empty-note" role="status">{transferring}</p>}

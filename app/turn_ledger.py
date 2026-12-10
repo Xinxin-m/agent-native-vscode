@@ -42,6 +42,13 @@ def _read(path, stamp):
     return tuple(rows)
 
 
+def enriched_index(index, data_directory):
+    import json_cache
+    labels = json_cache.latest(data_directory / "enrich.json", {})
+    return {key:{**row, "title":labels[key]["title"]} if isinstance(labels.get(key),dict) and labels[key].get("title") else row
+            for key,row in index.items()}
+
+
 def receipt_rows(records, index, host="mac", include_cancelled=False):
     latest = {}
     seen = set()
@@ -67,11 +74,23 @@ def receipt_rows(records, index, host="mac", include_cancelled=False):
             at = record.get("observed_at") or record.get("ts") or ""
             if identity in latest and latest[identity]["updated_at"] > at:
                 continue
+            explicit_title = meta.get("title") or meta.get("task_title")
             latest[identity] = dict(id="observed-"+identity, task_key=key, title=title, status=state,
                 source="turn-review", evidence=item.get("evidence"), session_key=chat_key,
-                thread_id=meta.get("root_key") or chat_key, thread_label=meta.get("title_seed") or meta.get("task_title"),
+                thread_id=meta.get("root_key") or chat_key, thread_label=explicit_title or meta.get("title_seed"),
+                session_title=explicit_title,
                 host_id=host, provider=record["provider"], owner=meta.get("agent_label") or record["provider"],
                 turn_id=record.get("turn_id"), run_id=None, updated_at=at, live=False, availability="recorded")
+            waiting = item.get("waiting_on")
+            scheduled = item.get("scheduled_for")
+            basis = item.get("schedule_evidence")
+            if state not in {"done","cancelled"}:
+                if isinstance(waiting,str) and waiting in {"user","external","agent"}:
+                    latest[identity]["waiting_on"] = waiting
+                if (isinstance(scheduled,str) and "T" in scheduled and _instant(scheduled) is not None
+                        and isinstance(basis,str) and basis.strip()):
+                    latest[identity]["scheduled_for"] = scheduled
+                    latest[identity]["schedule_evidence"] = basis.strip()[:160]
     return [row for row in latest.values() if include_cancelled or row["status"] != "cancelled"]
 
 
@@ -81,7 +100,7 @@ def local_receipts():
 
 
 def entries(index, runs):
-    return receipt_rows(local_receipts(), index)
+    return receipt_rows(local_receipts(), index, include_cancelled=True)
 
 
 def _instant(value):
@@ -157,7 +176,7 @@ def observed_sessions(records_by_host, index, projects, links, now=None):
                 project_id=project, project_label=names.get(project),
                 thread_id=link.get("thread_id") or root,
                 thread_label=link.get("thread_title") or thread_meta.get("title") or thread_meta.get("title_seed") or thread_meta.get("task_title"),
-                session_title=meta.get("title") or meta.get("title_seed") or meta.get("task_title"),
+                session_title=meta.get("title") or meta.get("task_title"),
                 live=False,
             ))
     return sorted(result,key=lambda row:(_instant(row["observed_at"]),row["host_id"],row["session_key"]),reverse=True)
@@ -204,5 +223,5 @@ def thread_links():
 def registered_threads():
     root = Path(os.environ.get("LIBRARY_THREAD_REGISTRY", REGISTRY))
     path = root / "threads.tsv"
-    return [{k: row.get(k, "") for k in ("id","project","title","status","stage","next_action")}
+    return [{k: row.get(k, "") for k in ("id","project","title","status","stage","next_action","touched_at")}
             for row in _read(path, _stamp(path)) if row.get("id")]

@@ -92,6 +92,13 @@ class FlagTests(unittest.TestCase):
         self.assertEqual(self.call('POST', '/api/config', {'sidebar_list': 'flagged'})[0], 200)
         self.assertEqual(self.call('GET', '/api/state')[1]['config']['sidebar_list'], 'flagged')
 
+    def test_saved_remote_control_list_falls_back_to_recent(self):
+        config = json.load(open(self.files['config']))
+        json.dump(dict(config, sidebar_list='remote'), open(self.files['config'], 'w'))
+        self.assertEqual(self.call('GET', '/api/state')[1]['config']['sidebar_list'], 'recent')
+        self.call('POST', '/api/config', {'sidebar_list': 'remote'})
+        self.assertNotEqual(self.call('GET', '/api/state')[1]['config']['sidebar_list'], 'remote')
+
 
 if __name__ == '__main__':
     unittest.main()

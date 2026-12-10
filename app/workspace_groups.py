@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import PurePosixPath
 
+import projects_store
+
 from automation import effective_projects
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +36,20 @@ def refine_workspace_seeds(projects):
             projects['assignments'].pop(key)
 
 
+SCRATCH = (os.path.expanduser('~/Documents/Codex'), '/tmp', '/private/tmp', '/private/var/folders', '/var/folders')
+
+
+def _within(path, root):
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
+def _mapped(host, cwd, projects):
+    """The project whose workspace mapping holds cwd most specifically, else None."""
+    hits = [(len(m['path']), p['id']) for p in projects if not p.get('automation')
+            for m in p.get('workspace_mappings') or [] if m.get('host') in host.split('+') and _within(cwd, m['path'])]
+    return max(hits)[1] if hits else None
+
+
 def seed_projects(index, projects):
     result = effective_projects(index, projects)
     assignments = result.setdefault('assignments', {})
@@ -46,9 +62,15 @@ def seed_projects(index, projects):
         if not cwd or cwd == '/':
             continue
         cwd = str(PurePosixPath(cwd))
+        if any(_within(cwd, root) for root in SCRATCH):
+            continue
         # Full path identity keeps same-named folders separate. Provider is
         # deliberately absent: Claude and Codex share a workspace project.
         host = str(chat.get('node') or 'local')
+        mapped = _mapped(host, cwd, result['projects'])
+        if mapped:
+            assignments[key] = mapped
+            continue
         pid = 'workspace-' + hashlib.sha256((host + '\0' + cwd).encode()).hexdigest()[:16]
         if pid not in by_id:
             name = PurePosixPath(cwd).name or 'Workspace'
@@ -69,13 +91,9 @@ def main():
                 return json.load(fh)
         except FileNotFoundError:
             return default
-    result = seed_projects(load('index', {}), load('projects', {'projects': [], 'assignments': {}}))
-    path = os.path.join(DATA, 'projects.json')
-    with open(path + '.tmp', 'w') as fh:
-        json.dump(result, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(path + '.tmp', path)
+    with projects_store.locked(DATA):
+        result = seed_projects(load('index', {}), load('projects', {'projects': [], 'assignments': {}}))
+        projects_store.save(DATA, result)
 
 
 if __name__ == '__main__':

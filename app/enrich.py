@@ -40,6 +40,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import label_model  # noqa: E402
 import project_suggestions  # noqa: E402
+import projects_store  # noqa: E402
 from automation import automation_kind, effective_projects  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -501,13 +502,14 @@ class Run:
 
     def flush_projects(self):
         if self.placed:
-            fresh = _load(PROJECTS, None) or self.proj
-            for key, pid in self.placed.items():
-                pid_now, manual = current_project(fresh, key)
-                if pid_now is None and not manual:
-                    fresh.setdefault("assignments", {})[key] = pid
-                    (fresh.get("workspace_seeds") or {}).pop(key, None)
-            atomic_json_dump(effective_projects(self.index, fresh), PROJECTS, indent=1)
+            with projects_store.locked(os.path.dirname(PROJECTS)):
+                fresh = _load(PROJECTS, None) or self.proj
+                for key, pid in self.placed.items():
+                    pid_now, manual = current_project(fresh, key)
+                    if pid_now is None and not manual:
+                        fresh.setdefault("assignments", {})[key] = pid
+                        (fresh.get("workspace_seeds") or {}).pop(key, None)
+                projects_store.save(os.path.dirname(PROJECTS), effective_projects(self.index, fresh))
             print(f"placed {len(self.placed)} chats in projects", flush=True)
         if self.suggested or os.path.exists(SUGGESTIONS):
             project_suggestions.merge(SUGGESTIONS, self.index,

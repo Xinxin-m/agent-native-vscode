@@ -8,10 +8,10 @@ const bridge=require('./bridge.cjs');const {tabTitle,tabIcon}=require('./tab-tit
 const {createReadCache,createDispatcher,scopeState}=require('./rpc-flow.cjs');
 const {utilityDestination,targetColumn,resourceKey,besideFileColumn}=require('./panes.cjs');
 const agentTabs=require('./agent-tabs.cjs');
-const {openWorkspaceFolder,showInitialChats,createWorkspaceChoice}=require('./workspace-navigation.cjs');
+const {revealWorkspaceFolder,showInitialChats,createWorkspaceChoice,canBrowseFilesHost}=require('./workspace-navigation.cjs');
 const defaults={theme:'dark',fontSize:14,lineHeight:1.65,readingWidth:780,openDefault:'right',maxAutoPanes:3,defaultProvider:'ask',defaultModels:{},thinking:'collapsed',toolOutput:'folded',composerMax:null,foldComposer:true,sendKey:'enter',whileWorking:'queue',openAtLatest:true,tabGroups:'manual',groupFiles:false,confirmMoves:'some',showHidden:false,liveRefresh:15};
-async function revealExisting(vscode,resource,column){
- try{return await vscode.commands.executeCommand('_library.revealExisting',resource,column);}
+async function revealExisting(vscode,resource,column,background=false){
+ try{return await vscode.commands.executeCommand('_library.revealExisting',resource,column,background);}
  catch(error){if(error?.message === "command '_library.revealExisting' not found")return false;throw error;}
 }
 // A restored tab stays unresolved until shown, so neither the panel map nor revealExisting sees a Sessions tab; match it by title.
@@ -60,10 +60,12 @@ async function choosePaneChat(vscode, api, open, storage){
 }
 // Same rule as the workbench history: no subagent or automation chats.
 function historyChat(chat){return typeof chat.key==='string'&&Boolean(chat.key)&&!chat.automation&&!chat.is_child&&!chat.parent_key&&!chat.parent_agent_id&&!chat.parent_session_id&&(!chat.root_key||chat.root_key===chat.key);}
+function validProjectMapId(id){return typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,512}$/.test(id)&&!id.includes('..');}
 async function chooseProjectMap(vscode, api, open, project, title){
  if(!project){
-  const catalog=await api('/api/project_catalog');
-  const items=(catalog.projects||[]).filter(item=>typeof item.id==='string'&&/^[A-Za-z0-9_.:-]{1,512}$/.test(item.id)&&!item.id.includes('..')).map(item=>({label:item.name||item.id,id:item.id}));
+  const ledger=await api('/api/tasks').catch(()=>({}));
+  const catalog=Array.isArray(ledger.managed_projects)?{projects:ledger.managed_projects}:await api('/api/project_catalog');
+  const items=(catalog.projects||[]).filter(item=>typeof item.id==='string'&&/^[A-Za-z0-9_.:-]{1,512}$/.test(item.id)&&!item.id.includes('..')).map(item=>({label:item.name||item.title||item.id,id:item.id}));
   const selected=await vscode.window.showQuickPick(items,{title:'Open project map',placeHolder:'Search projects'});
   if(!selected)return;
   project=selected.id;title=selected.label;
@@ -93,6 +95,7 @@ function activate(context){
  void require('./interface-scale.cjs').apply(vscode,preferences.fontSize).catch(showError);
  if(['beige','sage'].includes(preferences.theme))void require('./themes.cjs').apply(vscode,preferences.theme).catch(showError);
  const filesTab=require('./files-tab.cjs').create(vscode,{api,backups:vscode.Uri.joinPath(context.globalStorageUri,'file-backups')});
+ let navigationView=null;
  const refreshFiles=()=>{for(const w of fileViews)void w.postMessage({type:'refresh'});};
  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(()=>{for(const w of views)void w.postMessage({type:'refresh'});}));
  context.subscriptions.push(require('./github-accounts.cjs').watch(vscode,()=>{for(const w of views)void w.postMessage({type:'refresh'});}));
@@ -104,15 +107,13 @@ function activate(context){
  context.subscriptions.push(referenceProvider,vscode.workspace.registerFileSystemProvider('library-reference',referenceProvider,{isCaseSensitive:true,isReadonly:true}));
  async function addWorkspace(){
   const hosts=(await api('/api/hosts')).hosts||[];
-  const choice=await vscode.window.showQuickPick([{label:'This Mac',id:'mac'},...hosts.filter(h=>h.id!=='mac'&&h.configured!==false).map(h=>({label:h.label||h.id,description:'Remote files · read-only',id:h.id}))],{title:'Add a workspace to Files'});if(!choice)return;
-  let uri,name,selectedFile;
-  if(choice.id==='mac'){const picked=await vscode.window.showOpenDialog({canSelectFolders:true,canSelectFiles:true,canSelectMany:false,title:'Open a folder or file'});if(!picked?.length)return;const stat=await vscode.workspace.fs.stat(picked[0]);if(stat.type&vscode.FileType.Directory)uri=picked[0];else {selectedFile=picked[0];uri=vscode.Uri.file(path.dirname(selectedFile.fsPath));}name=path.basename(uri.fsPath);}
-  else {const host=hosts.find(h=>h.id===choice.id);const selected=await require('./remote-browser.cjs').browse(vscode,{...host,label:choice.label});if(!selected)return;
-   const root=(await api('/api/files/roots',{host_id:choice.id,path:selected.folder,access:'read'})).root;
-   uri=vscode.Uri.from({scheme:'library-file',authority:root.id,path:'/'});name=(path.posix.basename(root.path)||root.path)+' · '+choice.label;
-   if(selected.file)selectedFile=vscode.Uri.joinPath(uri,path.posix.basename(selected.file));
-  }
-  await openWorkspaceFolder(vscode,{uri,name});
+  const choice=await vscode.window.showQuickPick([{label:'This Mac',id:'mac'},...hosts.filter(h=>h.id!=='mac'&&canBrowseFilesHost(h)).map(h=>({label:h.label||h.id,description:'Remote files · read-only',id:h.id}))],{title:'Add a workspace to Files'});if(!choice)return;
+  let folderPath,selectedFile,remoteFile;
+  if(choice.id==='mac'){const picked=await vscode.window.showOpenDialog({canSelectFolders:true,canSelectFiles:true,canSelectMany:false,title:'Add a folder to Files'});if(!picked?.length)return;const stat=await vscode.workspace.fs.stat(picked[0]);if(stat.type&vscode.FileType.Directory)folderPath=picked[0].fsPath;else {selectedFile=picked[0];folderPath=path.dirname(selectedFile.fsPath);}}
+  else {const host=hosts.find(h=>h.id===choice.id);const selected=await require('./remote-browser.cjs').browse(vscode,{...host,label:choice.label});if(!selected)return;folderPath=selected.folder;remoteFile=selected.file;}
+  const root=await revealWorkspaceFolder(vscode,api,context.globalState,{host_id:choice.id,path:folderPath,access:choice.id==='mac'?'write':'read'});
+  if(remoteFile){const uri=vscode.Uri.from({scheme:'library-file',authority:root.id||root.root_id,path:'/'});selectedFile=vscode.Uri.joinPath(uri,path.posix.basename(remoteFile));}
+  if(navigationView)void navigationView.webview.postMessage({type:'openWorkspace',workspace:{id:root.id||root.root_id,host_id:choice.id,path:root.path,label:root.label||root.path}});
   if(selectedFile)await vscode.commands.executeCommand('vscode.open',selectedFile,{preview:false});
  }
 
@@ -155,7 +156,11 @@ function activate(context){
    }
   }
   if(resource.kind==='files'&&resource.root_id===undefined){const location=await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId);if(vscode.workspace.getConfiguration('library').get('files.tabWorkspace')==='all')location.root_id='all';resource={...resource,...location};}
-  if(resource.kind==='project-map'){if(resource.project_id&&await revealExisting(vscode,resource,explicitColumn))return;await projectMaps.open(resource.project_id,resource.title,explicitColumn);return;}
+  if(resource.kind==='project-map'){
+   if(!resource.project_id||!validProjectMapId(resource.project_id))throw Error('Select a project to open its map.');
+   if(resource.meta?.sessionHistory){await projectMaps.open(resource.project_id,resource.title,explicitColumn);return;}
+   resource={...resource,kind:'project-threads'};
+  }
   const columns=vscode.window.tabGroups.all.map(g=>g.viewColumn),active=vscode.window.tabGroups.activeTabGroup.viewColumn;
   const dest=destination||(resource.kind==='file'?preferences.openDefault:'tab')||'tab';
   const newBrowserWindow=dest==='default-browser-window';
@@ -217,18 +222,21 @@ function activate(context){
   }
   await place();
   if(resource.kind==='url'){
+   if(dest==='system'&&typeof resource.url==='string'&&/^message:\/\/%3C[\w.+%-]+%40[\w.-]+%3E$/i.test(resource.url)){
+    await vscode.env.openExternal(vscode.Uri.parse(resource.url));return;
+   }
    const u=new URL(resource.url);if(!['https:','http:'].includes(u.protocol))throw Error('Unsupported link');
    if(external){await openExternally(vscode.Uri.parse(u.href),u.href);}
    else await vscode.commands.executeCommand('simpleBrowser.show',u.href,{viewColumn:column,preserveFocus:false});return;
   }
-  if(resource.kind==='chat'&&await officialChats.open(resource,explicitColumn))return;
+  if(dest!=='background'&&resource.kind==='chat'&&await officialChats.open(resource,explicitColumn))return;
   if(resource.kind==='chat'&&resource.draftId&&!resource.key&&Object.keys(resource.meta||{}).every(k=>k==='source')&&dest==='tab'&&await vscode.commands.executeCommand('_library.focusUnusedChat',column))return;
   if(utility!==undefined&&await revealExisting(vscode,resource,column))return;
-  const key=resourceKey(resource);if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});panel.reveal(destination||explicitColumn?column:undefined);return;}
-  if(await revealExisting(vscode,resource,destination||explicitColumn?column:undefined))return;
+  const key=resourceKey(resource);if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});if(dest!=='background')panel.reveal(destination||explicitColumn?column:undefined);return;}
+  if(await revealExisting(vscode,resource,destination||explicitColumn?column:undefined,dest==='background'))return;
   if(['sessions','files'].includes(resource.kind)&&await focusTab(vscode,t=>/library\.conversation$/.test(t.input?.viewType||'')&&t.label===resource.title))return;
-  if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});panel.reveal(destination||explicitColumn?column:undefined);return;}
-  const panel=vscode.window.createWebviewPanel('library.conversation',resource.kind==='chat'?tabTitle(resource.title):resource.title||'New chat',column,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]});
+  if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});if(dest!=='background')panel.reveal(destination||explicitColumn?column:undefined);return;}
+  const panel=vscode.window.createWebviewPanel('library.conversation',resource.kind==='chat'?tabTitle(resource.title):resource.title||'New chat',dest==='background'?{viewColumn:column,preserveFocus:true}:column,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]});
   panels.set(key,panel);panel.iconPath=new vscode.ThemeIcon(resource.kind==='chat'?'comment-discussion':resource.kind==='settings'?'settings-gear':resource.kind==='notifications'?'bell':resource.kind==='files'?'folder':'library');
   connect(panel,resource.kind,resource,key);
  }
@@ -247,7 +255,7 @@ function activate(context){
   if(['sidebar','projects','recent'].includes(kind))chatNavigationViews.add(webview);
   const storageKey='draft:'+key;
   let build;try{build=require('./build-info.json')}catch{}
-  const configuration={kind,resource,preferences,build,doubleClickMs,endpoint:vscode.workspace.getConfiguration('library').get('endpoint'),workspaceChoice:workspaceChoice.get(),storage:context.workspaceState.get(storageKey,{})};
+  const configuration={kind,resource,preferences,build,doubleClickMs,endpoint:vscode.workspace.getConfiguration('library').get('endpoint'),workspaceChoice:workspaceChoice.get(),initialWorkspace:kind==='sidebar'?context.globalState.get('library.pendingWorkspace'):undefined,storage:context.workspaceState.get(storageKey,{})};
   webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
   const nonce=randomBytes(24).toString('base64');const media=n=>webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri,'media',n)).with({query:'v='+encodeURIComponent(nonce)}).toString();
   webview.html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data: blob: https:; connect-src 'none';"><link rel="stylesheet" href="${media('main.css')}"></head><body><div id="root"></div><script nonce="${nonce}">window.__LIBRARY_BOOT__=${JSON.stringify(configuration).replace(/</g,'\\u003c')};</script><script nonce="${nonce}" type="module" src="${media('boot.js')}"></script></body></html>`;
@@ -289,11 +297,19 @@ function activate(context){
    if(m.action==='storage'){if(!m.values||typeof m.values!=='object'||JSON.stringify(m.values).length>12000000)throw Error('Draft storage limit exceeded; keep this tab open.');await context.workspaceState.update(storageKey,m.values);return true;}
    if(m.action==='copy'){if(typeof m.text==='string')await vscode.env.clipboard.writeText(m.text);return true;}
    if(m.action==='open'){
+    if(m.destination==='background'&&m.resource?.kind==='chat'){
+     const column=await vscode.commands.executeCommand('_library.utilityColumn','background');
+     return open(m.resource,'background',column);
+    }
     const navigateFromUtility=['command-center','settings','accounts','notifications','recent','projects'].includes(kind)&&['chat','project-map'].includes(m.resource?.kind);
     // Leaving a utility modal disposes its webview panel before the command resolves.
     const fromColumn=navigateFromUtility?undefined:view.viewColumn;
     const column=navigateFromUtility?await vscode.commands.executeCommand('_library.utilityColumn','pane'):undefined;
     return open(m.resource,m.destination,column,fromColumn);
+   }
+   if(m.action==='closeCommandCenter'){
+    if(kind!=='command-center'||panels.get(key)!==view||!view.active)return;
+    return vscode.commands.executeCommand('workbench.action.closeModalEditor');
    }
    if(m.action==='history')return choosePaneChat(vscode,api,async(next,destination,column)=>{
     // A tab with a draft or a running turn keeps it; the chosen chat opens beside it in this pane.
@@ -321,6 +337,7 @@ function activate(context){
    if(m.action==='development')return layout(true);
    if(m.action==='config'){if(kind!=='settings')throw Error('Settings are only available in Settings.');return require('./settings-config.cjs').handle(vscode,m);}
    if(m.action==='advancedEditor'){if(kind!=='settings')throw Error('Editor tools are only available in Settings.');return require('./advanced-editor.cjs').run(vscode,m.tool);}
+   if(m.action==='workspaceShown'){const current=context.globalState.get('library.pendingWorkspace');if(current?.id===m.id)await context.globalState.update('library.pendingWorkspace',undefined);return true;}
    if(m.action==='endpoint'){const value=await vscode.window.showInputBox({title:'Connect to Library',value:base(),prompt:'HTTP loopback address of your existing Library service',validateInput:v=>{try{bridge.endpoint(v)}catch(e){return e.message}}});if(value)await vscode.workspace.getConfiguration('library').update('endpoint',value,vscode.ConfigurationTarget.Global);return true;}
    if(m.action==='subscribe'){
     if(typeof m.runId!=='string'||typeof m.token!=='string'||streams.size>=12)throw Error('Invalid event subscription');
@@ -340,7 +357,7 @@ function activate(context){
   // A background tab or collapsed sidebar stops polling until it is shown again.
   disposables.push((view.onDidChangeViewState||view.onDidChangeVisibility).call(view,()=>void webview.postMessage({type:'visibility',visible:view.visible})));
  }
- context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.navigation',{resolveWebviewView(view){connect(view,'sidebar',null,'sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
+ context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.navigation',{resolveWebviewView(view){navigationView=view;view.onDidDispose(()=>{if(navigationView===view)navigationView=null});connect(view,'sidebar',null,'sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
  context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.tasksSidebar',{resolveWebviewView(view){connect(view,'tasks',null,'tasks:sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
  // The secondary side bar (Cmd+L) lists what waits for her and what failed; same cards as the Notifications pane.
  let notificationsView=null;
@@ -438,6 +455,7 @@ function activate(context){
  command('library.accounts',()=>open({kind:'accounts',title:'Accounts'}));
  // The bell and toast actions share the user's utility destination.
  command('library.notifications',()=>open({kind:'notifications',title:'Notifications'},'tab'));
+ command('library.commandCenter',()=>open({kind:'command-center',title:'Command center'}));
  command('library.settings',()=>open({kind:'settings',title:'Settings'}));command('library.projects',()=>open({kind:'projects',title:'Projects'}));
  command('library.openFiles',async uri=>{const location=uri?await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId,uri):{};return open({kind:'files',title:'Files',...location});});
  if(true){

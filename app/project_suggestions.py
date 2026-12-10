@@ -81,7 +81,8 @@ def listing(data=DATA):
 
 
 def decide(body, data=DATA):
-    from projects import CatalogError, _save
+    from projects import CatalogError
+    import projects_store
     from workspace_groups import mark_manual, preserve_project
     data = Path(data)
     if not isinstance(body, dict) or body.get('action') not in ('accept', 'reject'):
@@ -92,7 +93,7 @@ def decide(body, data=DATA):
     try:
         # Enrichment holds this lock across its read/model/write sequence. Refuse
         # rather than waiting on a model call or overwriting its fresh state.
-        with _LOCK, locked(data, 'refresh.lock', blocking=False), locked(data):
+        with _LOCK, locked(data, 'refresh.lock', blocking=False), locked(data), projects_store.locked(data):
             pending = load(data / 'project_suggestions.json', {})
             row = pending.get(key)
             if not isinstance(row, dict) or row.get('to') != destination:
@@ -102,10 +103,9 @@ def decide(body, data=DATA):
             if body['action'] == 'accept':
                 if not valid(key, row, load(data / 'index.json', {}), projects, rejected):
                     raise CatalogError('The chat or project changed. Refresh the list.')
-                original = json.loads(json.dumps(projects))
                 projects.setdefault('assignments', {})[key] = destination
                 mark_manual(projects, [key]); preserve_project(projects, destination)
-                _save(data, original, projects)
+                projects_store.save(data, projects)
             else:
                 rejected[identity(key, destination)] = dict(row, key=key, rejected_at=dt.datetime.now(dt.timezone.utc).isoformat())
                 save(data / 'project_suggestion_rejections.json', rejected)

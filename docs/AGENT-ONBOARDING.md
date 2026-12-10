@@ -40,7 +40,7 @@ The parse-only command reads the user's native transcript history and updates th
 
 Review the default transcript roots in `data/config.json`. Standard locations are `~/.claude/projects`, `~/.codex/sessions`, and `~/.codex/session_index.jsonl`. Set `claude_bin` or `codex_bin` there if a service cannot locate a CLI. Adapt exclusions, project rules, and context to the new user. Preserve existing curated projects and manual assignments.
 
-The Files sidebar uses registered file roots. Add only folders the user wants this local client to access. For a new chat, select that user's actual working directory in the conversation settings or use the native folder picker. Remote hosts require separate SSH and connector configuration; leave them unconfigured during the first local launch.
+The Files sidebar uses registered file roots. Add only folders the user wants this local client to access. For a new chat, select the working directory in that conversation's settings. Adding a file root does not choose a working directory for existing chats.
 
 ## Connect accounts
 
@@ -52,11 +52,40 @@ Each extra account uses its own Claude or Codex profile directory. Keep these di
 
 Existing sessions resume with their native provider, host, and owner profile. Changing provider or account uses an explicit linked handoff. Unknown quota remains unknown. Confirm a model, account, folder, and location in the composer before any real send. Login and account verification do not require sending a paid chat message.
 
+## Open remote folders
+
+Configure an SSH alias with a verified host key that can run Python 3 on the remote machine. Add it in `app/data/config.json` under `remote_sources`. Give each host a stable ID and display name.
+
+```json
+{
+  "remote_sources": [
+    {"name": "analysis-cluster", "label": "Analysis cluster", "host": "analysis-transfer", "kind": "slurm"}
+  ]
+}
+```
+
+Restart the Library backend when idle, choose the host under **Files**, and enter the remote folder's absolute path. Browse roots need a working read alias. Starting or controlling an agent remotely requires a separately configured execution alias and connector. For Slurm, use a file-transfer alias for browsing and a verified compute-node alias for execution.
+
+## Keep tasks and threads current
+
+Use a project for an ongoing body of work, a thread for an outcome within it, and a task for one verifiable next action. Attach the task to the native chat doing the work. Before creating a new thread, look for its project and any existing thread in **Command Center**.
+
+- In each native chat, update the provider's structured plan or task list as work changes. Keep stable task titles within a turn and put deliverables and blockers in the relevant task. Mark a task done when its result is verified.
+- Library imports recorded plans and task changes on session refresh. The Command Center distinguishes live activity from the last recorded status. Marking a turn finished does not complete its open tasks.
+- Put explicit moves, completions, reopens, and dropped tasks through the Command Center. These decisions are saved independently of transcript indexing and survive a refresh or restart. When evidence conflicts, inspect the linked conversation and recorded decision before moving or completing work.
+- For a local integration, set `LIBRARY_THREAD_REGISTRY` to a registry directory containing `threads.tsv` and `sessions.tsv`, or set `LIBRARY_WORKSPACE_TASK_LOG` to a structured receipt journal. Both are optional. The default receipt file is `app/data/workspace_tasks.jsonl`. Register remote metadata feeds explicitly through `remote_task_observer` and an existing read alias. Leave `triage_path` unset for a read-only feed.
+
+## Execution permissions
+
+Library's **Approve tool requests automatically** control accepts eligible native approval requests in the background. It defaults to on. Set `auto_approve_tools` to `false` in `app/data/config.json` to surface eligible requests. Check `workspace_rules` for a per-folder override and check the provider's own settings, which determine whether it requests approval at all.
+
+The broker uses Claude Code's stream-JSON host permission handler and Codex's app-server. For Codex versions reporting permission profiles, the broker prefers the most permissive allowed built-in profile. Older servers can use their native defaults. For stricter isolation, restrict which profiles the Codex server permits, or run Codex directly with workspace write access and on-request approvals. Use a prompting Claude Code permission mode and keep the operating system or provider guardrails appropriate for your machine. Changing the Library toggle alone does not narrow provider access.
+
 ## Optional setup and development
 
 Read `./install.sh --help` before installing session hooks, an agent skill, or a login service. These actions change the user's native client configuration. Verify the installed refresh path stays parse-only unless the user opts into model labeling. Service installation is optional; `./run.sh` works directly from a terminal.
 
-For optional account pooling and reusable report or slide skills, follow the [account setup](../README.md#connect-claude-and-codex-accounts) and [skills](../README.md#skills) sections. Install only the integrations and skills the user chooses, and leave existing skill folders in place.
+For optional account pooling, configure your own CCS or codex-lb installation and enable `auto_switch.pools` in local configuration. Install only the [reusable skills](../skills/writing-guidelines/SKILL.md) the user chooses, and leave existing skill folders in place.
 
 Rebuild the frontend only when source changes require it:
 
@@ -83,7 +112,7 @@ The first import groups unassigned human conversations by working directory with
 
 For optional semantic grouping, explain that labels and short chat excerpts are sent through the user's configured provider CLI. Ask whether they want to spend that provider allowance. If they opt in, configure the available bulk/reasoning models, set `enable_model_labeling: true`, run `python3 pipeline.py`, then use `python3 classify.py --refine-workspaces` to refine untouched workspace seeds. Keep the user's manual placements intact. Do not use `--all` to reset their taxonomy.
 
-`./run.sh` also starts the bundled read-only project-map companion. A direct backend service launch may require `python3 start_project_map.py`. Open a project map and check it reflects local conversations and recorded relationships. Do not describe inferred workspace membership as a proven dependency. General editable task dependency graphs remain future work.
+`./run.sh` also starts the bundled read-only project-map companion. A direct backend service launch may require `python3 start_project_map.py`. Open a project map and check it reflects local conversations and recorded relationships. See [the task workflow](#keep-tasks-and-threads-current) for editable Command Center state.
 
 ## Supported integrations and completion report
 

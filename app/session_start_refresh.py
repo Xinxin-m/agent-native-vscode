@@ -2,8 +2,8 @@
 """Hook entry point: refresh the library when a chat starts, replies, or ends.
 
 Wired into both clients by install.sh (~/.claude/settings.json SessionStart and
-SessionEnd, ~/.codex/hooks.json SessionStart, Stop and SessionEnd). Codex fires
-Stop after every reply. All the work -- and every knob --
+Stop and SessionEnd, ~/.codex/hooks.json SessionStart, Stop and SessionEnd).
+Stop fires after replies. All the work -- and every knob --
 lives in pipeline.py; this file exists only to be a stable path in those config
 files, to read the hook event on stdin, and to never fail loudly.
 

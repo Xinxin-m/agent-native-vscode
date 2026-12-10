@@ -27,6 +27,12 @@ test('bridge permits the account login code submission only as a write',()=>{
  assert.throws(()=>bridge.route('/api/accounts/login/code'));
 });
 
+test('calendar feed is a read-only API route',()=>{
+ assert.equal(bridge.route('/api/calendar?date=2026-12-06'),'/api/calendar?date=2026-12-06');
+ assert.throws(()=>bridge.route('/api/calendar','POST'));
+ assert.throws(()=>bridge.route('/api/calendar/refresh'));
+});
+
 test('remote model discovery is an explicit metadata request',()=>{assert.equal(bridge.route('/api/models/discover','POST'),'/api/models/discover');assert.throws(()=>bridge.route('/api/models/discover'));assert.throws(()=>bridge.route('/api/models/discover/extra','POST'));});
 
 test('model update check is a write route with a long timeout for CLI installs',()=>{assert.equal(bridge.route('/api/models/refresh','POST'),'/api/models/refresh');assert.throws(()=>bridge.route('/api/models/refresh'));assert.match(require('node:fs').readFileSync(require.resolve('../bridge.cjs'),'utf8'),/'\/api\/models\/refresh'\?750000/);});

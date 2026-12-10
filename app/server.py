@@ -19,7 +19,8 @@ Endpoints
   POST /api/send              {key, message, model?, effort?} resume via claude/codex CLI
   POST /api/open              {path} open file in editor
 """
-import gzip, hashlib, json, mimetypes, os, re, shutil, stat, subprocess, sys, threading, time, urllib.parse
+import gzip, hashlib, json, mimetypes, os, re, shutil, stat, subprocess, sys, threading, time, urllib.parse, urllib.request
+from pathlib import Path
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,6 +29,7 @@ import clis  # noqa: E402  (the CLIs are invisible to a service's minimal PATH)
 from automation import automation_kind, effective_projects
 from enrich import conversation_title, display_title
 import json_cache
+import projects_store
 import notices
 import sidebar
 
@@ -68,6 +70,10 @@ def jload(name, default):
 
 
 def jsave(name, obj):
+    if name == "projects":
+        with projects_store.locked(DATA):
+            projects_store.save(DATA, obj)
+        return
     tmp = FILES[name] + ".tmp"
     json.dump(obj, open(tmp, "w"), ensure_ascii=False, indent=1)
     os.replace(tmp, FILES[name])
@@ -258,6 +264,18 @@ def build_state():
         from session_lineage import effective_assignments
         project_state["assignments"] = effective_assignments(index, project_state["assignments"])
         from projects import display_state
+        from task_management import CURATION, Management
+        if CURATION.is_file() and os.path.realpath(DATA) == os.path.realpath(os.path.join(HERE, 'data')):
+            # Keep the original folder assignments as provenance while exposing only
+            # the workspace's active project identities to Library clients.
+            managed = Management(Path(DATA)/'task-management.json').project({}, project_state)
+            original = {row['id']: row for row in project_state['projects']}
+            ids = {row['id'] for row in managed['managed_projects']}
+            aliases = managed['project_aliases']
+            stored = project_state['assignments']
+            canonical = {key: aliases.get(pid, pid) for key, pid in stored.items() if aliases.get(pid, pid) in ids}
+            project_state = {**project_state, 'projects': [{**original.get(row['id'], {}), **row, 'pinned': True}
+                             for row in managed['managed_projects']], 'assignments': canonical}
         project_state = display_state(index, project_state, flags, cfg)
         sidebar.annotate(chats, DATA, project_state["assignments"], jload("views", {}))
         return {
@@ -284,8 +302,10 @@ def build_state():
 
 
 def _state_signature():
+    from task_management import CURATION
+    workspace_inputs = [CURATION, Path(DATA)/'task-management.json', Path(HERE).parent/'orchestrator-dashboard/goals/registry/projects.tsv']
     sig = []
-    for path in [FILES[n] for n in ("index", "enrich", "projects", "flags", "views", "seen", "live", "config", "visible_agent_sessions")] + [CODEX_MODELS_CACHE]:
+    for path in [FILES[n] for n in ("index", "enrich", "projects", "flags", "views", "seen", "live", "config", "visible_agent_sessions")] + [CODEX_MODELS_CACHE, *workspace_inputs]:
         try:
             st = os.stat(path)
             sig.append((path, st.st_mtime_ns, st.st_size, st.st_ino))
@@ -635,10 +655,11 @@ def delete_chat(key):
             if key in d:
                 d.pop(key)
                 jsave(name, d)
-        proj = jload("projects", default_projects())
-        if key in proj["assignments"]:
-            proj["assignments"].pop(key)
-            jsave("projects", proj)
+        with projects_store.locked(DATA):
+            proj = jload("projects", default_projects())
+            if key in proj["assignments"]:
+                proj["assignments"].pop(key)
+                projects_store.save(DATA, proj)
         flags = jload("flags", default_flags())
         changed = False
         for name in ("archived", FLAGGED):
@@ -672,6 +693,107 @@ def open_in_editor(path):
 
 
 # ---------------------------------------------------------------- HTTP
+def calendar_day(date):
+    """Read one day from the personal dashboard's merged calendar feed."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+        raise ValueError("Enter a calendar date as YYYY-MM-DD.")
+    from datetime import datetime, date as calendar_date, time, timedelta, timezone
+    selected = datetime.strptime(date, "%Y-%m-%d").date()
+
+    # The feed compares date prefixes in each event's source timezone. Read a
+    # one-day buffer, then project the events that overlap this Mac-local day.
+    # This retains meetings crossing midnight without showing adjacent-day
+    # events; all-day end dates are exclusive, as in the calendar providers.
+    local_start = datetime.combine(selected, time.min).astimezone().astimezone(timezone.utc)
+    local_end = datetime.combine(selected + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
+
+    def overlaps_day(event):
+        start = str(event.get("start") or "")
+        end = str(event.get("end") or "")
+        if event.get("all_day"):
+            try:
+                start_date = calendar_date.fromisoformat(start[:10])
+                end_date = calendar_date.fromisoformat(end[:10])
+                return start_date <= selected < end_date
+            except ValueError:
+                return False
+        try:
+            start_at = datetime.fromisoformat(start)
+            end_at = datetime.fromisoformat(end)
+            if start_at.tzinfo is None:
+                start_at = start_at.astimezone()
+            if end_at.tzinfo is None:
+                end_at = end_at.astimezone()
+            return start_at.astimezone(timezone.utc) < local_end and end_at.astimezone(timezone.utc) > local_start
+        except ValueError:
+            return False
+
+    def fetch(path):
+        request = urllib.request.Request(
+            "http://127.0.0.1:8786" + path,
+            headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=4) as response:
+            raw = response.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024:
+            raise ValueError("Calendar response is too large.")
+        return json.loads(raw)
+
+    query = urllib.parse.urlencode({"from": (selected - timedelta(days=1)).isoformat(),
+                                    "to": (selected + timedelta(days=1)).isoformat()})
+    feed, calendars, status = (fetch("/api/events?" + query),
+                               fetch("/api/calendars"),
+                               fetch("/api/status"))
+    calendar_by_source = {}
+    for row in calendars if isinstance(calendars, list) else []:
+        calendar_by_source.setdefault(row.get("source_id"), row)
+    events = []
+    for event in feed.get("events", []):
+        if not overlaps_day(event):
+            continue
+        source_id = str(event.get("source_id") or "")
+        source = calendar_by_source.get(source_id, {})
+        copies = []
+        for copy in event.get("also_on", []):
+            copy_source = calendar_by_source.get(copy.get("source_id"), {})
+            copies.append({"source_id": str(copy.get("source_id") or ""),
+                           "calendar_name": str(copy.get("calendar_name") or copy_source.get("calendar_name") or "")[:120]})
+        events.append({
+            "uid": str(event.get("uid") or ""),
+            "title": str(event.get("title") or "Untitled event")[:300],
+            "start": str(event.get("start") or ""),
+            "end": str(event.get("end") or ""),
+            "all_day": bool(event.get("all_day")),
+            "source_id": source_id,
+            "source_label": str(source.get("source_label") or source_id)[:80],
+            "calendar_name": str(event.get("calendar_name") or "")[:120],
+            "location": str(event.get("location") or "")[:300],
+            "join_url": (str(event.get("join_url") or "")[:1000]
+                         if str(event.get("join_url") or "").startswith("https://") else ""),
+            "also_on": copies,
+        })
+    sources = []
+    for source_id, state in (status.get("sources") or {}).items():
+        source = calendar_by_source.get(source_id, {})
+        sources.append({"id": str(source_id),
+                        "label": str(source.get("source_label") or source_id)[:80],
+                        "color": str(source.get("color") or "")[:20],
+                        "ok": bool(state.get("ok")),
+                        "fetched_at": state.get("fetched_at"),
+                        "error": "Calendar source unavailable" if state.get("error") else None})
+    window = feed.get("window") or {}
+    partial = bool(window) and (
+        str(window.get("from") or "9999")[:10] > date or
+        str(window.get("to") or "0000")[:10] < date)
+    return {"events": events, "sources": sources,
+            "generated_at": feed.get("generated_at"),
+            "partial": partial,
+            "window": feed.get("window"),
+            "errors": [{"source_id": str(item.get("source_id") or ""),
+                        "error": "Calendar source unavailable"}
+                       for item in feed.get("errors", [])]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -778,6 +900,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json({"ok": False, "error": "Library state could not be built: " + _STATE_ERROR.get("message", "unknown error")}, 500)
             return self._send_state(state)
+        if u.path == "/api/calendar":
+            date = (q.get("date") or [""])[0]
+            try:
+                return self._json(calendar_day(date))
+            except ValueError as error:
+                return self._json({"error": str(error)}, 400)
+            except (OSError, TimeoutError, json.JSONDecodeError):
+                return self._json({"error": "Calendar information is temporarily unavailable."}, 503)
         if u.path == "/api/revision":
             return self._json(revision_payload())
         if u.path == "/api/history_refresh":
@@ -879,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("project id is required")
             if act == "reorder" and (not isinstance(body.get("order"), list) or not all(isinstance(v, str) for v in body["order"])):
                 raise ValueError("project order must be a list of ids")
-            with LOCK:
+            with LOCK, projects_store.locked(DATA):
                 proj = jload("projects", default_projects())
                 act = body.get("action")
                 if act == "create":
@@ -915,11 +1045,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif act == "reorder":
                     order = {pid: i for i, pid in enumerate(body["order"])}
                     proj["projects"].sort(key=lambda x: order.get(x["id"], 999))
-                jsave("projects", proj)
+                projects_store.save(DATA, proj)
             return self._json({"ok": True, **({"id": pid} if act == "create" else {}), "projects": effective_projects(jload("index", {}), jload("projects", default_projects()))})
 
         if p == "/api/assign":
-            with LOCK:
+            with LOCK, projects_store.locked(DATA):
                 proj = jload("projects", default_projects())
                 keys = body.get("keys") or [body.get("key")]
                 keys = [key for key in keys if isinstance(key, str)]
@@ -932,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
                         proj["assignments"][key] = body["project"]
                     else:
                         proj["assignments"].pop(key, None)
-                jsave("projects", proj)
+                projects_store.save(DATA, proj)
             return self._json({"ok": True})
 
         if p == "/api/chat_state":

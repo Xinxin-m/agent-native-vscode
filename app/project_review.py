@@ -110,7 +110,7 @@ def main():
         return json.loads(path.read_text()) if path.exists() else default
     result=audit(load('index',{}),load('enrich',{}),load('projects',{'projects':[],'assignments':{}}),load('config',{}),previous=load('classification-review',{}),flags=load('chat_flags',{}))
     path=args.data/'classification-review.json'
-    from classify import atomic_json_dump
+    from indexer import atomic_json_dump
     atomic_json_dump(result,str(path),indent=1)
     print(f"Taxonomy review: {result['review_count']} chats; {result['recent_roots_14d']} recently active roots; no assignments changed")
 

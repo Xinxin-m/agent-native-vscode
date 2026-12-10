@@ -263,7 +263,37 @@ def _post_run(req, query, body):
     return {"started": True, **status()}
 
 
-ROUTES = {("GET", "/api/remote_sync"): _get,
+# A visible cluster chat can request an early mirror pass. The normal schedule
+# remains in charge when no one is looking at a cluster chat.
+_activity_lock = threading.Lock()
+_last_activity = None
+_ACTIVITY_INTERVAL = 60
+
+
+def _post_activity(req, query, body):
+    origin = req.headers.get("Origin", "") if req is not None else ""
+    host = req.headers.get("Host", "") if req is not None else ""
+    if origin and origin not in ("http://" + host, "https://" + host):
+        return {"error": "Cross-origin history refresh rejected"}, 403
+    host_id = body.get("host_id") if isinstance(body, dict) else None
+    if not host_id or not isinstance(host_id, str):
+        return {"error": "Select a configured history source"}, 400
+    global _last_activity
+    with _activity_lock:
+        clock = time.monotonic()
+        if _last_activity is not None and clock - _last_activity < _ACTIVITY_INTERVAL:
+            return {"started": False}
+        current = status()
+        source = next((source for source in current["sources"] if source["name"] == host_id), None)
+        if not source or current["running"] or time.time() - (source.get("last_ok") or 0) < _ACTIVITY_INTERVAL:
+            return {"started": False}
+        _last_activity = clock
+        threading.Thread(target=sync, daemon=True).start()
+    return {"started": True}
+
+
+ROUTES = {("POST", "/api/remote_sync/activity"): _post_activity,
+          ("GET", "/api/remote_sync"): _get,
           ("POST", "/api/remote_sync/run"): _post_run}
 BACKGROUND = [(sync, int(_config().get("remote_sync_s", 600)))]
 

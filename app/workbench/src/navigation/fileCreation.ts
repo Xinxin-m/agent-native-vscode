@@ -9,3 +9,7 @@ export function creationLocation(roots:any[],rows:any[],selected:string[],single
 export function initialWorkspace(roots:any[],preferred=''){
  return roots.find(r=>(r.id||r.root_id)===preferred)||roots[0];
 }
+
+export function browsableHosts(hosts:any[]){
+ return hosts.filter(host=>host.can_browse_files??host.configured!==false);
+}

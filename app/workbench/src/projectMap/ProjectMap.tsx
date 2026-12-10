@@ -4,7 +4,16 @@ import type {Resource} from '../state/types';
 import {PROJECT_MAP_ORIGIN,projectMapMessage,projectMapUrl} from './bridge';
 import './project-map.css';
 
-export function ProjectMap({resource,panelApi}:{resource:Resource;panelApi:any}){
+import {CommandCenter} from '../navigation/CommandCenter';
+
+export function ProjectMap(props:{resource:Resource;panelApi:any}){
+ const [history,setHistory]=useState(false);
+ return <section className="project-ledger-map">
+  <nav aria-label="Project map view">{['Threads','Session history'].map((label,i)=><button key={label} type="button" aria-pressed={history===Boolean(i)} onClick={()=>setHistory(Boolean(i))}>{label}</button>)}</nav>
+  {history?<SessionHistory {...props}/>:<CommandCenter mapProject={props.resource.projectId}/>}
+ </section>;
+}
+function SessionHistory({resource,panelApi}:{resource:Resource;panelApi:any}){
  const {data,open,preferences}=useWorkbench();const frame=useRef<HTMLIFrameElement>(null);const [ready,setReady]=useState(false),[slow,setSlow]=useState(false),[attempt,setAttempt]=useState(0);
  const theme=preferences.theme==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):preferences.theme;
  // Theme changes travel over the bridge, retaining the map's camera and panels.

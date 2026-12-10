@@ -125,3 +125,31 @@
 .sidebar .projects-label .section-heading{font-size:12px;font-weight:600;color:var(--muted);padding:2px 0}
 .sidebar .projects-label .section-heading:hover{color:var(--ink)}
 .sidebar .projects-label~.search-field{margin-bottom:6px}
+/* Sections (2026-12-04): Projects, Remote Control and the chat list share one header: chevron, label, count, actions on hover. */
+.sidebar .section-header{display:flex;align-items:center;gap:0;height:30px;margin-top:8px;padding:0}
+.sidebar .section-header .section-fold{display:grid;place-items:center;flex:none;width:28px;height:30px;padding:0;color:var(--muted);border-radius:var(--r-s,6px)}
+.sidebar .section-header .section-heading{min-width:0;padding:2px 0;font-size:12px;font-weight:600;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar .section-header :is(.section-fold,.section-heading):hover{color:var(--ink)}
+.sidebar .section-header :is(.section-fold,.section-heading):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sidebar .section-header .section-count{margin-left:6px;font-size:12px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.sidebar .section-header .section-actions-hover{margin-left:auto;opacity:0}
+.sidebar .section-header:is(:hover,:focus-within) .section-actions-hover,.sidebar .section-actions-hover:has([aria-expanded=true]){opacity:1}
+@media(hover:none){.sidebar .section-header .section-actions-hover{opacity:1}}
+/* Inside the scroll column each header sticks at the top while its section scrolls, and waits at the bottom while it is below, so every header stays in reach. */
+.sidebar .sidebar-scroll>.section-header{position:sticky;z-index:3;background:var(--rail)}
+.sidebar .sidebar-scroll>.remote-header{top:0;bottom:30px}
+.sidebar .sidebar-scroll>.list-label{top:30px;bottom:0}
+.sidebar .remote-control-row>.chat-row{padding-right:62px}
+.sidebar .remote-control-row .remote-switch{position:absolute;top:50%;right:4px;margin-top:-8px}
+.sidebar .remote-control-row .remote-open{position:absolute;top:50%;right:36px;width:24px;height:24px;margin-top:-12px;opacity:0}
+.sidebar .remote-control-row:is(:hover,:focus-within) .remote-open{opacity:1}
+@media(hover:none){.sidebar .remote-control-row .remote-open{opacity:1}}
+.sidebar .chat-row .chat-text small.remote-tags{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden}
+.sidebar .remote-tag{flex:none;max-width:9rem;padding:0 5px;border-radius:4px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-size:11px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar .remote-tag.remote-account{flex:0 1 auto;min-width:0;max-width:none}
+.sidebar .remote-tag.is-failed{color:var(--status-fail)}
+.sidebar .remote-place-line{margin:2px 0 6px 28px;font-size:11.5px;color:var(--muted)}
+.sidebar .remote-place-line .text-button{padding:0;font-size:inherit}
+.sidebar .remote-picker{width:260px;padding:6px}
+.sidebar .remote-picker .search-field{margin:0 0 4px}
+.sidebar .remote-picker .move-list button{display:flex;width:100%;height:auto;min-height:30px;padding:4px 8px;text-align:left}

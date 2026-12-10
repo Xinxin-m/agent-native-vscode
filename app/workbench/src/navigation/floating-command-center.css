@@ -1,0 +1,7 @@
+.cc-float{position:fixed;inset-block-start:calc(env(safe-area-inset-top,0px) + 52px);inset-inline-end:max(12px,env(safe-area-inset-right,0px));z-index:90;display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:10px;color:var(--accent);background:var(--panel);box-shadow:0 2px 7px #0002;touch-action:manipulation}
+.cc-float[hidden]{display:none}
+.cc-float:hover{background:var(--accent-soft)}
+.cc-float:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cc-dialog.cc-workspace-dialog{width:min(1080px,calc(100vw - 56px));height:min(690px,calc(100dvh - 80px))}
+@media(max-width:650px){.cc-float{width:42px;height:42px;inset-inline-end:max(8px,env(safe-area-inset-right,0px))}.cc-dialog.cc-workspace-dialog{max-width:100vw;max-height:100dvh;width:100vw;height:100dvh}}
+.chat-quiet-tools.cc-float-clearance{padding-inline-end:58px}

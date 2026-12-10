@@ -15,3 +15,8 @@ html,body,#root{height:100%;margin:0;padding:0;overflow:hidden}body{background:v
 .sidebar-header~.provider-filter{margin:0 0 8px}
 .sidebar-header~.search-field{margin-bottom:8px}
 @media(max-width:210px){.sidebar{padding-left:6px;padding-right:6px}.sidebar-header .sidebar-modes button{padding-left:5px;padding-right:5px}}
+
+/* Leave the native workbench's floating Command center clear of chat controls. */
+.wb-conversation .chat-quiet-tools{padding-inline-end:54px}
+
+.project-thread-view{display:flex;flex-direction:column;height:100%;min-height:0}.project-history-link{flex:none;text-align:right;padding:4px 10px;border-bottom:1px solid var(--line)}.project-history-link button{font-size:12px;color:var(--muted);padding:4px 8px}

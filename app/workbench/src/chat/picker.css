@@ -53,12 +53,6 @@
  outline: 2px solid var(--accent);
  outline-offset: 1px;
 }
-.chat-picker-panel .chat-picker-folder button {
- padding: 3px 0;
- justify-self: start;
- align-self: start;
- text-align: left;
-}
 .chat-picker-fixed { color: var(--ink); padding: 3px 8px; }
 .chat-effort-options {
  display: flex;
@@ -99,3 +93,55 @@
 .model-updates.compact [role=status] { flex-basis: 100%; } .model-updates.compact [role=status]:empty { display: none; }
 .chat-account-signedout{font-size:12px;color:var(--muted);padding:2px 0 0}
 .chat-account-signedout small{font-size:12px}
+.folder-field { position: relative; min-width: 0; display: grid; gap: 3px; }
+.folder-field-input { position: relative; min-width: 0; }
+.chat-picker-panel .folder-field-input input { padding-right: 30px; }
+.chat-picker-panel .folder-field-pick {
+ position: absolute;
+ top: 0;
+ right: 0;
+ width: 28px;
+ height: 100%;
+ display: grid;
+ place-items: center;
+ padding: 0;
+ border: 0;
+ background: transparent;
+ color: var(--muted);
+ cursor: pointer;
+}
+.chat-picker-panel .folder-field-pick:hover:not(:disabled) { color: var(--ink); }
+.chat-picker-panel .folder-field-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.folder-field-list {
+ max-height: 13rem;
+ overflow-y: auto;
+ margin: 0;
+ padding: 4px;
+ list-style: none;
+ background: var(--panel);
+ border: 1px solid var(--line);
+ border-radius: var(--radius);
+ box-shadow: 0 6px 18px rgba(0,0,0,.16);
+}
+.folder-field-list li { padding: 4px 6px; border-radius: var(--radius); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.folder-field-list li.active, .folder-field-list li[role=option]:hover { background: var(--rail); }
+.folder-field-list .folder-field-heading { color: var(--muted); cursor: default; }
+.folder-field-hint { color: var(--muted); }
+.chat-place { display: flex; gap: 3px; min-width: 0; font-size: 11px; }
+.chat-place button {
+ padding: 3px 7px;
+ border: 1px solid var(--line);
+ border-radius: var(--radius);
+ background: transparent;
+ color: var(--muted);
+ white-space: nowrap;
+ cursor: pointer;
+}
+.chat-place button:hover:not(:disabled) { background: var(--rail); }
+.chat-place button[aria-checked=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+.chat-place button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chat-picker-panel .chat-picker-remote { min-height: 28px; }
+.chat-remote-control { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; min-height: 28px; }
+.chat-remote-note { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-place-problem { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.chat-place-problem > span { overflow: hidden; text-overflow: ellipsis; }

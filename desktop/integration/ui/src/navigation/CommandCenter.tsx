@@ -1,15 +1,22 @@
+import {CommandCenterHistory,historyRows,taskIsCurrent,taskIsTerminal,type HistoryRow} from './CommandCenterHistory';
+import type {DailyPlan} from '../chat/taskIndex';
+import {CommandCenterDaily,type DailyMutation} from './CommandCenterDaily';
+import {CommandCenterCalendar} from './CommandCenterCalendar';
+import {ProjectThreadTree,type HierarchyCommand} from './ProjectThreadTree';
+import {CommandCanvas} from './CommandCanvas';
 import {useEffect,useId,useRef,useState} from 'react';
-import {ArrowUpRight,ChevronRight,Grid2X2,MoveDiagonal2,X} from 'lucide-react';
+import {Activity,ArrowUpRight,ChevronRight,Grid2X2,MoveDiagonal2,X} from 'lucide-react';
 import {useWorkbench} from '../state/context';
-import {useTaskIndex,useEvidenceRead,recordedTaskStatus,type IndexedTask as Task,type RegisteredThread} from '../chat/taskIndex';
+import {useTaskIndex,useEvidenceRead,recordedTaskStatus,type IndexedTask as Task} from '../chat/taskIndex';
+import {CenterControls,CenterBoard,ThreadEditor,useCenterSettings,type CanvasProject,type CanvasThread,type BoardThread,type ThreadEdit,type ThreadEditValues,type CenterCard,type CenterProject as Project,type ThreadRow,type OwnerRow} from './CommandCenterViews';
+import {api} from '../api/client';
 import './command-center.css';
 
-type Decision={key?:string;run_id:string;request_id:string;kind:string;host_id?:string;payload?:any};
+type Decision={key?:string;run_id:string;request_id:string;kind:string;host_id?:string;payload?:any;actionable?:boolean};
+type Mutation={action:string;task_id?:string;thread_id?:string;project_id?:string;from_project_id?:string;target_thread_id?:string;parent_id?:string|null;title?:string};
+type Notice={text:string;undo?:Mutation;error?:boolean};
 type ManagedRun={id:string;key?:string;conversation_key?:string;title?:string;status:string;provider?:string;host_id?:string;stalled?:boolean;recovery_blocked?:boolean};
 type OutsideSession={id:string;session_id?:string;chat_key?:string;name?:string;tool?:string;node?:string;alive?:boolean;process_only?:boolean;observed_at?:number;live_status?:string;broker_run_id?:string};
-type OwnerRow={id:string;key?:string;title:string;owner?:string;host?:string;status:string;runId?:string};
-type ThreadRow={title:string;host?:string;tasks:Task[];owners:OwnerRow[];registry?:RegisteredThread};
-type Project={id:string;name:string;threads:Map<string,ThreadRow>};
 
 function arrayField<T>(key:string){
  return (reply:Record<string,T[]>)=>{
@@ -18,51 +25,15 @@ function arrayField<T>(key:string){
  };
 }
 const decisionRead=arrayField<Decision>('items');
+const readDaily=(value:{daily_plan?:DailyPlan;daily_error?:string;management?:{daily?:boolean}})=>value;
 const runRead=arrayField<ManagedRun>('runs');
 const liveRead=arrayField<OutsideSession>('sessions');
 const order={doing:0,blocked:1,todo:2,done:3,cancelled:4};
-const finished=(task:Task)=>task.status==='done'||task.status==='cancelled';
+const finished=taskIsTerminal;
 const ownerLabel=(provider?:string)=>provider==='codex'?'Codex':provider==='claude'?'Claude':provider||'Owner unknown';
 const ownerOf=(task:Task)=>!task.owner&&!task.provider?'':task.owner&&task.owner!==task.provider?task.owner:ownerLabel(task.provider);
-const managedStatus=(run:ManagedRun)=>run.recovery_blocked?'Recovery needed':run.stalled?'Status stale':/wait|await/.test(run.status)?'Waiting for input':run.status==='queued'?'Queued':run.status==='running'?'Running':'Status unknown';
-const queuedOrActive=(run:ManagedRun)=>run.recovery_blocked||['running','queued','starting','interrupting','waiting','waiting_for_input'].includes(run.status);
-
-function Row({title,detail,extra,tone,action}:{title:string;detail:string;extra?:string;tone?:string;action?:()=>void}){
- const copy=<><span className={'cc-mark'+(tone==='urgent'?' cc-urgent':tone==='running'?' cc-running':'')} aria-hidden="true"/><span className="cc-task-copy"><strong>{title}</strong><small>{detail}</small>{extra&&<small className="cc-excerpt">{extra}</small>}</span>{action&&<ArrowUpRight size={13} aria-hidden="true"/>}</>;
- return action?<button type="button" onClick={action}>{copy}</button>:<div className="cc-row-static">{copy}</div>;
-}
-
-function Thread({data,status,location,open,showFinished}:{data:ThreadRow;showFinished?:boolean;status:(task:Task)=>string;location:(host?:string)=>string;open:(key:string,title:string,runId?:string)=>void}){
- const {title,host,owners,registry}=data;
- const pending=data.tasks.filter(task=>!finished(task));
- const done=data.tasks.filter(finished);
- const live=owners.some(row=>row.status==='Running')||pending.some(task=>status(task)==='Running');
- const current=pending.find(task=>task.status==='doing');
- const taskRow=(task:Task)=>{
-  const state=status(task);
-  const key=task.session_key||(task.session_keys?.length===1?task.session_keys[0]:undefined);
-  return <li key={task.id}><Row title={task.title} detail={[ownerOf(task),state,task.host_id&&task.host_id!==host?location(task.host_id):null].filter(Boolean).join(' · ')}
-   extra={[task.dependency,task.evidence].filter(Boolean).join(' · ')} tone={state==='Running'?'running':undefined} action={key?()=>open(key,title):undefined}/></li>;
- };
- const ownerRow=(row:OwnerRow)=><li key={row.id}><Row title={row.title} detail={[ownerLabel(row.owner),row.status,location(row.host),'No current task recorded'].join(' · ')}
-    tone={row.status==='Running'?'running':undefined} action={row.key?()=>open(row.key,row.title,row.runId):undefined}/></li>;
- if(!data.tasks.length&&owners.length===1&&owners[0].title===title)return <ul className="cc-thread cc-rows">{ownerRow(owners[0])}</ul>;
- const heading=<><strong>{title}</strong>{current&&<span className="cc-thread-peek">{current.title} · {ownerOf(current)}</span>}</>;
- if(!owners.length&&!data.tasks.length && registry?.session_key)return <ul className="cc-thread cc-rows"><li><Row title={title} detail={[location(host),registry.status].filter(Boolean).join(' · ')} action={()=>open(registry.session_key!,title)}/></li></ul>;
- if(!owners.length&&!data.tasks.length && (registry?.session_keys?.length||registry?.next_action))return <details className="cc-thread"><summary><ChevronRight size={14}/>{heading}<small>{location(host)}</small></summary>
-  <ul className="cc-rows">{registry?.next_action&&<li className="cc-next">{registry.next_action}</li>}{registry?.session_keys?.map((key:string)=><li key={key}><Row title={key} detail="Open conversation" action={()=>open(key,title)}/></li>)}</ul></details>;
- if(!owners.length&&!data.tasks.length)return <div className="cc-thread cc-registered">{heading}<small>{[registry?.status,'No linked tasks'].filter(Boolean).join(' · ')}</small></div>;
- const blocked=pending.filter(task=>task.status==='blocked').length;
- const summary=live?'Running':owners[0]?.status|| (blocked?`${blocked} blocked`:pending[0]?`${pending.length} open`:`${done.length} finished`);
- return <details className="cc-thread" open={showFinished||live||owners.length>0||undefined}>
-  <summary><ChevronRight size={14}/><span className="cc-thread-text">{heading}</span><small>{location(host)} · {summary}</small></summary>
-  <ul className="cc-rows">
-   {owners.map(ownerRow)}
-   {pending.map(taskRow)}
-  </ul>
-  {!!done.length&&(showFinished?<ul className="cc-rows">{done.map(taskRow)}</ul>:<details className="cc-done"><summary>{done.every(task=>task.status==='done')?'Done':'Finished'} · {done.length}</summary><ul className="cc-rows">{done.map(taskRow)}</ul></details>)}
- </details>;
-}
+const managedStatus=(run:ManagedRun)=>run.recovery_blocked?'Recovery needed':run.stalled?'Stalled':/wait|await/.test(run.status)?'Waiting for input':run.status==='queued'?'Queued':run.status==='scheduled'?'Scheduled':run.status==='running'?'Running':'Status unknown';
+const queuedOrActive=(run:ManagedRun)=>run.recovery_blocked||['running','queued','scheduled','starting','interrupting','waiting','waiting_for_input'].includes(run.status);
 
 function decisionExcerpt(payload:any){
  const detail=payload?.params||payload;
@@ -73,13 +44,47 @@ function decisionExcerpt(payload:any){
  return typeof excerpt==='string'?excerpt.replace(/\s+/g,' ').trim().slice(0,300):undefined;
 }
 
-export function CommandCenter({onClose}:{onClose?:()=>void}){
+type CenterProps={onClose?:()=>void;mapProject?:string};
+export function CommandCenter(props:CenterProps){
+ return <CommandCenterSurface key={props.mapProject||'*'} {...props}/>;
+}
+
+function CommandCenterSurface({onClose,mapProject}:CenterProps){
  const heading=useId();
+ const [coverageOpen,setCoverageOpen]=useState(false);
+ const coverageToggle=useRef<HTMLButtonElement>(null);
+ function closeCoverage(){setCoverageOpen(false);coverageToggle.current?.focus();}
  const wb=useWorkbench();
  const tasks=useTaskIndex(true);
  const decisions=useEvidenceRead('/api/attention',decisionRead);
  const managed=useEvidenceRead('/api/runs',runRead);
  const external=useEvidenceRead('/api/live',liveRead);
+ const ready=[tasks,managed,external].every(read=>Boolean(read.data||read.failed));
+ const settings=useCenterSettings(ready,mapProject);
+ const [edit,setEdit]=useState<ThreadEdit>();
+ const [notice,setNotice]=useState<Notice>();
+ const [busy,setBusy]=useState(false);
+ const mutationLock=useRef(false);
+ const management=tasks.data?.management;
+ const mutate=async(command:Mutation|HierarchyCommand|DailyMutation,message:string,undo?:Mutation)=>{
+  if(mutationLock.current)return false;
+  mutationLock.current=true;setBusy(true);setNotice(undefined);
+  try{
+   await api('/api/tasks',{...command,mutation_id:globalThis.crypto?.randomUUID?.()});
+   window.dispatchEvent(new Event('library-task-changed'));
+   if(command.action.startsWith('daily_'))await dailyRead.refresh();
+   else await tasks.refresh();
+   setNotice({text:message,undo});
+   return true;
+  }catch(error){
+   setNotice({text:error instanceof Error?error.message:'Could not save change.',error:true});
+   return false;
+  }finally{mutationLock.current=false;setBusy(false);}
+ };
+ const startEdit=(next:ThreadEdit)=>{
+  setNotice(undefined);setEdit(next);settings.scrollRef.current?.scrollTo({top:0});
+ };
+
  const chats=new Map<string,any>((wb.data?.chats||[]).map((chat:any)=>[chat.key,chat]));
  const assignments=wb.data?.projects?.assignments||{};
  const runs=new Map((managed.data||[]).map(run=>[run.id,run]));
@@ -90,17 +95,19 @@ export function CommandCenter({onClose}:{onClose?:()=>void}){
   if(task.status==='doing'&&!tasks.failed){
    const run=runs.get(task.run_id),host=hosts.get(task.host_id);
    if(task.availability==='offline'||host?.online===false||host?.state==='offline')return 'Host offline';
+   if(!managed.failed&&run?.status==='completed')return 'Reply finished · Task open';
    if(task.live&&run)return managed.failed||!queuedOrActive(run)?'Last reported in progress':managedStatus(run);
   }
   return recordedTaskStatus(task,tasks.failed);
  };
  const open=(key:string,title:string,runId?:string)=>{
-  onClose?.();
-  wb.open({kind:'chat',key,title:chats.get(key)?.title||title,runId},'tab');
+  settings.flush();
+  wb.open({kind:'chat',key,title:chats.get(key)?.title||title,runId},'background');
+
  };
  const projects=new Map<string,Project>();
  const ensure=(projectId:string|undefined,threadId:string,title:string,host?:string,projectLabel?:string)=>{
-  const id=projectId||'';
+  const id=(projectId&&tasks.data?.project_aliases?.[projectId])||projectId||'';
   const project=projects.get(id)||{id,name:projectLabel||projectNames.get(id)||(id?id:'Unassigned'),threads:new Map()};
   projects.set(id,project);
   const thread=project.threads.get(threadId)||{title,host,tasks:[],owners:[]};
@@ -108,8 +115,16 @@ export function CommandCenter({onClose}:{onClose?:()=>void}){
   return thread;
  };
  const bySession=new Map<string,{thread:ThreadRow;task:Task}[]>();
- for(const entry of tasks.data?.registered_threads||[]){
+ const registered=tasks.data?.registered_threads||[];
+ const curated=tasks.data?.active_threads||[];
+ const activeRegistry=management?.curated?curated:registered;
+ for(const entry of registered){
   ensure(entry.project_id,entry.id,entry.title,entry.host_id).registry=entry;
+ }
+ for(const entry of activeRegistry){
+  const thread=ensure(entry.project_id,entry.id,entry.title,entry.host_id);
+  thread.title=entry.title;
+  thread.registry=entry;
  }
  for(const task of [...(tasks.data?.tasks||[])].sort((a,b)=>order[a.status]-order[b.status])){
   const chat=chats.get(task.session_key);
@@ -127,7 +142,8 @@ export function CommandCenter({onClose}:{onClose?:()=>void}){
   const threadLinks=new Set(links.map(({thread})=>thread));
   const chat=chats.get(key);
   const root=chat?.root_key||key;
-  const mapped=threadLinks.size===1?[...threadLinks][0]:undefined;
+  const matches=Array.from(projects.values()).flatMap(project=>Array.from(project.threads.values())).filter(thread=>key&&(thread.registry?.session_key===key||thread.registry?.session_keys?.includes(key)));
+  const mapped=threadLinks.size===1?[...threadLinks][0]:matches.length===1?matches[0]:undefined;
   const thread=mapped||ensure(assignments[key]||assignments[root],root||row.id,chats.get(root)?.title||row.title,row.host);
   if(!thread.owners.some(owner=>owner.key&&owner.key===row.key&&owner.host===row.host))thread.owners.push(row);
  };
@@ -150,60 +166,260 @@ export function CommandCenter({onClose}:{onClose?:()=>void}){
 
  const knownOwners=new Set([...managedKeys,...Array.from(projects.values()).flatMap(p=>Array.from(p.threads.values()).flatMap(t=>t.owners.map(row=>row.key)))]);
  for(const row of tasks.data?.observed_sessions||[]){
-  if(!row.session_key||knownOwners.has(row.session_key))continue;
+  if(!row.session_key||knownOwners.has(row.session_key)||row.status==='stale')continue;
   const chat=chats.get(row.session_key),title=chat?.title||row.session_title||row.thread_label||'Agent conversation';
   const thread=ensure(row.project_id||assignments[row.session_key],row.thread_id||chat?.root_key||row.session_key,row.thread_label||title,row.host_id);
-  thread.owners.push({id:row.session_key,key:row.session_key,title,host:row.host_id,owner:row.provider,status:row.status==='stale'||tasks.failed?'Status stale':'Turn started'});
+  thread.owners.push({id:row.session_key,key:row.session_key,title,host:row.host_id,owner:row.provider,status:tasks.failed?'Status unknown':'Turn started'});
  }
- const attention=decisions.data||[];
- const activeGroups:Project[]=[];
- const finishedGroups:Project[]=[];
- const priority=(thread:ThreadRow)=>thread.owners.some(row=>row.status==='Running')||thread.tasks.some(task=>status(task)==='Running')?0:thread.owners.length||thread.tasks.some(task=>task.status==='blocked')?1:2;
- for(const project of projects.values()){
-  const ongoing=new Map<string,ThreadRow>(),done=new Map<string,ThreadRow>();
-  for(const [key,thread] of [...project.threads].sort((a,b)=>priority(a[1])-priority(b[1]))){
-   (!thread.owners.length&&(thread.tasks.length?thread.tasks.every(finished):thread.registry?.historical)?done:ongoing).set(key,thread);
+ const attention=decisions.failed?[]:(decisions.data||[]).filter(item=>item.actionable!==false);
+ for(const item of attention){
+  const run=runs.get(item.run_id),key=item.key||run?.key||run?.conversation_key;
+  const chat=chats.get(key);
+  const title=chat?.title||run?.title||'Agent conversation';
+  const root=chat?.root_key||key;
+  const linked=new Set((bySession.get(key)||[]).map(link=>link.thread));
+  const exact=Array.from(projects.values()).flatMap(project=>Array.from(project.threads.values())).filter(thread=>key&&(thread.registry?.session_key===key||thread.registry?.session_keys?.includes(key)));
+  const thread=linked.size===1?[...linked][0]:exact.length===1?exact[0]:ensure(assignments[key]||assignments[root],root||item.run_id,title,item.host_id||run?.host_id);
+  const decision:CenterCard={id:item.run_id+':'+item.request_id,kind:'decision',title:item.kind==='approval'?'Permission requested':'Answer requested',
+   stage:'todo',status:'Awaiting you',meta:'',detail:decisionExcerpt(item.payload),
+   action:key?()=>open(key,title,item.run_id):undefined,actionLabel:'Open decision chat'};
+  (thread.decisions??=[]).push(decision);
+ }
+ const managedProjects=management?.curated?(tasks.data?.managed_projects||[]):(tasks.data?.managed_projects||[...projectNames].map(([id,name])=>({id,name})));
+ const labelProjects=new Map([...projects.values()].map(project=>[project.id,project]));
+ for(const project of managedProjects){
+  const grouped=labelProjects.get(project.id);
+  if(grouped)grouped.name=project.name;
+  else labelProjects.set(project.id,{...project,threads:new Map()});
+ }
+ if(management?.curated)for(const id of labelProjects.keys()){
+  if(!managedProjects.some(project=>project.id===id))labelProjects.delete(id);
+ }
+ const priorityProject=(project:Project)=>project.id!=='personal-ops'&&!/^(misc|ops)(\b|\s|[-/])/i.test(project.name.trim());
+ const projectList=Array.from(labelProjects.values()).sort((a,b)=>Number(!a.id)-Number(!b.id)||Number(priorityProject(b))-Number(priorityProject(a))||a.name.localeCompare(b.name));
+ const alias=mapProject?(tasks.data?.project_aliases?.[mapProject]||mapProject):undefined;
+ const mappedProject=mapProject?managedProjects.find(project=>project.id===alias||('aliases' in project&&Array.isArray(project.aliases)&&project.aliases.includes(mapProject))):undefined;
+ const scope=mapProject?(mappedProject?.id||alias):projectList.some(project=>project.id===settings.state.scope)?settings.state.scope:'*';
+ const parentIds=new Map<string,string>();
+ for(const [id,parent] of Object.entries(tasks.data?.project_parents||{}))parentIds.set(id,parent);
+ for(const project of tasks.data?.managed_projects||[]){
+  if(project.parent_id!==undefined){
+   if(project.parent_id)parentIds.set(project.id,project.parent_id);
+   else parentIds.delete(project.id);
   }
-  if(ongoing.size)activeGroups.push({...project,threads:ongoing});
-  if(done.size)finishedGroups.push({...project,threads:done});
  }
- const groupPriority=(project:Project)=>Math.min(...Array.from(project.threads.values(),priority));
- activeGroups.sort((a,b)=>groupPriority(a)-groupPriority(b));
- const render=(project:Project,showFinished=false)=>{
-  const threads=Array.from(project.threads);
-  const urgent=threads.filter(([,thread])=>priority(thread)<2).length;
-  const visible=Math.max(urgent,6);
-  const list=(rows:typeof threads)=>rows.map(([key,thread])=><Thread key={key} data={thread} status={status} open={open} location={location} showFinished={showFinished}/>);
-  return <section className="cc-project" key={project.id}><h3>{project.name}</h3>{list(threads.slice(0,visible))}
-   {threads.length>visible&&<details className="cc-done"><summary>More threads · {threads.length-visible}</summary>{list(threads.slice(visible))}</details>}
-  </section>;
+ const inScope=(id?:string)=>{
+  if(scope==='*')return true;
+  const seen=new Set<string>();
+  for(let current:string|undefined=id;current&&!seen.has(current);current=parentIds.get(current)){
+   if(current===scope)return true;
+   seen.add(current);
+  }
+  return false;
  };
- const cutoff=Math.max(8,activeGroups.filter(project=>groupPriority(project)<2).length);
+ const scoped=projectList.filter(project=>inScope(project.id));
+ const taskCard=(task:Task,thread:ThreadRow,context?:string):CenterCard=>{
+  const key=task.session_key||(task.session_keys?.length===1?task.session_keys[0]:undefined);
+  const chat=chats.get(key);
+  const sourceKey=task.source_session_key;
+  const label=key?ownerOf(task):'';
+  const assigned=task.owner&&!['codex','claude'].includes(task.owner.toLowerCase())?task.owner:chat?.agent_label;
+  const conversation=chat?.title&&chat.title!==task.title?chat.title:undefined;
+  const owner=assigned||conversation||label||'Unassigned';
+  const host=task.host_id||thread.host;
+  return {id:'task:'+task.id,taskId:task.id,title:task.title,stage:task.status,status:status(task),updatedAt:Date.parse(task.updated_at||''),context:context===owner?undefined:context,
+   meta:[owner,host?location(host):null].filter(Boolean).join(' · '),
+   detail:[task.dependency,task.evidence].filter(Boolean).join(' · '),
+   action:key?()=>open(key,thread.title):sourceKey?()=>open(sourceKey,chats.get(sourceKey)?.title||'Request conversation'):undefined,
+   actionLabel:!key&&sourceKey?'Open request chat':undefined,
+   busy,check:management?.tasks&&!finished(task)?()=>void mutate({action:'complete',task_id:task.id},'Task completed.',{action:'undo',task_id:task.id}):undefined,
+   drop:management?.tasks&&!finished(task)?()=>void mutate({action:'drop',task_id:task.id},'Task dropped.',{action:'undo',task_id:task.id}):undefined,
+   undo:management?.tasks&&task.triage?()=>void mutate({action:'undo',task_id:task.id},'Task restored.'):undefined};
+ };
+ const agentCard=(row:OwnerRow,context?:string):CenterCard=>({
+  id:'agent:'+row.id,title:row.title,stage:'doing',status:row.status,kind:'agent',context,
+  meta:[chats.get(row.key)?.agent_label||ownerLabel(row.owner),location(row.host)].join(' · '),detail:'No current task recorded',
+  action:row.key?()=>open(row.key,row.title,row.runId):undefined,
+ });
+ const curatedPairs=new Set(curated.map(thread=>JSON.stringify([thread.project_id||'',thread.id])));
+ const canvasScope=(project:Project)=>!management?.curated||managedProjects.some(row=>row.id===project.id);
+ const projectActivity=new Map<string,number>();
+ for(const [key,chat] of chats){
+  const raw=assignments[key];
+  if(!raw)continue;
+  const id=tasks.data?.project_aliases?.[raw]||raw;
+  const at=Date.parse(chat.ts_last||'')||0;
+  projectActivity.set(id,Math.max(projectActivity.get(id)||0,at));
+ }
+ const allCanvasProjects=scoped.filter(canvasScope).map(project=>{
+  const projectThreads=Array.from(project.threads);
+  const threadIsCurrent=(thread:ThreadRow)=>{
+   const currentTasks=thread.tasks.filter(task=>taskIsCurrent(task));
+   const currentOwners=thread.owners.some(owner=>['Running','Queued','Scheduled','Waiting for input','Stalled'].includes(owner.status));
+   const keys=new Set([thread.registry?.session_key,...thread.registry?.session_keys||[],...thread.tasks.flatMap(task=>[task.session_key,...task.session_keys||[],task.source_session_key])].filter(Boolean) as string[]);
+   const chatRecent=Array.from(keys).some(key=>{const at=Date.parse(chats.get(key)?.ts_last||'');return Number.isFinite(at)&&at>Date.now()-3*24*60*60*1000;});
+   const registryAt=Date.parse(thread.registry?.touched_at||'');
+   const recentRegistry=Number.isFinite(registryAt)&&registryAt>Date.now()-3*24*60*60*1000;
+   return currentTasks.length>0||currentOwners||Boolean(thread.decisions?.length)||chatRecent||recentRegistry||thread.registry?.activity==='scheduled';
+  };
+  const currentIds=new Set(projectThreads.filter(([,thread])=>threadIsCurrent(thread)).map(([id])=>id));
+  const ancestors=new Set<string>();
+  for(const id of currentIds){let parent=project.threads.get(id)?.registry?.parent_id;const seen=new Set<string>([id]);while(parent&&!seen.has(parent)){seen.add(parent);ancestors.add(parent);parent=project.threads.get(parent)?.registry?.parent_id;}}
+  const threads:Array<CanvasThread&{source:ThreadRow}>=projectThreads.flatMap(([id,thread])=>{
+   if(thread.registry?.archived||thread.registry?.effective_archived)return [];
+   const preserveAncestor=ancestors.has(id)&&!currentIds.has(id);
+   if(management?.curated&&!curatedPairs.has(JSON.stringify([project.id,id]))&&!thread.decisions?.length&&!thread.owners.some(owner=>owner.status==='Running'||owner.status==='Waiting for input'||owner.status==='Stalled'))return [];
+   if(!management?.curated&&thread.registry?.historical&&!thread.owners.length&&!thread.decisions?.length&&!preserveAncestor)return [];
+   const currentTasks=thread.tasks.filter(task=>taskIsCurrent(task));
+   const keysForActivity=new Set([thread.registry?.session_key,...thread.registry?.session_keys||[],...thread.tasks.flatMap(task=>[task.session_key,...task.session_keys||[],task.source_session_key])].filter(Boolean) as string[]);
+   const chatRecent=Array.from(keysForActivity).some(key=>{const at=Date.parse(chats.get(key)?.ts_last||'');return Number.isFinite(at)&&at>Date.now()-3*24*60*60*1000;});
+   const registryAt=Date.parse(thread.registry?.touched_at||'');
+   const recentRegistry=Number.isFinite(registryAt)&&registryAt>Date.now()-3*24*60*60*1000;
+   const currentOwners=thread.owners.filter(owner=>['Running','Queued','Scheduled','Waiting for input','Stalled'].includes(owner.status));
+   if(!currentTasks.length&&!currentOwners.length&&!thread.decisions?.length&&!chatRecent&&!recentRegistry&&thread.registry?.activity!=='scheduled'&&!preserveAncestor)return [];
+   const keys=new Set([thread.registry?.session_key,...thread.registry?.session_keys||[]].filter(Boolean));
+   for(const task of thread.tasks)for(const key of [task.source_session_key,task.session_key,...task.session_keys||[]])if(key)keys.delete(key);
+   for(const owner of thread.owners)if(owner.key)keys.delete(owner.key);
+   const linked=Array.from(keys,(key,index):CenterCard=>({
+    id:'chat:'+key,title:chats.get(key)?.title||(keys.size===1?thread.title:`Conversation ${index+1}`),kind:'chat',
+    stage:'todo',status:'Linked conversation',meta:'',action:()=>open(key,thread.title),
+   }));
+   const node:CanvasThread&{source:ThreadRow}={id,title:thread.title,source:thread,parentId:thread.registry?.parent_id||undefined,section:thread.registry?.section,
+    locality:thread.host?location(thread.host):'',note:preserveAncestor?undefined:thread.registry?.next_action,
+    cards:preserveAncestor?[]:[...thread.decisions||[],...currentOwners.map(row=>agentCard(row)),...currentTasks.map(task=>taskCard(task,thread)),...linked]};
+   if(management?.threads&&thread.registry)node.edit=mode=>startEdit({mode,projectId:project.id,thread:node});
+   return [node];
+  });
+  const registry=tasks.data?.managed_projects?.find(row=>row.id===project.id);
+  const updatedAt=Math.max(projectActivity.get(project.id)||0,Date.parse(registry?.updated_at||'')||0);
+  return {id:project.id,name:project.name,threads,parentId:parentIds.get(project.id),position:registry?.position,updatedAt};
+ });
+ const canvasProjects=allCanvasProjects.filter(project=>project.threads.length||project.id===scope||managedProjects.some(row=>row.id===project.id));
+ const canvasNodes=new Map(canvasProjects.flatMap(project=>project.threads.map(thread=>[JSON.stringify([project.id,thread.id]),thread] as const)));
+ const boardThreads:BoardThread[]=scoped.flatMap(project=>Array.from(project.threads).flatMap(([id,thread])=>{
+  if(thread.registry?.archived||thread.registry?.historical)return [];
+  if(management?.curated&&!curatedPairs.has(JSON.stringify([project.id,id]))&&!thread.decisions?.length&&!thread.owners.some(owner=>owner.status==='Running'||owner.status==='Waiting for input'||owner.status==='Stalled'))return [];
+  const currentTasks=thread.tasks.filter(task=>taskIsCurrent(task));
+  const currentOwners=thread.owners.filter(owner=>['Running','Queued','Scheduled','Waiting for input','Stalled','Recovery needed'].includes(owner.status));
+  const states=currentTasks.map(status).concat(currentOwners.map(owner=>owner.status));
+  const live=states.includes('Running');
+  const explicitlyScheduled=!tasks.failed&&(currentTasks.some(task=>task.activity==='scheduled')||thread.registry?.activity==='scheduled');
+  const scheduled=states.includes('Queued')||states.includes('Scheduled')||explicitlyScheduled;
+  const fresh=!tasks.failed;
+  const waiting=Boolean(thread.decisions?.length||states.includes('Waiting for input')&&currentOwners.some(owner=>owner.status==='Waiting for input'&&owner.runId)||fresh&&(thread.registry?.activity==='awaiting_user'&&Date.parse(thread.registry?.touched_at||'')>Date.now()-3*24*60*60*1000||currentTasks.some(task=>task.activity==='awaiting_user')));
+  const stalled=states.includes('Stalled')||fresh&&(thread.registry?.activity==='stalled'&&Date.parse(thread.registry?.touched_at||'')>Date.now()-3*24*60*60*1000||currentTasks.some(task=>task.activity==='stalled'));
+  const blocked=currentTasks.some(task=>task.status==='blocked')||states.includes('Recovery needed');
+  const lane=waiting?'waiting':stalled||blocked?'blocked':live||scheduled?'doing':undefined;
+  if(!lane)return [];
+  const state=waiting?'Awaiting you':stalled?'Stalled':blocked?'Blocked':live?'Running':states.includes('Scheduled')||explicitlyScheduled?'Scheduled':'Queued';
+  const waitingTask=currentTasks.find(task=>task.activity==='awaiting_user');
+  const request=thread.decisions?.[0]||(waitingTask?taskCard(waitingTask,thread):undefined);
+  const curatedNode=canvasNodes.get(JSON.stringify([project.id,id]));
+  const result:BoardThread={id:JSON.stringify([project.id,id]),title:thread.title,locality:thread.host?location(thread.host):'',context:project.id&&project.id!==scope?project.name:undefined,
+   cards:curatedNode?.cards||[...thread.decisions||[],...currentOwners.map(row=>agentCard(row)),...currentTasks.map(task=>taskCard(task,thread))],
+   state,lane,live:lane==='doing'&&live,scheduled:lane==='doing'&&scheduled&&!live,request,note:thread.registry?.next_action,edit:curatedNode?.edit};
+  return [result];
+ }));
+ const editProjects:CanvasProject[]=managedProjects.map(project=>({
+  ...project,threads:activeRegistry.filter(thread=>thread.project_id===project.id&&!thread.archived).map(thread=>({
+   id:thread.id,title:thread.title,parentId:thread.parent_id||undefined,locality:'',cards:[],
+  })),
+ }));
+ const submitThread=async(values:ThreadEditValues)=>{
+  if(!edit)return;
+  const {mode,thread,projectId}=edit;
+  const target={thread_id:thread?.id,from_project_id:projectId};
+  const parent_id=values.parentId||null;
+  const command=mode==='create'?{action:'thread_create',title:values.title,project_id:values.projectId,parent_id}:
+   mode==='rename'?{action:'thread_rename',...target,title:values.title,project_id:projectId}:
+   mode==='move'?{action:'thread_move',...target,project_id:values.projectId,parent_id}:
+   mode==='merge'?{action:'thread_merge',...target,project_id:values.projectId,target_thread_id:values.parentId}:
+   {action:mode==='cancel'?'thread_cancel':'thread_archive',...target,project_id:projectId};
+  const undo=mode==='archive'?{action:'thread_restore',...target,project_id:projectId}:undefined;
+  if(await mutate(command,mode==='create'?'Thread created.':mode==='rename'?'Thread renamed.':mode==='move'?'Thread moved.':mode==='merge'?'Threads combined.':mode==='cancel'?'Thread cancelled.':'Thread archived.',undo)){
+   setEdit(undefined);
+   if(mode==='create'){settings.setScope(values.projectId);settings.setView('canvas');}
+  }
+ };
+ const history=tasks.data&&settings.state.view==='ledger'?historyRows(tasks.data,projectNames,inScope):[];
+ const revive=(row:HistoryRow)=>{
+  if(row.task)void mutate({action:'reopen',task_id:row.task.id},'Task reopened.');
+  if(row.entry)void mutate({action:'thread_revive',thread_id:row.entry.id,project_id:row.entry.project_id,from_project_id:row.entry.project_id},'Thread reopened.');
+ };
+ const canCreate=Boolean(management?.threads&&editProjects.length&&(!mapProject||editProjects.some(project=>project.id===scope)));
+ const dailyActive=settings.state.view==='daily';
+ const dailyRead=useEvidenceRead(dailyActive?'/api/tasks?daily=1':undefined,readDaily);
+ const dailyProjects:{id:string;name:string;breadcrumb:string;depth:number}[]=[];
+ const dailySessions:{key:string;title:string;project_id:string}[]=[];
+ if(dailyActive){
+  const available=new Set(scoped.filter(project=>project.id).map(project=>project.id));
+  const groups=new Map<string,Project[]>();
+  for(const project of scoped){
+   if(!project.id)continue;
+   const candidate=parentIds.get(project.id);
+   const parent=candidate&&available.has(candidate)?candidate:'';
+   groups.set(parent,[...groups.get(parent)||[],project]);
+  }
+  const visited=new Set<string>();
+  const collect=(project:Project,depth:number)=>{
+   if(visited.has(project.id))return;
+   visited.add(project.id);
+   const labels=[];
+   const parents=new Set<string>();
+   for(let id:string|undefined=project.id;id&&!parents.has(id);id=parentIds.get(id)){
+    parents.add(id);
+    const name=labelProjects.get(id)?.name;
+    if(name)labels.unshift(name);
+   }
+   dailyProjects.push({id:project.id,name:project.name,breadcrumb:labels.join(' › '),depth});
+   for(const child of groups.get(project.id)||[])collect(child,depth+1);
+  };
+  for(const root of groups.get('')||[])collect(root,0);
+  for(const project of scoped)if(project.id)collect(project,0);
+  for(const [key,chat] of chats){
+   const assigned=assignments[key];
+   const id=tasks.data?.project_aliases?.[assigned]||assigned;
+   if(available.has(id)&&chat.title)dailySessions.push({key,title:chat.title,project_id:id});
+  }
+ }
  const remote=tasks.data?.coverage?.remote_sources||[];
- return <section className="cc-surface" aria-label={onClose?undefined:"Command center"} aria-labelledby={onClose?heading:undefined}>
-  {onClose&&<header className="cc-head"><h1 id={heading}>Command center</h1>{onClose&&<button type="button" title="Close Command center" aria-label="Close Command center" onClick={onClose}><X size={18}/></button>}</header>}
-  <div className="cc-body">
-   {(attention.length>0||decisions.failed)&&<section className="cc-attention"><h2>Needs your input</h2>
-    {decisions.failed&&<p role="status">{attention.length?'Last recorded requests. Current status unavailable.':'Request status unavailable.'}</p>}
-    <ul className="cc-rows">{attention.map(item=>{
-     const run=runs.get(item.run_id),key=item.key||run?.key||run?.conversation_key;
-     const title=chats.get(key)?.title||run?.title||'Agent conversation';
-     return <li key={item.run_id+':'+item.request_id}><Row title={title} detail={(item.kind==='approval'?'Permission requested':'Answer requested')+' · '+location(item.host_id||run?.host_id)}
-      extra={decisionExcerpt(item.payload)} tone={decisions.failed?undefined:'urgent'} action={key?()=>open(key,title,item.run_id):undefined}/></li>;
-    })}</ul>
-   </section>}
-   <section className="cc-work"><h2>Workspace work</h2>
-    {tasks.failed?<p role="status">{tasks.data?`Task index unavailable. Showing the last successful read at ${new Date(tasks.at!).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}.`:'Task index unavailable.'}</p>:!tasks.data?<p role="status">Loading tasks…</p>:projects.size===0?<p>No provider tasks have been recorded yet.</p>:null}
+ const calendarActive=settings.state.view==='calendar';
+ return <section className="cc-surface" aria-label={mapProject?"Project canvas":onClose?undefined:"Command center"} aria-labelledby={onClose&&!mapProject?heading:undefined}>
+  {onClose&&!mapProject&&<header className="cc-head"><h1 id={heading}>Command center</h1>{onClose&&<button type="button" title="Close Command center" aria-label="Close Command center" onClick={onClose}><X size={18}/></button>}</header>}
+  <CenterControls settings={settings} projects={projectList} pinned={Boolean(mapProject)} onCreate={canCreate&&(settings.state.view==='board'||settings.state.view==='ledger')?()=>startEdit({mode:'create',projectId:scope==='*'?'':scope}):undefined}/>
+  <div className="cc-body" ref={settings.scrollRef} onScroll={settings.recordScroll}>
+   {notice&&<div className="cc-action-note" role={notice.error?'alert':'status'}>{notice.text}{notice.undo&&<button type="button" disabled={busy} onClick={()=>void mutate(notice.undo!,'Change undone.')}>Undo</button>}</div>}
+   {edit&&<ThreadEditor key={edit.mode+':'+edit.thread?.id} edit={edit} projects={editProjects} busy={busy} close={()=>setEdit(undefined)} save={values=>void submitThread(values)}/>}
+   <section className="cc-work" aria-label="Workspace work">
+    {!dailyActive&&!calendarActive&&<>{tasks.failed?<p role="status">{tasks.data?`Task index unavailable. Showing the last successful read at ${new Date(tasks.at!).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}.`:'Task index unavailable.'}</p>:!tasks.data?<p role="status">Loading tasks…</p>:projects.size===0?<p>No tasks or active sessions recorded.</p>:null}
     {(managed.failed||external.failed)&&<p role="status">{managed.failed&&external.failed?'Live status unavailable.':managed.failed?'Managed live status unavailable.':'External live status unavailable.'}</p>}
-    {activeGroups.slice(0,cutoff).map(project=>render(project))}
-    {activeGroups.length>cutoff&&<details className="cc-done"><summary>More projects · {activeGroups.length-cutoff}</summary>{activeGroups.slice(cutoff).map(project=>render(project))}</details>}
-    {!!finishedGroups.length&&<details className="cc-done"><summary>Completed and historical · {finishedGroups.reduce((n,p)=>n+p.threads.size,0)}</summary>{finishedGroups.map(project=>render(project,true))}</details>}
+    {decisions.failed&&<p role="status">Current decision requests unavailable.</p>}
+    </>}
+    {dailyActive&&<CommandCenterDaily plan={dailyRead.data?.daily_plan} error={dailyRead.failed?'Could not refresh the daily checklist.':dailyRead.data?.daily_error}
+     available={Boolean(dailyRead.data?.management?.daily)||!dailyRead.data} projects={dailyProjects} scope={scope}
+     threads={registered} sessions={dailySessions} busy={busy} save={mutate} openSession={open}
+     openLink={(kind,value)=>{
+      settings.flush();
+      if(kind==='file')wb.open({kind:'file',path:value,host_id:'mac',title:value.split('/').at(-1)||value},'background');
+      else if(/^https?:\/\//i.test(value))wb.open({kind:'url',url:value,title:value},'background');
+      else if(/^message:\/\/%3C[\w.+%-]+%40[\w.-]+%3E$/i.test(value))wb.open({kind:'url',url:value,title:'Apple Mail invitation'},'system');
+     }}/>}
+    {settings.state.view==='board'&&<CenterBoard threads={boardThreads} settings={settings}/>}
+    {settings.state.view==='canvas'&&(tasks.data||tasks.failed)&&(canvasProjects.some(project=>project.threads.length)||scope!=='*'?<CommandCanvas key={scope} projects={canvasProjects} settings={settings} scopeId={scope==='*'?undefined:scope}/>:ready&&<p>No active threads in this project.</p>)}
+    {settings.state.view==='tree'&&(canvasProjects.length?<ProjectThreadTree projects={canvasProjects} settings={settings} save={mutate} canCreate={canCreate} canArrange={Boolean(management?.hierarchy)} busy={busy} scopeId={scope==='*'?undefined:scope}/>:<p>No active threads in this project.</p>)}
+    {settings.state.view==='calendar'&&<CommandCenterCalendar/>}
+    {settings.state.view==='ledger'&&tasks.data&&<CommandCenterHistory rows={history} open={open} busy={busy} revive={management?.tasks&&management?.threads?revive:undefined}/>}
+
    </section>
-   {remote.map(host=><details key={host.host_id} className="cc-source cc-done"><summary>{location(host.host_id)} source coverage · {Object.values(host.sources).some(s=>s.state!=='current')?'Check freshness':'Current'}</summary><ul>
-    {Object.entries(host.sources).map(([label,source])=><li key={label}><strong>{label}</strong> · {source.state.replace('-',' ')}{source.last_ok?` · Last read ${new Date(source.last_ok*1000).toLocaleString()}`:''}{source.error&&` · ${source.error}`}</li>)}
-   </ul></details>)}
   </div>
-  {tasks.data&&<footer className="cc-foot">{(tasks.data.tasks||[]).length} tasks · {(tasks.data.registered_threads||[]).length} registered threads</footer>}
+  {(remote.length>0||tasks.data&&!mapProject&&settings.state.view==='board')&&<footer className={'cc-foot cc-source-foot'+(mapProject||settings.state.view!=='board'?' cc-corner':'')}>
+   {!mapProject&&settings.state.view==='board'&&<span>{boardThreads.length} threads on the board</span>}
+   {remote.length>0&&<button ref={coverageToggle} type="button" title="Source coverage" aria-label="Source coverage" aria-expanded={coverageOpen} onClick={()=>setCoverageOpen(value=>!value)}><Activity size={15}/></button>}
+  </footer>}
+  {coverageOpen&&<aside className="cc-coverage" aria-label="Source coverage" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeCoverage();}}}>
+   <header><strong>Source coverage</strong><button type="button" autoFocus aria-label="Close source coverage" onClick={closeCoverage}><X size={15}/></button></header>
+   {remote.map(host=><section key={host.host_id}><h3>{location(host.host_id)}</h3><dl>{Object.entries(host.sources).map(([label,source])=><div key={label}><dt>{label}</dt><dd>{source.state.replace('-',' ')}{source.last_ok&&<small>Last read {new Date(source.last_ok*1000).toLocaleString()}</small>}{source.error&&<small>{source.error}</small>}</dd></div>)}</dl></section>)}
+  </aside>}
  </section>;
 }
 

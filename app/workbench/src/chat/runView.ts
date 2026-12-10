@@ -104,14 +104,16 @@ function unrecordedOutput(turns:any[],events:RunEvent[],output:string,runStart?:
   (Number.isFinite(since)?!(Date.parse(t.ts||'')<since-1000):i>lastUser));
  // Index non-whitespace characters back to their original offsets so Markdown is never reformatted.
  const chars=[...output.matchAll(/\S/g)],compact=chars.map(c=>c[0]).join('');let consumed=0;
- for(const turn of replies){
-  const saved=String(turn.text||'').replace(/\s/g,'');if(!saved)continue;
+ // Match paragraph by paragraph: the run text can skip progress lines the index keeps between tool calls.
+ const saved=replies.flatMap(t=>String(t.text||'').split(/\n\s*\n/)).map(p=>p.replace(/\s/g,'')).filter(Boolean);
+ for(const paragraph of saved){
   const rest=compact.slice(consumed);
-  if(saved===rest)return '';
-  if(rest.startsWith(saved)){consumed+=saved.length;continue;}
+  if(!rest)return '';
+  if(rest.startsWith(paragraph))consumed+=paragraph.length;
   // The index may already contain the completed version of the message whose deltas are still arriving.
-  if(saved.startsWith(rest)&&rest)return '';
+  else if(paragraph.startsWith(rest))return '';
  }
+ if(consumed===compact.length)return '';
  return consumed?output.slice(chars[consumed-1].index!+1):output;
 }
 // Where a sent prompt sits in the run's event order: the receipt that shows the agent read it, the queue event that

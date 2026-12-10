@@ -965,7 +965,13 @@ class Broker:
                                   protocol=protocol, images=None,
                                   **({'shared_session_from': spec['shared_session_from']} if spec.get('shared_session_from') else {}))
         launch['protocol'] = protocol
-        if launch.get('transport') == 'local':
+        if launch.get('transport') == 'local' and spec.get('operation') == 'remote_control':
+            # Claude offers Remote Control only under the account's own claude.ai login, never a proxy token or API key.
+            launch['env'] = {k: v for k, v in launch['env'].items()
+                             if k not in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL')}
+            launch['account_pool'] = {'pool': 'ccs', 'status': 'direct',
+                                      'reason': "Remote Control uses the account's own Claude login, not the pool."}
+        elif launch.get('transport') == 'local':
             import accounts, pools
             launch = pools.route(launch, spec['provider'], self.store.root / 'codex-lb-models.json',
                                  enabled=accounts._auto_cfg().get('pools', True),
@@ -1112,7 +1118,8 @@ class Broker:
             except (KeyError, TypeError, ValueError, AttributeError):
                 continue
             if abs(identity.get('start_sec', 0) - recorded_start) <= 1:
-                raise ValueError('native session is busy in another Claude process; wait or stop that session before resuming')
+                from host_connector import NativeSessionBusy
+                raise NativeSessionBusy('Claude is using this chat. Your message is still a draft. Send it here once Claude finishes.')
 
     def _send(self, ctrl, obj):
         if ctrl.get('replaying'):
@@ -2492,7 +2499,10 @@ class Broker:
                 if run.get('operation') == 'remote_control':
                     if (response.get('response') or {}).get('remote_control_available') is False:
                         raise ValueError('Remote Control is unavailable for this Claude account')
-                    self.store.update(rid, remote_control={'status': 'connecting'})
+                    # The login Claude itself reports, which can differ from the account picked in the composer.
+                    login = (response.get('response') or {}).get('account') or {}
+                    identity = {'account_id': run.get('account_id') or '', 'email': str(login.get('email') or '')}
+                    self.store.update(rid, remote_control={'status': 'connecting'}, remote_identity=identity)
                     self._send(ctrl, {'type': 'control_request', 'request_id': 'remote-on',
                                      'request': {'subtype': 'remote_control', 'enabled': True}})
                 else:
@@ -3051,9 +3061,13 @@ def instance():
 
 
 def guarded(fn):
+    from host_connector import NativeSessionBusy
+
     def handle(req, query, body):
         try:
             return fn(req, query or {}, body or {})
+        except NativeSessionBusy as exc:
+            return {'ok': False, 'code': 'native_session_busy', 'error': str(exc)}, 409
         except SessionBusy as exc:
             return {'ok': False, 'code': 'session_busy', 'active_run_id': exc.active_run_id, 'error': str(exc)}, 409
         except RequestResolved as exc:
@@ -3130,7 +3144,9 @@ def get_run(req, query, body):
 @guarded
 def list_runs(req, query, body):
     from notices import summary
-    runs = instance().store.list(summaries=True, key=query.get('key'))[:100]
+    rows = instance().store.list(summaries=True, key=query.get('key'))
+    # The newest hundred, plus any older run still alive (a Remote Control session can last days).
+    runs = rows[:100] + [r for r in rows[100:] if r.get('status') not in TERMINAL]
     return {'ok': True, 'runs': runs, 'notice_center': summary(DATA / 'notices.json')}
 
 

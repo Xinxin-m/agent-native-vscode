@@ -4,6 +4,25 @@ export function projectMembers(projects:any[],id:string){
  while(changed){changed=false;for(const p of projects)if(ids.has(p.parent_id)&&!ids.has(p.id)){ids.add(p.id);changed=true;}}
  return ids;
 }
+export function quietProjectIds(projects:any[],chats:any[],assignments:Record<string,string>,runs:any[],liveSessions:any[],now=Date.now()){
+ const active=new Set(runs.filter(run=>['starting','running','waiting','interrupting','waiting_input','waiting_approval','awaiting_input','awaiting_approval'].includes(run.status)).flatMap(run=>[run.key,run.conversation_key]).filter(Boolean));
+ for(const session of liveSessions){
+  if(session.alive&&!session.process_only&&['running','working','busy'].includes(session.status)&&Number(session.observed_at)>0&&now/1000-Number(session.observed_at)<150&&Number(session.observed_at)<=now/1000+5)active.add(session.chat_key);
+ }
+ const time=(value:any)=>typeof value==='number'?value*(value<1e12?1000:1):Date.parse(value||'');
+ const quiet=new Set<string>();
+ for(const project of projects){
+  const members=projectMembers(projects,project.id);
+  const relevant=chats.filter(chat=>!chat.archived&&members.has(assignments[chat.key]));
+  if(relevant.length){
+   if(relevant.every(chat=>!active.has(chat.key)&&Number.isFinite(time(chat.ts_last))&&now-time(chat.ts_last)>3*86400000))quiet.add(project.id);
+  }else{
+   const created=time(project.created_at);
+   if(Number.isFinite(created)&&now-created>3*86400000)quiet.add(project.id);
+  }
+ }
+ return quiet;
+}
 export function projectTree(projects:any[],all:any[],assignments:Record<string,string>,eligibility:any[]=all){
  const rows=projects.map(p=>{const ids=projectMembers(projects,p.id);const chats=all.filter(c=>!c.archived&&ids.has(assignments[c.key]));return {...p,chats,last:chats[0]?.ts_last||'',active:!p.archived&&(eligibility.filter(c=>!c.archived&&ids.has(assignments[c.key])).length>=5&&chats.length>0&&(p.pinned||Date.now()-Date.parse(chats[0]?.ts_last||'')<7*86400000))};}).sort((a,b)=>Number(!!a.pinned_bottom)-Number(!!b.pinned_bottom)||(a.pinned_bottom?0:String(b.last).localeCompare(String(a.last))));
  const output:any[]=[];const seen=new Set();

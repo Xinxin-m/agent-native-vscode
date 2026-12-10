@@ -33,6 +33,14 @@ class WorkspaceGroupingTests(unittest.TestCase):
         result['assignments']['c'] = 'new-manual'
         self.assertEqual(workspace_groups.seed_projects({'c': {'cwd': '/p'}}, result)['assignments']['c'], 'new-manual')
 
+    def test_mapped_roots_win_and_scratch_folders_create_no_project(self):
+        ix = {'a': {'cwd': '/r/paper/code', 'node': 'sc'}, 'b': {'cwd': os.path.expanduser('~/Documents/Codex/2026-12-02/x'), 'node': 'mac'},
+              'c': {'cwd': '/tmp/user/1/fail-closed-x', 'node': 'sc'}, 'd': {'cwd': '/private/var/folders/ab/T/y', 'node': 'mac'}}
+        state = {'projects': [{'id': 'paper', 'name': 'Paper', 'workspace_mappings': [{'host': 'sc', 'path': '/r/paper'}]}], 'assignments': {}}
+        result = workspace_groups.seed_projects(ix, state)
+        self.assertEqual(result['assignments'], {'a': 'paper'})
+        self.assertEqual([p['id'] for p in result['projects']], ['paper'])
+
     def test_parse_only_never_runs_model_stages(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(pipeline, 'LOG_PATH', os.path.join(tmp, 'log')), patch.object(pipeline, 'run_stage', return_value=True) as run:
             self.assertTrue(pipeline._run_pass({}, 'test', False, False, True, False))

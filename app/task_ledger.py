@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import re
 from task_capture import SOURCES, fingerprint, normalize_plan
 from remote_task_observer import thread_flags
+from task_management import Management, Rejected
 
 ACTIVE={'queued','running','waiting','waiting_for_input'}
 NATIVE_KEY=re.compile(r'^(claude|codex)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-agent-[0-9a-f]+)?$',re.I)
@@ -107,10 +108,13 @@ def build(index, projects, runs, session_key=None, active_run_ids=(), turn_entri
                 unique[identity]={'id':identity,'title':item['title'],'status':item['status'],'session_key':key,
                      'project_id':project,'project_label':labels.get(project),'thread_id':thread,
                      'thread_label':root.get('title') or root.get('title_seed') or root.get('task_title'),
+                     'session_title':meta.get('title') or meta.get('task_title'),
                      'host_id':host,'provider':execution.get('provider') or meta.get('source'),
                      'owner':meta.get('agent_label') or execution.get('provider'),
                      'updated_at':capture.get('at'),'source':source,'turn_id':turn,'run_id':execution.get('id'),
-                     'live':live,'availability':'live' if live else 'recorded'}
+                     'live':live,'availability':'live' if live else 'recorded',
+                     'evidence': 'Provider task checklist marked complete' if item['status']=='done' else None,
+                     'execution_status':execution.get('status') if live else None}
         tasks.extend(unique.values())
     plan_counts=_structured_counts(tasks)
     for row in turn_entries:
@@ -133,7 +137,7 @@ def build(index, projects, runs, session_key=None, active_run_ids=(), turn_entri
                         'policy':'provider-recorded' if not turn_entries else 'provider-and-turn-evidence','remote':'synced-transcript-mirror'}}
 
 
-def merge_observations(payload, observed, session, projects, remote_receipts=(), local_threads=(), local_links=None):
+def merge_observations(payload, observed, session, projects, remote_receipts=(), local_threads=(), local_links=None, known_sessions=None):
     host=observed.get('host_id')
     project_map=observed.get('project_map') or {}
     registered={}
@@ -189,7 +193,7 @@ def merge_observations(payload, observed, session, projects, remote_receipts=(),
         before=task_rows.get(row['id'])
         if before and _sort_at(before.get('updated_at'))>=_sort_at(row.get('updated_at')):
             continue
-        if row['status']=='cancelled' or _overlaps_plan(row,plan_counts):
+        if _overlaps_plan(row,plan_counts):
             task_rows.pop(row['id'],None)
             continue
         project=assignments.get(key) or row.get('project_id') or links.get(key,{}).get('project_id')
@@ -203,11 +207,17 @@ def merge_observations(payload, observed, session, projects, remote_receipts=(),
         project=row['project_id']
         receipts=sorted(receipts_by_registry_task[project,row['task_id']],reverse=True)
         session_keys=list(dict.fromkeys(key for _,key in receipts))
-        if session and session not in session_keys:
+        assigned=row.get('assigned_session_key')
+        if assigned and known_sessions is not None and assigned in known_sessions and assigned not in session_keys:
+            session_keys.insert(0,assigned)
+        source_key=row.get('source_session_key')
+        if known_sessions is None or source_key not in known_sessions:
+            source_key=None
+        if session and session not in session_keys and session != source_key:
             continue
-        key=session or (session_keys[0] if session_keys else None)
-        task_rows[row['id']]={**row,'session_key':key,'session_keys':session_keys,
-                              'project_label':labels.get(project),'updated_at':None}
+        key=session if session in session_keys else (session_keys[0] if session_keys else None)
+        task_rows[row['id']]={**row,'session_key':key,'session_keys':session_keys,'source_session_key':source_key,
+                              'project_label':labels.get(project),'updated_at':row.get('updated_at')}
     for row in task_rows.values():
         link=links.get(row.get('session_key'))
         if link and row.get('source')!='project-worklog' and row.get('project_id') in (link['project_id'],None,''):
@@ -222,12 +232,9 @@ def merge_observations(payload, observed, session, projects, remote_receipts=(),
     return payload
 
 
-def get_tasks(req, query, body):
+def snapshot_tasks(session=None):
     import broker
     import json_cache
-    session=query.get('session_key')
-    if session and (len(session)>220 or not all(c.isalnum() or c in '-_.' for c in session)):
-        return {'ok':False,'error':'Invalid session key.'},400
     controller=broker.instance()
     with controller.lock:
         active={rid:ctrl.get('turn_id') for rid,ctrl in controller.active.items() if ctrl.get('turn_open')}
@@ -247,6 +254,7 @@ def get_tasks(req, query, body):
         local_threads=[]
         session_observations=[]
     else:
+        index=turn_ledger.enriched_index(index,broker.DATA)
         turn_entries=turn_ledger.entries(index,runs)
         links=turn_ledger.thread_links()
         local_threads=turn_ledger.registered_threads()
@@ -254,7 +262,33 @@ def get_tasks(req, query, body):
         session_observations=turn_ledger.observations(index,projects,observed,links,session)
     payload=build(index,projects,runs,session,active,turn_entries,links)
     payload['observed_sessions']=session_observations
-    return merge_observations(payload,observed,session,projects,remote_receipts,local_threads,links)
+    return merge_observations(payload,observed,session,projects,remote_receipts,local_threads,links,index), projects
 
 
-ROUTES={('GET','/api/tasks'):get_tasks}
+def get_tasks(req, query, body):
+    import broker
+    session=query.get('session_key')
+    if session and (len(session)>220 or not all(c.isalnum() or c in '-_.' for c in session)):
+        return {'ok':False,'error':'Invalid session key.'},400
+    manager=Management(broker.DATA/'task-management.json')
+    linked=bool(session and session in manager.continuation_sessions())
+    payload,projects=snapshot_tasks(None if linked else session)
+    result=manager.project(payload,projects,session)
+    if linked:
+        def belongs(row):
+            return session in {row.get('session_key'),row.get('source_session_key'),*(row.get('session_keys') or ())}
+        result['tasks']=[row for row in result['tasks'] if belongs(row)]
+        result['dropped_tasks']=[row for row in result['dropped_tasks'] if belongs(row)]
+    return result
+
+
+def post_tasks(req, query, body):
+    import broker
+    try:
+        payload,projects=snapshot_tasks()
+        return Management(broker.DATA/'task-management.json').record(body,payload,projects)
+    except Rejected as error:
+        return {'ok':False,'error':str(error)},error.status
+
+
+ROUTES={('GET','/api/tasks'):get_tasks,('POST','/api/tasks'):post_tasks}

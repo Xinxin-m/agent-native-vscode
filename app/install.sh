@@ -150,6 +150,7 @@ if [ "$DO_HOOKS" = 1 ]; then
   echo "hooks (Claude Code):"
   # startup|resume|clear: every way a chat window begins.
   wire_hook "$CLAUDE_SETTINGS" SessionStart 'startup|resume|clear' 2400
+  wire_hook "$CLAUDE_SETTINGS" Stop '*' 60
   # SessionEnd: capture the chat that just finished without waiting for the
   # next launch. The refresh detaches, so the short budget is not a problem.
   wire_hook "$CLAUDE_SETTINGS" SessionEnd '*' 60

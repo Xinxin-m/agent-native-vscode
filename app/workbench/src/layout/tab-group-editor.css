@@ -1,0 +1,14 @@
+.dv-context-menu:has(.tab-group-editor){padding:0;width:max-content;max-width:calc(100vw - 16px)}
+.tab-group-editor{box-sizing:border-box;display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px;color:var(--ink);background:var(--panel);max-width:100%;font-size:12px}
+.tab-group-editor input,.tab-group-editor button{box-sizing:border-box;height:27px;color:inherit;border:1px solid transparent;border-radius:5px;font:inherit}
+.tab-group-editor input{width:142px;padding:0 7px;background:var(--paper);border-color:var(--line)}
+.tab-group-editor button{padding:0 6px;background:transparent;cursor:pointer;white-space:nowrap}
+.tab-group-editor button:hover{background:var(--chip)}
+.tab-group-editor button:disabled{opacity:.45;cursor:default}
+.tab-group-editor :is(input,button):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.tab-group-editor .tab-group-save{display:grid;place-items:center;padding:0;width:27px}
+.tab-group-palette{display:flex;align-items:center;gap:4px;padding-inline:3px}
+.tab-group-palette button,.tab-group-palette button:hover{width:18px;height:18px;padding:0;border-radius:50%;border-color:var(--line);background:var(--group-swatch)}
+.tab-group-palette button:is([aria-pressed=true],:hover){outline:1px solid var(--ink);outline-offset:1px}
+@media(max-width:660px){.dv-context-menu:has(.tab-group-editor){max-width:calc(100vw - 64px)}}
+@media(pointer:coarse){.tab-group-editor :is(input,button){height:34px}.tab-group-palette button,.tab-group-palette button:hover{width:25px;height:25px}}

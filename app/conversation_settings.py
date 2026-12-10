@@ -147,4 +147,19 @@ def picker(req,query,body):
         return choose_folder(body.get('path') or '')
     except (ValueError,OSError,subprocess.TimeoutExpired) as exc:return {'ok':False,'error':str(exc)},400
 
-ROUTES={('GET','/api/conversation/defaults'):defaults,('POST','/api/conversation/folder'):picker}
+def folder_check(req,query,body):
+    """Whether a typed working folder exists on the chosen host. Remote hosts use the read-only data alias."""
+    path=query.get('path') or ''
+    if not path.startswith('/') or '\x00' in path:return {'exists':False}
+    if query.get('host_id','mac') in ('mac','local'):
+        return {'exists':True,'path':os.path.realpath(path)} if os.path.isdir(path) else {'exists':False}
+    import file_service,remote_files
+    try:
+        return {'exists':True,'path':remote_files.request(query['host_id'],'root',{'root':path})['path']}
+    except file_service.FileError as exc:
+        if exc.status in (403,404):return {'exists':False}
+        return {'exists':None,'error':str(exc)}
+
+
+ROUTES={('GET','/api/conversation/defaults'):defaults,('POST','/api/conversation/folder'):picker,
+        ('GET','/api/conversation/folder/check'):folder_check}

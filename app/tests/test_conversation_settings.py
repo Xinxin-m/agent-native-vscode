@@ -28,6 +28,31 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn(tmp,run.call_args.kwargs['input'])
 
 
+class FolderCheckTests(unittest.TestCase):
+    def check(self, **query):
+        return settings.ROUTES[('GET', '/api/conversation/folder/check')](None, query, None)
+
+    def test_mac_folder_exists_or_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.check(host_id='mac', path=tmp), {'exists': True, 'path': os.path.realpath(tmp)})
+            self.assertEqual(self.check(host_id='mac', path=tmp + '/missing')['exists'], False)
+            Path(tmp, 'file.txt').write_text('x')
+            self.assertEqual(self.check(host_id='mac', path=tmp + '/file.txt')['exists'], False)
+
+    def test_relative_path_is_not_a_folder(self):
+        self.assertEqual(self.check(host_id='mac', path='Research')['exists'], False)
+
+    def test_remote_folder_uses_the_read_only_reader(self):
+        with patch('remote_files.request', return_value={'ok': True, 'path': '/home/example/project'}) as reader:
+            self.assertEqual(self.check(host_id='sc', path='/home/example/project/'), {'exists': True, 'path': '/home/example/project'})
+        reader.assert_called_once_with('sc', 'root', {'root': '/home/example/project/'})
+
+    def test_remote_missing_folder_reports_not_found(self):
+        import file_service
+        with patch('remote_files.request', side_effect=file_service.FileError('not_found', 'No such directory', 404)):
+            self.assertEqual(self.check(host_id='sc', path='/nope')['exists'], False)
+
+
 class ForkTests(unittest.TestCase):
     def test_explicit_handoff_uses_destination_folder_and_excludes_future_context(self):
         import broker

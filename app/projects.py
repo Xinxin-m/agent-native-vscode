@@ -1,6 +1,6 @@
 """User-owned project organization. No transcript writes and no model calls.
 
-Metadata lives on canonical projects.json records: pinned, pin_order, group and
+Metadata lives on canonical projects.json records: pinned, pin_order, group, domain and
 workspace_mappings. Merge previews are optimistic, revision-checked transactions.
 """
 import copy
@@ -11,17 +11,16 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import threading
 import time
-import uuid
 
 from workspace_groups import mark_manual, preserve_project
 from automation import AUTOMATION_PROJECT, automation_kind, effective_projects
 import json_cache
+import projects_store
 
 DATA = Path(__file__).resolve().parent / 'data'
-_LOCK = threading.RLock()
+_LOCK = projects_store.LOCK
 RESERVED = AUTOMATION_PROJECT['id']
 
 
@@ -174,30 +173,9 @@ def catalog(data=DATA, inputs=None):
             'groups': sorted({p['group'] for p in rows if p['group']}, key=str.casefold)}
 
 
-def _save(data, original, updated):
-    data = Path(data)
-    snapshots = data / 'project-snapshots'
-    snapshots.mkdir(exist_ok=True)
-    stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
-    snapshot = snapshots / (stamp + '-' + uuid.uuid4().hex[:8] + '.json')
-    # Preserve the exact original bytes, including fields unknown to this module.
-    with snapshot.open('xb') as out:
-        out.write((data / 'projects.json').read_bytes())
-        out.flush(); os.fsync(out.fileno())
-    fd, temp = tempfile.mkstemp(prefix='.projects-', suffix='.tmp', dir=data)
-    try:
-        with os.fdopen(fd, 'w') as out:
-            json.dump(updated, out, ensure_ascii=False, indent=1)
-            out.flush(); os.fsync(out.fileno())
-        os.replace(temp, data / 'projects.json')
-    finally:
-        if os.path.exists(temp): os.unlink(temp)
-    return snapshot.name
-
-
 def mutate(body, data=DATA):
     if not isinstance(body, dict): raise CatalogError('Expected an action object')
-    with _LOCK:
+    with projects_store.locked(data):
         inputs = _inputs(data)
         original, index, flags, config = inputs
         value = copy.deepcopy(original)
@@ -272,6 +250,16 @@ def mutate(body, data=DATA):
             target['workspace_mappings'] = _mappings(mappings)
             target['merged_from'] = sorted(set(target.get('merged_from', []) + sources + [s for p in source_rows for s in p.get('merged_from', [])]))
             value['projects'] = [p for p in value['projects'] if p['id'] not in sources]
+        elif action == 'create':
+            pid = _text(body.get('id'), 'project id', 80)
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', pid): raise CatalogError('Invalid project id')
+            if pid in by_id: raise CatalogError('Project already exists')
+            value['projects'].append({'id': pid, 'name': _text(body.get('name'), 'project name'), 'user_curated': True})
+        elif action == 'order':
+            ids = body.get('ids')
+            if not isinstance(ids, list) or any(i not in by_id for i in ids): raise CatalogError('Order lists unknown projects')
+            rank = {pid: i for i, pid in enumerate(ids)}
+            value['projects'].sort(key=lambda row: rank.get(row['id'], len(ids)))
         else:
             p = project(body.get('id'))
             if action in ('pin', 'unpin'):
@@ -290,6 +278,9 @@ def mutate(body, data=DATA):
                 p['name'] = _text(body.get('name'), 'project name')
                 if re.sub('[^a-z0-9]', '', p['name'].lower()) == 'automationruns': raise CatalogError('Automation runs is reserved')
             elif action == 'group': p['group'] = _text(body.get('group'), 'group name', empty=True)
+            elif action == 'domain':
+                preserve_project(value, p['id'])
+                p['domain'] = _text(body.get('domain'), 'domain', empty=True)
             elif action == 'mapping': p['workspace_mappings'] = _mappings(body.get('workspace_mappings'))
             elif action == 'workspace':  # where new chats of this project start; no host or folder needs to be open
                 if body.get('clear') is True:
@@ -298,7 +289,7 @@ def mutate(body, data=DATA):
                     row = _mappings([{'host': body.get('host_id'), 'path': body.get('path')}])[0]
                     p['default_workspace'] = {'host_id': row['host'], 'path': row['path']}
             else: raise CatalogError('Unknown project action')
-        snapshot = _save(data, original, value)
+        snapshot = projects_store.save(data, value)
         if body.get('compact') is True:
             return {'ok': True, 'snapshot': snapshot}
         return {**catalog(inputs=(value, index, flags, config)), 'snapshot': snapshot}

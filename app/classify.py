@@ -15,6 +15,8 @@ import json, os, re, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clis  # noqa: E402  (resolve the CLI even under a service's minimal PATH)
+import copy
+import projects_store
 from automation import automation_kind, effective_projects, human_project_name
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -56,13 +58,17 @@ PROJECT_EXAMPLES = _CFG.get("project_examples") or DEFAULT_PROJECT_EXAMPLES
 PROJECT_RULES = [str(r) for r in (_CFG.get("project_rules") or []) if str(r).strip()]
 
 
-def atomic_json_dump(obj, path, indent=None):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh, ensure_ascii=False, indent=indent)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+def save_projects(proj, base, index):
+    """Write only this run's changes onto the file as it is now; the model calls take minutes."""
+    with projects_store.locked(os.path.dirname(PROJECTS)):
+        fresh = json.load(open(PROJECTS))
+        for k, v in proj["assignments"].items():
+            if base["assignments"].get(k) != v:
+                fresh["assignments"][k] = v
+        ids = {p["id"] for p in fresh["projects"]}
+        fresh["projects"] += [p for p in proj["projects"] if p["id"] not in ids]
+        projects_store.save(os.path.dirname(PROJECTS), effective_projects(index, fresh))
+
 
 PROMPT = """You are organizing a person's AI-chat history into PROJECTS, the way ChatGPT/Claude group chats into project folders. """ + USER_CONTEXT + """
 
@@ -113,26 +119,28 @@ def main():
             titles = json.load(fh).get("titles") or {}
     except (OSError, ValueError, AttributeError):
         titles = {}
-    proj = {"projects": [], "assignments": {}}
-    if os.path.exists(PROJECTS) and not reclassify_all:
-        try:
-            with open(PROJECTS) as fh:
-                proj = json.load(fh)
-        except Exception:
-            pass
+    with projects_store.locked(os.path.dirname(PROJECTS)):
+        proj = {"projects": [], "assignments": {}}
+        if os.path.exists(PROJECTS) and not reclassify_all:
+            try:
+                with open(PROJECTS) as fh:
+                    proj = json.load(fh)
+            except Exception:
+                pass
 
-    # Explicit paid refinement may replace only untouched workspace seeds.
-    # A drag/drop placement to a different project always wins.
-    if "--refine-workspaces" in sys.argv:
-        from workspace_groups import refine_workspace_seeds
-        refine_workspace_seeds(proj)
+        # Explicit paid refinement may replace only untouched workspace seeds.
+        # A drag/drop placement to a different project always wins.
+        if "--refine-workspaces" in sys.argv:
+            from workspace_groups import refine_workspace_seeds
+            refine_workspace_seeds(proj)
 
-    # assignments for chats that left the index (deleted, or filtered out)
-    for k in [k for k in proj["assignments"] if k not in index]:
-        proj["assignments"].pop(k)
+        # assignments for chats that left the index (deleted, or filtered out)
+        for k in [k for k in proj["assignments"] if k not in index]:
+            proj["assignments"].pop(k)
 
-    proj = effective_projects(index, proj)
-    atomic_json_dump(proj, PROJECTS, indent=1)
+        proj = effective_projects(index, proj)
+        projects_store.save(os.path.dirname(PROJECTS), proj)
+    base = copy.deepcopy(proj)
     # A chat with only a provisional title has not been labelled yet; it waits for its first label.
     waiting = {k for k, v in enrich.items() if isinstance(v, dict) and v.get('provisional')}
     todo = [k for k in index if not index[k].get('is_child') and not automation_kind(index[k]) and k not in proj.get('manual_assignments', []) and k not in waiting and (reclassify_all or k not in proj["assignments"])]
@@ -212,7 +220,7 @@ def main():
         # misc pinned last, everything else keeps model order
         proj["projects"].sort(key=lambda x: x.get("pinned_bottom", False))
         proj = effective_projects(index, proj)
-        atomic_json_dump(proj, PROJECTS, indent=1)
+        save_projects(proj, base, index)
 
     missing = [k for k in todo if k not in proj["assignments"]]
     print(f"assigned {n_set}; projects: {[p['name'] for p in proj['projects']]}")

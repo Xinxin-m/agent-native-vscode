@@ -119,6 +119,17 @@ class LaunchRoutingTests(unittest.TestCase):
         pools.poll(str(self.cwd / 'notices.json'), 90, readers=(lambda: snapshot('full', 'cooling'),))
         self.assertEqual(self.launch('claude')['account_pool']['status'], 'pooled')
 
+    def test_remote_control_uses_the_accounts_own_claude_login(self):
+        # Claude reports remote_control_available false under ANTHROPIC_AUTH_TOKEN (the pool's
+        # proxy token); only the account's claude.ai login can register a Remote Control session.
+        launch = self.obj._launch({'provider': 'claude', 'operation': 'remote_control', 'host_id': 'mac',
+                                   'cwd': str(self.cwd), 'session_id': 'sess-1', 'account_id': '', 'model': ''})
+        self.assertEqual(launch['account_pool']['status'], 'direct')
+        self.assertNotIn('ANTHROPIC_AUTH_TOKEN', launch['env'])
+        self.assertNotIn('ANTHROPIC_BASE_URL', launch['env'])
+        self.assertNotIn('ANTHROPIC_API_KEY', launch['env'])
+        self.assertEqual(launch['env']['CLAUDE_CONFIG_DIR'], os.path.realpath(self.claude_home))
+
     def test_setting_turns_the_pools_off(self):
         accounts.set_auto({'pools': False})
         self.addCleanup(accounts.set_auto, {'pools': True})

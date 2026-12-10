@@ -46,5 +46,6 @@ export function submittedMessages(turns:any[],sent:any[],run:any,events:any[]=[]
 }
 export function nativeRunError(error:any){
  const raw=typeof error==='string'?error:JSON.stringify(error);
+ if(/busy in (?:its original client|another Claude process)/i.test(raw||''))return 'Claude was using this chat when Library tried to send. Check again to send your saved message.';
  return /already has an active writer/i.test(raw||'')?'The native Codex client still owns this session. Release it there before retrying, or create an explicit fork. You can recover the submitted message below.':raw;
 }

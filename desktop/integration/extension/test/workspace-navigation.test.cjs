@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {showInitialChats,openWorkspaceFolder,createWorkspaceChoice}=require('../workspace-navigation.cjs');
+const {showInitialChats,revealWorkspaceFolder,createWorkspaceChoice,canBrowseFilesHost}=require('../workspace-navigation.cjs');
 
 function harness(folders=[],tabs=[],workspaceFile){
  const calls=[],values=new Map();
@@ -10,20 +10,20 @@ function harness(folders=[],tabs=[],workspaceFile){
   window:{tabGroups:{all:[{tabs}]}},commands:{executeCommand:async(...args)=>{calls.push(args)}}};
  return {vscode,state,calls,values};
 }
-test('opening the first root reveals Explorer before replacing the extension host',async()=>{
- const h=harness(),folder={uri:'file:///Projects',name:'Projects'};
- await openWorkspaceFolder(h.vscode,folder);
- assert.deepEqual(h.calls,[['workbench.view.explorer'],['add',0,0,folder]]);
- const restarted=harness([folder]);
- await showInitialChats(restarted.vscode,restarted.state,()=>assert.fail('Opened a draft'));
- assert.deepEqual(restarted.calls,[]);
+test('read-alias-only SSH hosts remain available to the Files workspace picker',()=>{
+ assert.equal(canBrowseFilesHost({id:'cluster',configured:false,can_browse_files:true}),true);
+ assert.equal(canBrowseFilesHost({id:'cluster',configured:false}),false);
+ assert.equal(canBrowseFilesHost({id:'cluster'}),true);
 });
-test('opening a second root or a folder already open leaves Explorer selected',async()=>{
- const first={uri:'file:///Projects',name:'Projects'},second={uri:'library-file://cluster/',name:'Cluster'};
- const h=harness([first]);
- await openWorkspaceFolder(h.vscode,second);
- await openWorkspaceFolder(h.vscode,first);
- assert.deepEqual(h.calls,[['workbench.view.explorer'],['add',1,0,second],['workbench.view.explorer']]);
+test('adding the first folder registers it in Files without changing VS Code workspaces',async()=>{
+ const h=harness(),calls=[];
+ h.vscode.workspace.updateWorkspaceFolders=()=>{throw Error('must not update workspace folders');};
+ const root={id:'root-1',path:'/Projects',label:'Projects'};
+ const registered=await revealWorkspaceFolder(h.vscode,async(path,body)=>{calls.push([path,body]);return {root};},h.state,{host_id:'mac',path:'/Projects',access:'write'});
+ assert.equal(registered,root);
+ assert.deepEqual(calls,[['/api/files/roots',{host_id:'mac',path:'/Projects',access:'write'}]]);
+ assert.equal(h.values.get('library.pendingWorkspace').id,'root-1');
+ assert.deepEqual(h.calls,[['workbench.view.extension.library'],['library.navigation.focus']]);
 });
 test('activation defaults to Chats only once in a new empty window',async()=>{
  const h=harness();let drafts=0;

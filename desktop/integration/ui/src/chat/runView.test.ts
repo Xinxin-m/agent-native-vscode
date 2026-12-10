@@ -51,6 +51,11 @@ describe('final answer stays outside the folded tool group',()=>{
   expect(liveSegments(events,'Second reply.',[])).toEqual([{text:'Second reply.'}]);
   expect(runView(turns.slice(0,1),events,output).answer).toBe(output);
  });
+ it('leaves a recorded answer to the transcript when the run text skips progress lines the transcript kept',()=>{
+  const turns=[{role:'user',text:'go'},{role:'assistant',text:'Reading the brief.\n\nThe cleanup starts later.\n\nWriting the model now.\n\nI wrote the model.\n\n- one\n- two'}];
+  expect(runView(turns,[],'The cleanup starts later.\n\nI wrote the model.\n\n- one\n- two').answer).toBe('');
+  expect(runView(turns,[],'The cleanup starts later.\n\nI wrote the model.\n\nA new paragraph.').answer).toBe('\n\nA new paragraph.');
+ });
 });
 it('collects streamed thinking from Claude and Codex events',()=>{
  expect(runThinking([e(1,'provider_event',{event:{type:'assistant',message:{content:[{type:'thinking',thinking:'Plan it.'},{type:'text',text:'Hi'}]}}})])).toBe('Plan it.');

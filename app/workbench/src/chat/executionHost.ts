@@ -2,17 +2,19 @@ import {useEffect,useState} from 'react';
 import {api} from '../api/client';
 
 type ExecutionHost={id:string;state:string;can_execute:boolean;observed_at:number;error?:string;accounts?:any[];default_cwd?:string};
-type ProbeRequest=(path:string,body:{id:string},signal:AbortSignal)=>Promise<{host?:ExecutionHost}>;
+type ProbeRequest=(path:string,body:{id:string;reconnect?:boolean},signal:AbortSignal)=>Promise<{host?:ExecutionHost}>;
 type HostCheck={hostId:string;phase:'checking'}|{hostId:string;phase:'ready';host:ExecutionHost}|{hostId:string;phase:'unavailable';error:string};
 const inFlight=new Map<string,Promise<ExecutionHost>>();
 const observers=new Map<string,Set<(result:HostCheck)=>void>>();
 
 function publish(result:HostCheck){observers.get(result.hostId)?.forEach(observer=>observer(result))}
 
-export function probeExecutionHost(hostId:string,request:ProbeRequest=api):Promise<ExecutionHost>{
+/** Reconnect first refreshes a cluster's compute-node lookup on the Mac, then checks as usual. */
+export function probeExecutionHost(hostId:string,request:ProbeRequest=api,reconnect=false):Promise<ExecutionHost>{
  const ongoing=inFlight.get(hostId);
  if(ongoing)return ongoing;
- const probe=request('/api/hosts/probe',{id:hostId},AbortSignal.timeout(65_000)).then(({host})=>{
+ if(reconnect)publish({hostId,phase:'checking'});
+ const probe=request('/api/hosts/probe',reconnect?{id:hostId,reconnect:true}:{id:hostId},AbortSignal.timeout(reconnect?80_000:65_000)).then(({host})=>{
   if(host?.id!==hostId)throw Error('The probe returned a different execution location.');
   if(!host.observed_at||typeof host.can_execute!=='boolean'||(host.can_execute&&host.state!=='online'))throw Error('The execution location did not return a valid status.');
   return host;

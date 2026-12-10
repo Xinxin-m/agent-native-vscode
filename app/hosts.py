@@ -116,6 +116,7 @@ def host_records():
     folders_by_host = _workspaces(_index())
     for record in byid.values():
         folders = folders_by_host.get(record['id'], [])
+        record['can_browse_files'] = record.get('transport') == 'local' or bool(record.get('read_alias'))
         record['workspaces'] = folders
         record['default_cwd'] = record.get('default_cwd') or (folders[0] if folders else os.path.expanduser('~') if record['id']=='mac' else '')
     return list(byid.values())
@@ -275,9 +276,25 @@ def post_probe(req, query, body):
     if origin and origin not in ('http://' + host, 'https://' + host):
         return {'error': 'Cross-origin host probe rejected'}, 403
     try:
-        return {'host': probe_host((body or {}).get('id'))}
+        host_id = (body or {}).get('id')
+        if (body or {}).get('reconnect') is True:
+            refresh_node(get_host(host_id))
+        return {'host': probe_host(host_id)}
     except ValueError as exc:
         return {'error': str(exc)}, 400
+
+
+NODE_LOOKUP = os.environ.get('LIBRARY_SLURM_NODE_LOOKUP', '')
+
+
+def refresh_node(host):
+    """Reconnect: a cluster's cached compute node can be stale after its allocation moved; one live lookup."""
+    if host.get('kind') != 'slurm' or not NODE_LOOKUP or not os.access(NODE_LOOKUP, os.X_OK):
+        return
+    try:
+        subprocess.run([NODE_LOOKUP, '--refresh'], stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+    except subprocess.TimeoutExpired:
+        pass  # the probe that follows reports the connection state
 
 
 def _merge_account_status(host_id, state):

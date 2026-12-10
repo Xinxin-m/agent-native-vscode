@@ -1,4 +1,5 @@
 import {GroupPicker} from './layout/GroupPicker';
+import {TabGroupEditor,tabGroupKeyboardMenu} from './layout/TabGroupEditor';
 import {MenuFlyout,OrderedMenu,type MenuItem} from './ui/OrderedMenu';
 import React,{useState,useRef,useEffect,useCallback,createContext,useContext} from 'react';
 import {ignoresChatFileDrop} from './open/chatFileDrag';
@@ -19,6 +20,7 @@ import {Settings} from './navigation/Settings';
 import {Conversation} from './chat/Conversation';
 import {ProjectMap} from './projectMap/ProjectMap';
 import {ActivityRail} from './navigation/ActivityRail';
+import {FloatingCommandCenter} from './navigation/FloatingCommandCenter';
 import {Projects} from './navigation/Projects';
 import {Recent} from './navigation/Recent';
 import {FileViewer} from './viewers/FileViewer';
@@ -159,6 +161,11 @@ function Welcome(){const {newChat,history,showGroups}=useContext(ShellContext);r
 class ErrorBoundary extends React.Component<any,{error:string}>{state={error:''};static getDerivedStateFromError(e:any){return {error:e.message};}render(){return this.state.error?<div className="viewer-error"><h2>This view could not load</h2><p>{this.state.error}</p><button onClick={()=>this.setState({error:''})}>Retry</button></div>:this.props.children;}}
 
 export default function App(){
+ useEffect(()=>{
+  window.addEventListener('keydown',tabGroupKeyboardMenu,true);
+  return ()=>window.removeEventListener('keydown',tabGroupKeyboardMenu,true);
+ },[]);
+
  const [data,setData]=useState<any>(null),[accounts,setAccounts]=useState<any[]>([]),[hosts,setHosts]=useState<any[]>([]),[runs,setRuns]=useState<any[]>([]),[attention,setAttention]=useState<any[]>([]),[liveSessions,setLiveSessions]=useState<any[]>([]),[error,setError]=useState('');
  const [preferences,setPrefs]=useState<Preferences>(()=>(()=>{const p={...defaultPreferences,...load('workbench-preferences',{})};if(!p.interfaceScaleVersion){p.fontSize=14;p.interfaceScaleVersion=1;}else if(![12,13,14,16,18].includes(p.fontSize))p.fontSize=14;if(['preview','browser-tab','browser-window','browser-current','default-browser'].includes(p.openDefault))p.openDefault='tab';return p;})());
  useEffect(()=>{
@@ -268,7 +275,11 @@ export default function App(){
    const unused=target==='tab'&&isPlainNewChat(r)&&group?unusedNewChat(group.panels,p=>conversations.get(conversationIdentity(p))):undefined;if(unused){unused.api.setActive();return unused;}
    const defaultPreview=!destination&&r.kind==='file'&&['right','below','preview'].includes(target);
    let destinationGroup=group,position:any=group?{referenceGroup:group.id,direction:'within'}:undefined;
-   if(defaultPreview&&target==='right'&&group){
+   if(target==='background'&&group){
+    const choice=fileTargetPane(apiDock.groups.map(g=>({id:g.id,rect:g.element.getBoundingClientRect()})),group.id);
+    destinationGroup='group' in choice?apiDock.groups.find(g=>g.id===choice.group):undefined;
+    position=destinationGroup?{referenceGroup:destinationGroup.id,direction:'within'}:{referenceGroup:group.id,direction:'right'};
+   }else if(defaultPreview&&target==='right'&&group){
     const choice=fileTargetPane(apiDock.groups.map(g=>({id:g.id,rect:g.element.getBoundingClientRect()})),group.id);
     destinationGroup='group' in choice?apiDock.groups.find(g=>g.id===choice.group):undefined;
     position=destinationGroup?{referenceGroup:destinationGroup.id,direction:'within'}:{referenceGroup:group.id,direction:'right'};
@@ -282,6 +293,7 @@ export default function App(){
    const preview=target==='preview';
    const found=existingFile||findOpenChat(apiDock.panels,r)||(['project','settings','sessions','files','notifications'].includes(r.kind)?apiDock.panels.find(p=>viewIdentity(p.params.resource)===id):null)||(r.kind!=='file'&&destinationGroup?.panels.find(p=>viewIdentity(p.params.resource)===id));
    if(found){
+    if(target==='background')return found;
     if(r.kind==='chat'&&(groupId||target==='right'||target==='below'))found.api.moveTo({group:destinationGroup||group,position:target==='right'?'right':target==='below'?'bottom':'center'});
     found.api.setActive();
     if(r.kind==='settings'&&r.title)found.api.setTitle(r.title);
@@ -297,7 +309,7 @@ export default function App(){
    const replaced:any[]=[];
    if(preview&&destinationGroup){for(const previous of [...destinationGroup.panels].filter(p=>p.params.preview&&p.params.resource.kind==='file')){if(snapshot(documentKey(previous.params.resource)).dirty)previous.api.updateParameters({...previous.params,preview:false});else replaced.push(previous);}}
    const title=r.title||r.url||r.path?.split('/').at(-1)||latestData.current?.chats?.find(c=>c.key===r.key)?.title||(r.kind==='chat'?'New chat':r.kind==='settings'?'Settings':r.kind==='notifications'?(r.mode==='history'?'History':'Notifications'):r.kind==='overview'?'Agent overview':r.kind==='files'?'Files':'Workspace');
-   const added=apiDock.addPanel({id:id+':'+crypto.randomUUID().slice(0,8),component:'resource',title:r.mode==='diff'?title+' · Changes':title,params:{resource:r,preview},position});
+   const added=apiDock.addPanel({id:id+':'+crypto.randomUUID().slice(0,8),component:'resource',inactive:target==='background',title:r.mode==='diff'?title+' · Changes':title,params:{resource:r,preview},position});
    for(const previous of replaced)previous.api.close();
    const welcome=r.kind!=='welcome'&&apiDock.getPanel('welcome');if(welcome&&welcome.group===added.group)welcome.api.close();
    if(defaultPreview&&group)previewTargets.current[group.id]=added.group.id;
@@ -578,7 +590,12 @@ export default function App(){
    setMode('files');setSidebar(true);
    requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.sidebar input[aria-label="Open file or folder path"]')?.focus());
   }),
-  command('folder','Open folder',()=>{dismiss();open({kind:'files',title:'Open workspace',root_id:''},'tab',groupId)},{icon:<Folder size={14}/>})
+  command('folder','Add folder to Files',()=>{
+   dismiss();
+   dock.current?.groups.find(pane=>pane.id===groupId)?.api.setActive();
+   setMode('files');setSidebar(true);
+   requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.sidebar input[aria-label="Open file or folder path"]')?.focus());
+  },{icon:<Folder size={14}/>})
  ];
  const addItems:MenuItem[]=addState?.pick?[
   command('claude','Claude Code',()=>{setAdd(null);newChat(addState.groupId,addState.destination,undefined,'claude')},{icon:<MessageSquare size={14}/>}),
@@ -642,14 +659,17 @@ export default function App(){
   }
  }
  return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
- <PathContextMenu/><SeenReporter dock={dock} active={active} groups={groupCount}/><div className={'app '+(utilityWindow?'utility-window sidebar-hidden':!sidebar?'sidebar-hidden':'')} style={{'--sidebar-width':width+'px'} as any}>
+ <FloatingCommandCenter/><PathContextMenu/><SeenReporter dock={dock} active={active} groups={groupCount}/><div className={'app '+(utilityWindow?'utility-window sidebar-hidden':!sidebar?'sidebar-hidden':'')} style={{'--sidebar-width':width+'px'} as any}>
   {!utilityWindow&&<ActivityRail mode={mode} sidebar={sidebar} onSelect={next=>{if(next==='search'){setSidebar(true);setMode('search');setTimeout(()=>window.dispatchEvent(new Event('library-search')),0);return;}setSidebar(!(sidebar&&(mode===next||next==='chats'&&mode==='search')));setMode(next)}}/>}
   {sidebar&&!utilityWindow&&<><Sidebar mode={mode} setMode={setMode} onContext={showMenu} onDismiss={()=>setSidebar(false)}/><button className="sidebar-scrim" aria-label="Dismiss navigation overlay" onClick={()=>setSidebar(false)}/></>}
   {sidebar&&!utilityWindow&&<div role="separator" aria-label="Resize navigation" aria-orientation="vertical" className="sidebar-resizer" onPointerDown={resize} tabIndex={0} onKeyDown={e=>{if(e.key==='ArrowLeft')setWidth(w=>Math.max(210,w-20));if(e.key==='ArrowRight')setWidth(w=>Math.min(430,w+20));}}/>}
   <main className="workspace">
    {error&&!sidebar&&<div className="connection-error">{error}<button onClick={refresh}>Retry connection</button></div>}
    {narrow&&paneOptions.length>1&&<div className="narrow-pane-selector"><label>Pane <select aria-label="Active pane" value={active?.group?.id||''} onChange={e=>{const group=dock.current?.groups.find(g=>g.id===e.target.value);if(group?.activePanel){group.activePanel.api.setActive();narrowController.current?.activate(group.activePanel);}}}>{paneOptions.map((g,i)=><option value={g.id} key={g.id}>{i+1} · {g.title}</option>)}</select></label></div>}
-   <div className="workbench-canvas" onDragOverCapture={e=>{
+   <div className="workbench-canvas" onDoubleClickCapture={e=>{
+    const chip=(e.target as HTMLElement).closest('.dv-tab-group-chip');
+    chip?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:e.clientX,clientY:e.clientY}));
+   }} onDragOverCapture={e=>{
     if(e.dataTransfer.types.includes('application/library-resource')&&(e.target as HTMLElement).closest('.dv-tab-group-chip,.dv-tab--grouped'))e.preventDefault()
    }} onDropCapture={e=>{
     const target=(e.target as HTMLElement).closest('.dv-tab-group-chip,.dv-tab--grouped');
@@ -681,7 +701,11 @@ export default function App(){
     group.expand();panel.api.setActive();setHistory(null);setHistoryDragging(false);
    }}>
     {!groupCount&&<SecondaryToggle float/>}
-    <DockviewReact tabGroupColors={groupColors} className="dockview-theme-workbench" components={{resource:Panel}} defaultTabComponent={Tab} rightHeaderActionsComponent={GroupActions} onReady={ready} getTabGroupChipContextMenuItems={({tabGroup,group})=>[{label:'Close group',action:()=>closeGroup(group.id,tabGroup.id)},{label:'Dissolve group',action:()=>dissolveGroup(group.id,tabGroup)}]} watermarkComponent={Welcome} disableFloatingGroups={false}/>
+    <DockviewReact tabGroupColors={groupColors} className="dockview-theme-workbench" components={{resource:Panel}} defaultTabComponent={Tab} rightHeaderActionsComponent={GroupActions} onReady={ready} getTabGroupChipContextMenuItems={({tabGroup,group,event})=>[{component:({close})=><TabGroupEditor group={tabGroup} colors={groupColors} close={()=>{
+     close();
+     const target=event.target as HTMLElement|null;
+     target?.closest<HTMLElement>('.dv-tab-group-chip')?.focus({preventScroll:true});
+    }} onDissolve={()=>dissolveGroup(group.id,tabGroup)} onCloseGroup={()=>closeGroup(group.id,tabGroup.id)}/> }]} watermarkComponent={Welcome} disableFloatingGroups={false}/>
    </div>
   </main>
   <NotificationsPanel/>

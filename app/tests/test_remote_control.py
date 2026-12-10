@@ -40,6 +40,14 @@ class NativeCommandsTests(unittest.TestCase):
    if predicate(value):return value
    time.sleep(.01)
   self.fail('Timed out: '+repr(self.store.get(rid)))
+ def test_run_list_keeps_a_long_lived_remote_session_beyond_the_newest_hundred(self):
+  for i in range(105):
+   run=self.store.create({'provider':'claude','operation':'message'});self.store.update(run['id'],status='completed',created_at='2026-12-04T00:%02d:%02d'%(i//60,i%60))
+  old=self.store.create({'provider':'claude','operation':'remote_control'})
+  self.store.update(old['id'],status='remote_idle',created_at='2026-12-01T00:00:00')
+  with patch.object(broker,'instance',return_value=self.controller),patch('notices.summary',return_value={}):
+   ids=[r['id'] for r in broker.list_runs(None,{},None)['runs']]
+  self.assertIn(old['id'],ids);self.assertEqual(len(ids),101)
  def test_remote_owns_one_process_across_two_turns_and_disconnects(self):
   spec={'provider':'claude','operation':'remote_control','cwd':self.tmp.name,'host_id':'mac','session_id':'synthetic','key':'claude-synthetic','message':'/remote-control','prompt':'/remote-control'}
   launch={'argv':[sys.executable,'-u','-c',FAKE_CLAUDE],'cwd':self.tmp.name,'env':os.environ.copy(),'protocol':'claude-stream'}
@@ -58,6 +66,19 @@ class NativeCommandsTests(unittest.TestCase):
    self.controller.control(rid,{'action':'remote_control','enabled':False})
    done=self.wait(rid,lambda r:r['status'] in broker.TERMINAL)
    self.assertEqual(done['status'],'completed');self.assertEqual(done['remote_control']['status'],'disconnected')
+ def test_remote_identity_is_the_login_claude_reports_not_the_picker_choice(self):
+  fake=FAKE_CLAUDE.replace("value={'remote_control_available':True}","value={'remote_control_available':True,'account':{'email':'y@example.com','tokenSource':'claude.ai'}}")
+  spec={'provider':'claude','operation':'remote_control','cwd':self.tmp.name,'host_id':'mac','session_id':'synthetic','key':'claude-synthetic','message':'/remote-control','prompt':'/remote-control','account_id':'claude-x'}
+  launch={'argv':[sys.executable,'-u','-c',fake],'cwd':self.tmp.name,'env':os.environ.copy(),'protocol':'claude-stream','account_id':'claude-x'}
+  with patch.object(self.controller,'_launch',return_value=launch),patch.object(self.controller,'_reject_live_resume'):
+   rid=self.controller.start(spec)['id'];run=self.wait(rid,lambda r:r['status']=='remote_idle')
+   self.assertEqual(run['remote_identity'],{'account_id':'claude-x','email':'y@example.com'})
+ def test_remote_identity_without_a_reported_email_stays_unknown(self):
+  spec={'provider':'claude','operation':'remote_control','cwd':self.tmp.name,'host_id':'mac','session_id':'synthetic','key':'claude-synthetic','message':'/remote-control','prompt':'/remote-control','account_id':'claude-x'}
+  launch={'argv':[sys.executable,'-u','-c',FAKE_CLAUDE],'cwd':self.tmp.name,'env':os.environ.copy(),'protocol':'claude-stream','account_id':'claude-x'}
+  with patch.object(self.controller,'_launch',return_value=launch),patch.object(self.controller,'_reject_live_resume'):
+   rid=self.controller.start(spec)['id'];run=self.wait(rid,lambda r:r['status']=='remote_idle')
+   self.assertEqual(run['remote_identity'],{'account_id':'claude-x','email':''})
  def test_disconnect_during_turn_preserves_final_reply(self):
   delayed=FAKE_CLAUDE.replace('import sys,json','import sys,json,threading').replace("print(json.dumps({'type':'result','session_id':'synthetic','result':'synthetic reply'}),flush=True)","threading.Timer(.2,lambda:print(json.dumps({'type':'result','session_id':'synthetic','result':'synthetic reply'}),flush=True)).start()")
   spec={'provider':'claude','operation':'remote_control','cwd':self.tmp.name,'host_id':'mac','session_id':'synthetic','key':'claude-synthetic','message':'/remote-control','prompt':'/remote-control'}

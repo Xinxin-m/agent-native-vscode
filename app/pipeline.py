@@ -32,12 +32,17 @@ nested hooks return without doing anything.
 
 Every knob has a config.json key and an environment override, so the hook can
 stay a one-liner. Nothing here is specific to one machine or person.
+
+Post-step: `post_refresh_command` (a command line, unset by default) runs once
+after the passes, still under the lock, so another tool can rebuild views from the
+fresh index. Its exit code is logged and never fails the refresh.
 """
 import argparse
 import datetime
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -131,7 +136,25 @@ def refresh(reason="manual", full=False, uncapped=False, parse_only=False, wait=
             except FileNotFoundError:
                 break
             full = False
+        with open(LOG_PATH, "a") as log:
+            post_refresh(cfg, log)
         return ok
+
+
+def post_refresh(cfg, log):
+    command = setting(cfg, "post_refresh_command", "")
+    if not command:
+        return
+    log.write(f"--- post_refresh_command {command}\n")
+    log.flush()
+    try:
+        result = subprocess.run(shlex.split(command), stdout=log, stderr=subprocess.STDOUT,
+                                timeout=int(setting(cfg, "post_refresh_timeout", 120)),
+                                env=dict(os.environ, DASHBOARD_REFRESH_ACTIVE="1"))
+        log.write(f"exit={result.returncode}\n")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log.write(f"error={error!r}\n")
+    log.flush()
 
 
 def _run_pass(cfg, reason, full, uncapped, parse_only, keep_missing, daily=False):

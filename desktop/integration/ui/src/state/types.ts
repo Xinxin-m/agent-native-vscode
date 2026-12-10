@@ -1,4 +1,4 @@
-export type Destination = 'tab'|'preview'|'right'|'below'|'browser-tab'|'browser-window'|'browser-current'|'default-browser'|'default-browser-window'|'system'|'editor';
+export type Destination = 'tab'|'background'|'preview'|'right'|'below'|'browser-tab'|'browser-window'|'browser-current'|'default-browser'|'default-browser-window'|'system'|'editor';
 export interface Resource {
   kind:'command-center'|'project-map'|'chat'|'file'|'welcome'|'settings'|'overview'|'url'|'projects'|'recent'|'sessions'|'files'|'notifications';
   project_id?:string; url?:string; key?:string; draftId?:string; runId?:string; title?:string; meta?:any;

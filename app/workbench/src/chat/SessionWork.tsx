@@ -13,7 +13,7 @@ export function SessionWork({view, sessionKey, files, loading, close, openFile}:
  close: () => void; openFile: (path: string) => void;
 }) {
  const read=useTaskIndex(view==='tasks'&&Boolean(sessionKey),sessionKey);
- const tasks=read.data?.tasks||[];
+ const tasks=[...read.data?.tasks||[],...(read.data?.dropped_tasks||[]).map(task=>({...task,status:'cancelled' as const}))];
  return <aside className="session-work" aria-label={view === 'tasks' ? 'Session tasks' : 'Session files'} onKeyDown={e => {
   if (e.key === 'Escape') { e.stopPropagation(); close(); }
  }}>
@@ -26,7 +26,8 @@ export function SessionWork({view, sessionKey, files, loading, close, openFile}:
     {tasks.length ? sessionTaskOrder.map(status => {
      const group=tasks.filter(task=>task.status===status);
      return group.length>0&&<section className="session-work-section" key={status}><h3>{taskIndexLabels[status]} <span>{group.length}</span></h3>
-      <ul>{group.map(task=><li key={task.id}><TaskCard task={task} live={recordedTaskStatus(task,read.failed)==='Running'}>
+      <ul>{group.map(task=><li key={task.id} data-task-id={task.id}><TaskCard task={task} live={recordedTaskStatus(task,read.failed)==='Running'}>
+       {task.triage==='dropped'&&<small>Dropped</small>}
        {task.status==='doing'&&<small>{recordedTaskStatus(task,read.failed)}</small>}
        {[task.dependency,task.evidence].filter(Boolean).join(' · ')&&<small>{[task.dependency,task.evidence].filter(Boolean).join(' · ')}</small>}
       </TaskCard></li>)}</ul>

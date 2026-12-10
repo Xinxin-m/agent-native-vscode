@@ -227,6 +227,8 @@ def mac_sessions():
     procs, starts = proc_table(), start_times()
     panes, attached = tmux_state()
     rows, unclassified = [], []
+    import host_connector
+    login = host_connector.home_identity()
     for path in glob.glob(f"{HOME}/.claude/sessions/*.json"):
         d = _jload(path, None)
         if not isinstance(d, dict) or not d.get("pid") or not d.get("sessionId"):
@@ -257,6 +259,7 @@ def mac_sessions():
             name=tm or d.get("name") or os.path.basename(d.get("cwd") or "") or "claude",
             status=d.get("status") or "?", attached=attached.get(tm) if tm else None,
             remote_control=f"https://claude.ai/code/{d['bridgeSessionId']}" if d.get("bridgeSessionId") else "",
+            account_id=login["account_id"], account_email=login["email"],
             cwd=d.get("cwd") or "", session_id=d["sessionId"], pid=pid,
             last_msg_ts=when, last_act_ts=max(filter(None, (mtime, upd)), default=None),
             last_text=text[:500], alive=True,

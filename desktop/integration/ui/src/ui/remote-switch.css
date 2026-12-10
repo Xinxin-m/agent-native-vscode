@@ -1,0 +1,9 @@
+.remote-switch{position:relative;flex:none;width:28px;height:16px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--rail);cursor:pointer}
+.remote-switch>span{position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:var(--muted);transition:left .12s ease}
+.remote-switch[aria-checked=true]{background:var(--accent-soft);border-color:var(--accent)}
+.remote-switch[aria-checked=true]>span{left:14px;background:var(--accent)}
+.remote-switch.is-pending{border-color:var(--accent);cursor:progress}
+.remote-switch.is-pending>span{left:8px;background:var(--accent);opacity:.6}
+.remote-switch:disabled:not(.is-pending){opacity:.55;cursor:default}
+.remote-switch:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media(prefers-reduced-motion:reduce){.remote-switch>span{transition:none}}

@@ -17,3 +17,62 @@ export const cleanPercent=(percent:number)=>Math.max(0,Math.min(100,percent));
 export function needsAccountSignIn(account:{logged_in?:boolean;error?:string}){
  return account.logged_in===true&&account.error==='usage unavailable: credential lookup failed';
 }
+
+export type Place={id:string;label:string;accounts:any[]|null;phase?:string};
+export type TagState='signed-in'|'active'|'attention'|'signed-out'|'unchecked';
+export type PlaceTag={place:Place;state:TagState;title:string;account?:any};
+export type PlaceRow={key:string;tool:string;account?:any;name:string;email:string;tags:PlaceTag[]};
+
+const live=(run:any)=>!['completed','failed','interrupted','cancelled'].includes(run.status);
+const sameEmail=(a:any,b:any)=>!!a?.email&&!!b?.email&&String(a.email).toLowerCase()===String(b.email).toLowerCase();
+
+function macTag(place:Place,a:any,runs:any[]):PlaceTag{
+ if(needsAccountSignIn(a))return {place,account:a,state:'attention',title:'Signed in, but Library cannot read this login. Sign in again.'};
+ if(!(a.logged_in&&a.email))return a.previously_used?{place,account:a,state:'attention',title:'Sign-in expired. Click to sign in again.'}:signedOut(place,a);
+ return activeTag(place,a,runs);
+}
+function activeTag(place:Place,a:any,runs:any[]):PlaceTag{
+ const n=runs.filter(r=>live(r)&&r.account_id===a.id&&(r.host_id||'mac')===place.id).length;
+ return n?{place,account:a,state:'active',title:'In use by '+n+' running chat'+(n===1?'':'s')}:{place,account:a,state:'signed-in',title:'Signed in on '+place.label+(a.email?' as '+a.email:'')};
+}
+const signedOut=(place:Place,account?:any):PlaceTag=>({place,...(account?{account}:{}),state:'signed-out',title:'Not signed in on '+place.label+'. Click to sign in.'});
+function remoteTag(place:Place,a:any|undefined,runs:any[]):PlaceTag{
+ if(!place.accounts)return {place,state:'unchecked',title:place.phase==='unavailable'?place.label+' is not connected, so sign-in there is unknown':'Checking…'};
+ if(!a)return signedOut(place);
+ if(a.logged_in==null)return {place,account:a,state:'unchecked',title:'Sign-in on '+place.label+' not checked yet'};
+ if(a.logged_in===false)return signedOut(place,a);
+ return activeTag(place,a,runs);
+}
+
+/** One row per login identity: a remote account joins the This Mac row with the same provider and email; otherwise it is its own row with only its place. */
+export function placeRows(tool:string,mac:any[],places:Place[],runs:any[]):PlaceRow[]{
+ const macPlace=places.find(p=>p.id==='mac')!,remotes=places.filter(p=>p.id!=='mac');
+ const rows:PlaceRow[]=mac.map(a=>({key:a.id,tool,account:a,name:displayName(a),email:a.email||'',tags:[macTag(macPlace,a,runs)]}));
+ const attached=new Set<string>();
+ for(const place of remotes){
+  const own=(place.accounts||[]).filter(a=>(a.tool||a.provider)===tool),unnamed=own.some(a=>a.logged_in&&!a.email),unchecked=own.some(a=>a.logged_in==null);
+  // Matched by email within this provider; every Mac slot with that email shows the same tag.
+  for(const row of rows.slice(0,mac.length)){
+   const match=own.find(a=>sameEmail(a,row.account));
+   if(match)attached.add(place.id+':'+match.id);
+   // A login there without a readable email may be this account, so "not signed in" would be a guess.
+   row.tags.push(match||!(unnamed||unchecked)?remoteTag(place,match,runs):{place,state:'unchecked',title:unchecked?'Checking…':'A login on '+place.label+' has no readable email, so it cannot be matched to this account'});
+  }
+  for(const a of own)if(!attached.has(place.id+':'+a.id))rows.push({key:place.id+':'+a.id,tool,name:a.label||a.id,email:a.email||'',tags:[remoteTag(place,a,runs)]});
+ }
+ return rows;
+}
+
+/** A saved remote place for the tags: the finished check when there is one; while a check is in flight, the accounts the hosts list last reported. */
+export function placeFromHost(host:any,check:{hostId?:string;phase:string;host?:any;error?:string}|undefined):Place{
+ const phase=check?.phase||'checking';
+ const accounts=phase==='ready'?check!.host.accounts||[]:phase==='checking'&&host.accounts?.length?host.accounts:null;
+ return {id:host.id,label:host.label||host.id,accounts,phase};
+}
+
+/** The one-line problem of a remote place, or '' when it is connected and every account there is signed in. */
+export function placeProblem(label:string,phase:string,accounts:any[]){
+ if(phase==='unavailable')return label+': not connected';
+ const out=accounts.filter(a=>a.logged_in===false&&!a.disabled&&a.eligible!==false);
+ return out.length===1?label+': '+(out[0].label||out[0].id)+' signed out':out.length?label+': '+out.length+' accounts signed out':'';
+}

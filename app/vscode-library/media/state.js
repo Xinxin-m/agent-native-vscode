@@ -24,6 +24,13 @@
   if(item.state==='delivering'||item.state==='sending')return 'Sending…';
   return held?'Queued · no agent is running':phase==='background'?'Queued · sends when the background work ends':'Queued · sends when this turn ends';
  }
+ // Match paragraph by paragraph: the run text can skip progress lines the transcript keeps between tool calls.
+ function recorded(turns,output){
+  const saved=turns.filter(t=>t.role==='assistant').flatMap(t=>String(t.text||'').split(/\n\s*\n/)).map(p=>p.replace(/\s/g,'')).filter(Boolean);
+  let rest=output.replace(/\s/g,'');
+  for(const paragraph of saved)if(rest.startsWith(paragraph))rest=rest.slice(paragraph.length);
+  return !rest;
+ }
  function historyTurns(state){
   const rs=state.run,events=rs?.events||[],turns=[...(state.chat?.turns||[])],run=rs?.run||{};
   const messages=[];
@@ -32,7 +39,7 @@
   for(const message of unrecorded(turns,messages,Date.parse(run.created_at||run.started_at||'')||0))turns.push({role:'user',text:message.text});
   for(const message of state.steers||[])turns.push({role:'user',text:message.message,label:message.label});
   const output=typeof run.text==='string'?run.text:String([...events].reverse().find(e=>e.event==='done')?.data?.text||run.output||events.filter(e=>e.event==='delta').map(e=>e.data?.text||'').join('')||'');
-  if(output&&!turns.some(t=>t.role==='assistant'&&String(t.text||'').trim()===output.trim()))turns.push({role:'assistant',text:output});
+  if(output&&!recorded(turns,output))turns.push({role:'assistant',text:output});
   return turns;
  }
  const api={appendRecovery,normalized,unrecorded,historyTurns,sentFromEvents,queueLabel};if(typeof module==='object')module.exports=api;else root.LibraryState=api;

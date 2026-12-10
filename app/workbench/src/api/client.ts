@@ -11,13 +11,55 @@ let olderServer=false,known:()=>void=()=>{};
 const serverKnown=new Promise<void>(resolve=>{known=resolve;setTimeout(resolve,15000);});
 export function noteServerState(state:any){const row=state?.chats?.[0];if(row)olderServer=!('failed' in row);known();}
 export function available(path:string){const route=path.split('?')[0];return !OPTIONAL_ROUTES.includes(route)||!olderServer&&Date.now()>=(missing.get(route)?.until||0);}
+let bridgeReadsUntil=0;
 export async function api<T = any>(path: string, body?: any, signal?: AbortSignal): Promise<T> {
   const route=path.split('?')[0];
   if(OPTIONAL_ROUTES.includes(route))await serverKnown;
   if(!available(route))throw new ApiError('Not available on this Library server',404,'not_available');
-  let response = await fetch(path, {signal, ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
-  if(response.status===404 && route==='/api/tasks' && body===undefined && ['http://localhost:8744','http://127.0.0.1:8744'].includes(location.origin)){
-    response=await fetch('http://127.0.0.1:18744'+path,{signal,credentials:'omit',cache:'no-store'});
+  const options:RequestInit={signal,...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})};
+  const loopbackDefaultPort=['http://localhost:8744','http://127.0.0.1:8744'].includes(globalThis.location?.origin ?? '');
+  const productionTasks=route==='/api/tasks'&&loopbackDefaultPort;
+  const productionCalendar=route==='/api/calendar'&&body===undefined&&loopbackDefaultPort;
+  const bridgeOrigin=globalThis.location?.hostname==='localhost'?'http://localhost:18744':'http://127.0.0.1:18744';
+  const readBridge=()=>fetch(bridgeOrigin+path,{...options,credentials:'omit',cache:'no-store'});
+  const dailyProbe='/api/tasks?daily=1';
+  const dailyRequest=productionTasks&&(path===dailyProbe||typeof body?.action==='string'&&body.action.startsWith('daily_'));
+  const describeDaily=async(response:Response)=>Boolean(response.ok&&(await response.clone().json().catch(()=>({}))).management?.daily);
+  let response:Response|undefined;
+  if(dailyRequest){
+    const local=await fetch(dailyProbe,{signal,cache:'no-store'}).catch(error=>{if(signal?.aborted)throw error;return undefined;});
+    if(local&&await describeDaily(local)){
+      response=body===undefined?local:await fetch(route,options);
+    }else{
+      const remote=await fetch(bridgeOrigin+dailyProbe,{signal,credentials:'omit',cache:'no-store'}).catch(error=>{if(signal?.aborted)throw error;return undefined;});
+      if(remote&&await describeDaily(remote))response=body===undefined?remote:await readBridge();
+      else if(body===undefined&&local?.ok)response=local;
+      else throw new ApiError('The Daily checklist endpoint is unavailable.',503);
+    }
+  }
+  // Once the running primary is recognized as legacy, read the managed ledger directly.
+  // Only reads can be retried after an ambiguous network failure.
+  if(!response&&productionTasks&&body===undefined&&Date.now()<bridgeReadsUntil){
+    try{const reply=await readBridge();if(reply.ok)response=reply;}catch(error){if(signal?.aborted)throw error;}
+    if(!response)bridgeReadsUntil=0;
+  }
+  if(!response&&productionCalendar){
+    response=await fetch(path,{...options,cache:'no-store'});
+    if(response.status===404||response.status===405)response=await readBridge();
+  }
+  if(!response){
+    response=await fetch(path,options);
+    if(productionTasks){
+      const legacyRead=body===undefined&&response.ok&&!Array.isArray((await response.clone().json().catch(()=>({}))).managed_projects);
+      const missingRoute=response.status===405||response.status===404&&!response.headers.get('Content-Type')?.includes('json');
+      if(legacyRead||missingRoute){
+        try{
+          const upgraded=await readBridge();
+          if(upgraded.ok)bridgeReadsUntil=Date.now()+120000;
+          if(upgraded.ok||!legacyRead)response=upgraded;
+        }catch(error){if(!legacyRead||signal?.aborted)throw error;}
+      }
+    }
   }
   const json = !!response.headers.get('Content-Type')?.includes('json');
   if(OPTIONAL_ROUTES.includes(route)){if(response.status===404&&!json){const wait=Math.min(2*(missing.get(route)?.wait||60000),600000);missing.set(route,{until:Date.now()+wait,wait});throw new ApiError('Not available on this Library server',404,'not_available');}missing.delete(route);}

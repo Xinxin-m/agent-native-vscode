@@ -47,7 +47,7 @@ DESKTOP_LINEAGE_SOURCE = "claude_desktop_task"
 DESKTOP_LINEAGE_FIELDS = ("parent_key", "parent_session_id", "parent_agent_id",
                           "root_key", "is_child", "lineage_source")
 PROMPT_HEADER_SOURCE = "agent_prompt_header"
-_AGENT_HEADER = re.compile(r"\s*(Claude|Codex):")
+_AGENT_HEADER = re.compile(r"\s*(?:(Claude|Codex):|\[(Claude)->Codex\]|\[(Codex)->Claude\])")
 _HEADER_PARENT = re.compile(r"parent_session_id=([0-9A-Za-z][0-9A-Za-z_-]{7,})")
 _HEADER_PROVIDER = re.compile(r"parent_provider=(Claude|Codex)")
 EXECUTION_FIELDS = ('account_id', 'execution_host', 'host_id', 'conversation_key',
@@ -965,7 +965,7 @@ def reconcile_desktop_lineage(index, desktop_parents):
 
 
 def reconcile_agent_prompt_lineage(index):
-    """A session whose first prompt starts "Claude:" or "Codex:" was started by an agent.
+    """Recognize agent-created sessions from the first prompt's provenance prefix.
     With a known parent in the index it nests under it; otherwise it is still a child
     (hidden from top-level lists) with no parent edge. Native lineage is never overwritten."""
     for meta in index.values():
@@ -979,9 +979,10 @@ def reconcile_agent_prompt_lineage(index):
         visible = set()
     for key, meta in index.items():
         header = meta.get("first_prompt") or ""
-        if key in visible or not _AGENT_HEADER.match(header) or any(meta.get(f) for f in ("is_child", "parent_key", "parent_agent_id", "parent_session_id")):
+        match = _AGENT_HEADER.match(header)
+        if key in visible or not match or any(meta.get(f) for f in ("is_child", "parent_key", "parent_agent_id", "parent_session_id")):
             continue
-        caller = _AGENT_HEADER.match(header).group(1).lower()
+        caller = (match.group(1) or match.group(2) or match.group(3)).lower()
         sid = _HEADER_PARENT.search(header)
         provider = _HEADER_PROVIDER.search(header)
         parent = (provider.group(1).lower() if provider else caller) + "-" + sid.group(1) if sid else None

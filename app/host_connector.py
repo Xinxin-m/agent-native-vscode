@@ -41,6 +41,10 @@ MODEL = re.compile(r'^[A-Za-z0-9._\-\[\]:]{1,160}$')
 PROFILE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$')
 
 
+class NativeSessionBusy(ValueError):
+    """A live Claude process owns the session on this host."""
+
+
 class AmbiguousSessionAccount(ValueError):
     """No single local profile owns the session; the user must choose one."""
 
@@ -274,24 +278,48 @@ def _profile_directory(data, profile):
     return directory
 
 
+def _codex_login(directory):
+    """Tokens and id-token claims of the Codex login in this home; claims are {} when unreadable."""
+    tokens = (_read(os.path.join(directory, 'auth.json'), {}) or {}).get('tokens') or {}
+    try:
+        part = (tokens.get('id_token') or '').split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+    except (IndexError, ValueError, TypeError, AttributeError):
+        claims = {}
+    return tokens, claims if isinstance(claims, dict) else {}
+
+
 def _login_identity(tool, directory):
     """Non-secret login identity the provider CLI itself reads from this home, or None."""
     if tool == 'codex':
-        tokens = (_read(os.path.join(directory, 'auth.json'), {}) or {}).get('tokens') or {}
+        tokens, claims = _codex_login(directory)
         if not tokens.get('account_id'):
             return None
-        try:
-            part = (tokens.get('id_token') or '').split('.')[1]
-            claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
-            user = (claims.get('https://api.openai.com/auth') or {}).get('chatgpt_user_id')
-        except (IndexError, ValueError, TypeError, AttributeError):
-            user = None
+        user = (claims.get('https://api.openai.com/auth') or {}).get('chatgpt_user_id')
         return ('codex', tokens['account_id'], user or '')
     # Claude keeps the default home's login in ~/.claude.json, others in <home>/.claude.json.
     default = os.path.realpath(os.path.expanduser('~/.claude'))
     path = '~/.claude.json' if os.path.realpath(directory) == default else os.path.join(directory, '.claude.json')
     login = (_read(path, {}) or {}).get('oauthAccount') or {}
     return ('claude', login['accountUuid'], login.get('organizationUuid') or '') if login.get('accountUuid') else None
+
+
+def home_identity():
+    """Account and email of the Claude login in the default home, where native sessions register."""
+    data = _local_accounts()
+    home = os.path.realpath(os.path.expanduser('~/.claude'))
+    account = ''
+    for profile in data.get('accounts', []):
+        if profile.get('tool') != 'claude':
+            continue
+        try:
+            if _profile_directory(data, profile) == home:
+                account = profile['id']
+                break
+        except ValueError:
+            continue
+    login = (_read(os.path.expanduser('~/.claude.json'), {}) or {}).get('oauthAccount') or {}
+    return {'account_id': account, 'email': str(login.get('emailAddress') or '')}
 
 
 def _one_login(data, tool, matches, directories):
@@ -521,6 +549,27 @@ def _record_on_this_host(record):
     return True
 
 
+def _resume_process_matches(record, pid, started):
+    recorded = record.get('procStart')
+    if sys.platform.startswith('linux') and isinstance(recorded, str) and re.fullmatch(r'[0-9]+', recorded):
+        # Claude on Linux records the kernel's start tick, not a wall-clock date.
+        domain = record.get('pidDomain')
+        if not isinstance(domain, str) or not re.fullmatch(r'linux:[^:]+:pid:\[\d+\]', domain):
+            return None
+        try:
+            if domain.split(':', 2)[2] != os.readlink('/proc/self/ns/pid'):
+                return False
+            with open(f'/proc/{pid}/stat') as fh:
+                stat = fh.read().rsplit(')', 1)[1].split()
+            return recorded == stat[19]
+        except FileNotFoundError:
+            return False
+        except (OSError, IndexError):
+            return None
+    record_start = _record_start(record)
+    return None if record_start is None else record_start == started
+
+
 def assert_session_not_running(config_dir, session_id):
     """Refuse an exact busy/ambiguous Claude registration; permit explicit idle.
 
@@ -534,13 +583,13 @@ def assert_session_not_running(config_dir, session_id):
         record = _read(os.path.join(config_dir, 'sessions', str(pid) + '.json'), {})
         if record.get('pid') != pid or record.get('sessionId') != session_id or not _record_on_this_host(record):
             continue
-        record_start = _record_start(record)
-        if record_start is None:
+        matches = _resume_process_matches(record, pid, started)
+        if matches is None:
             raise ValueError('Native session activity is ambiguous; return to its original client first')
-        if record_start != started:
-            continue  # stale PID registration, not a match to the current process
+        if not matches:
+            continue
         if record.get('status') != 'idle':
-            raise ValueError('This conversation is busy in its original client; finish or interrupt it there first')
+            raise NativeSessionBusy('Claude is using this chat. Your message is still a draft. Send it here once Claude finishes.')
 
 
 def local_launch(tool, cwd, account_id=None, session_id=None, model=None, effort=None, protocol='exec', images=None, shared_session_from=None):
@@ -820,6 +869,7 @@ def inventory():
             except ValueError:
                 continue
     sessions = []
+    login = home_identity()
     # Bounded, local-only roster. Never invokes squeue/srun or scans other nodes.
     pids = _running_processes()
     for pid, (command, started) in pids.items():
@@ -843,7 +893,9 @@ def inventory():
                          'host': identity['hostname'], 'node': cfg['host_id'], 'alive': True,
                          'observed_at': time.time(), 'last_act_ts': (record.get('updatedAt') or 0) / 1000 or None,
                          'identity': process, 'execution_identity': identity, 'started_at': started,
-                         'stop_allowed': process is not None, 'stop_reason': reason})
+                         'stop_allowed': process is not None, 'stop_reason': reason,
+                         'remote_control': 'https://claude.ai/code/' + record['bridgeSessionId'] if record.get('bridgeSessionId') else '',
+                         'account_id': login['account_id'], 'account_email': login['email']})
     for pid, (command, started) in pids.items():
         if command == 'codex':
             sessions.append({'id': cfg['host_id'] + ':' + str(pid), 'pid': pid, 'tool': 'codex',
@@ -1152,6 +1204,9 @@ def _check_remote_account(profile, include_usage):
                 row['logged_in'] = False
             elif not result.returncode and 'logged in using chatgpt' in message:
                 row['logged_in'] = True
+                email = _codex_login(directory)[1].get('email')
+                if isinstance(email, str):
+                    row['email'] = email[:200]
         if include_usage and row['logged_in'] is True:
             windows = (_claude_profile_quota(directory, status) if tool == 'claude' else
                        _codex_profile_quota(executable, env, directory))

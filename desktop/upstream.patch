@@ -582,6 +582,63 @@ index 2e7e9e7cb31..8fad7e43c51 100644
  			this.setInitializationValue(LayoutStateKeys.AUXILIARYBAR_SIZE, Math.min(300, configuration.mainContainerDimension.width / 4));
  		}
  	}
+diff --git a/src/vs/workbench/browser/media/style.css b/src/vs/workbench/browser/media/style.css
+index 91f16a11dcf..7e4f4540807 100644
+--- a/src/vs/workbench/browser/media/style.css
++++ b/src/vs/workbench/browser/media/style.css
+@@ -366,3 +366,52 @@ body {
+ 	outline: 1px dashed var(--vscode-toolbar-hoverOutline);
+ 	outline-offset: -1px;
+ }
++
++.monaco-workbench > .library-command-center-launcher {
++	display: grid;
++	place-items: center;
++	inset-inline-end: 12px;
++	inset-block-start: 48px;
++	width: 36px;
++	height: 36px;
++	padding: 0;
++	border: 1px solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
++	border-radius: 8px;
++	background: var(--vscode-editorWidget-background);
++	color: var(--vscode-editorWidget-foreground);
++	cursor: pointer;
++	position: absolute;
++	z-index: 40;
++	-webkit-app-region: no-drag;
++}
++
++.monaco-workbench > .library-command-center-launcher[hidden] {
++	display: none;
++}
++
++.monaco-workbench > .library-command-center-launcher:hover {
++	background: var(--vscode-toolbar-hoverBackground);
++}
++
++.monaco-workbench > .library-command-center-launcher:focus-visible {
++	outline: 1px solid var(--vscode-focusBorder);
++	outline-offset: -2px;
++}
++
++.library-command-center-icon {
++	display: grid;
++	grid-template-columns: repeat(2, 6px);
++	gap: 2px;
++	pointer-events: none;
++}
++
++.library-command-center-icon > span {
++	box-sizing: border-box;
++	height: 6px;
++	border: 1.25px solid currentColor;
++	border-radius: 1px;
++}
++
++.monaco-workbench:has(.split-view-view.visible > .part.titlebar) > .library-command-center-launcher {
++	inset-block-start: 82px;
++}
 diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
 index ae0a09c34ce..417d5da4cb0 100644
 --- a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
@@ -1066,7 +1123,7 @@ index 6293ab9c585..b265e85f963 100644
  		});
  	}
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
-index df8bd3f41d7..03427287fa7 100644
+index df8bd3f41d7..f89441b9094 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorCommands.ts
 @@ -1,3 +1,6 @@
@@ -1160,7 +1217,7 @@ index df8bd3f41d7..03427287fa7 100644
  	KeybindingsRegistry.registerCommandAndKeybindingRule({
  		id: CLOSE_SAVED_EDITORS_COMMAND_ID,
  		weight: KeybindingWeight.WorkbenchContrib,
-@@ -1764,3 +1806,94 @@ export function setup(): void {
+@@ -1764,3 +1806,101 @@ export function setup(): void {
  	registerFocusEditorGroupWihoutWrapCommands();
  	registerModalEditorCommands();
  }
@@ -1184,11 +1241,17 @@ index df8bd3f41d7..03427287fa7 100644
 +// Address the selected editor part by its actual column from the extension host.
 +let libraryUtilityWindow: Promise<IAuxiliaryEditorPart> | undefined;
 +let libraryUtilityModal: IEditorGroupsService['activeModalEditorPart'];
-+CommandsRegistry.registerCommand('_library.utilityColumn', async (accessor, placement: 'popup' | 'window' | 'pane') => {
++CommandsRegistry.registerCommand('_library.utilityColumn', async (accessor, placement: 'popup' | 'window' | 'pane' | 'background') => {
 +	const groups = accessor.get(IEditorGroupsService);
 +	let target = groups.activeGroup;
 +	const activePart = groups.getPart(target);
 +	const modal = groups.activeModalEditorPart;
++	if (placement === 'background') {
++		const main = groups.mainPart;
++		const group = main.activeGroup;
++		const destination = activePart === main ? main.findGroup({ direction: GroupDirection.RIGHT }, group) ?? main.findGroup({ direction: GroupDirection.LEFT }, group) ?? main.addGroup(group, GroupDirection.RIGHT) : group;
++		return groups.getGroups(GroupsOrder.GRID_APPEARANCE).indexOf(destination) + 1;
++	}
 +	if (placement !== 'popup' && modal && activePart === libraryUtilityModal && activePart === modal) {
 +		await modal.close();
 +		target = groups.mainPart.activeGroup;
@@ -1215,7 +1278,7 @@ index df8bd3f41d7..03427287fa7 100644
 +});
 +
 +// Restored webviews may not have reached the extension serializer yet.
-+CommandsRegistry.registerCommand('_library.revealExisting', async (accessor, candidate: unknown, column?: number) => {
++CommandsRegistry.registerCommand('_library.revealExisting', async (accessor, candidate: unknown, column?: number, background = false) => {
 +	const identity = (value: unknown): string | undefined => {
 +		if (!value || typeof value !== 'object') { return undefined; }
 +		const resource = value as { kind?: unknown; key?: unknown; draftId?: unknown; project_id?: unknown };
@@ -1242,6 +1305,7 @@ index df8bd3f41d7..03427287fa7 100644
 +			try { saved = JSON.parse(editor.webview.state ?? '{}').resource; } catch { continue; }
 +			const alias = saved && typeof saved === 'object' ? (saved as { kind?: unknown; meta?: { nativeKey?: unknown } }) : undefined;
 +			if (identity(saved) !== requested && !(alias?.kind === 'chat' && typeof alias.meta?.nativeKey === 'string' && `chat:${alias.meta.nativeKey}` === requested)) { continue; }
++			if (background) { return true; }
 +			let target = typeof column === 'number' && Number.isInteger(column) && column > 0 ? groups.getGroups(GroupsOrder.GRID_APPEARANCE)[column - 1] : source;
 +			target ??= source;
 +			if (target !== source && !source.moveEditor(editor, target, { pinned: true })) { target = source; }
@@ -1670,10 +1734,10 @@ index 7be217ea174..2cd2634aea5 100644
 +	height: 3px;
 +}
 diff --git a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-index 3d6d8ebfc80..a9241585462 100644
+index 3d6d8ebfc80..7c9b567d76b 100644
 --- a/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
 +++ b/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css
-@@ -617,3 +617,65 @@
+@@ -617,3 +617,96 @@
  .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(:last-child)::after {
  	right: 0;
  }
@@ -1739,8 +1803,39 @@ index 3d6d8ebfc80..a9241585462 100644
 +}
 +.library-tabs-overflow:hover { background: var(--vscode-toolbar-hoverBackground); }
 +.library-tabs-overflow:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
++
++.library-group-editor {
++	display: flex;
++	flex-wrap: wrap;
++	align-items: center;
++	gap: 6px;
++	max-width: min(620px, calc(100vw - 20px));
++	padding: 8px;
++	border: 1px solid var(--vscode-widget-border, var(--vscode-menu-border));
++	border-radius: 8px;
++	background: var(--vscode-menu-background);
++	color: var(--vscode-menu-foreground);
++	box-shadow: 0 5px 24px var(--vscode-widget-shadow);
++}
++.library-group-editor input, .library-group-editor button {
++	box-sizing: border-box;
++	height: 27px;
++	border: 1px solid transparent;
++	border-radius: 5px;
++	color: inherit;
++	font: inherit;
++	font-size: 12px;
++}
++.library-group-editor input { width: 140px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-input-border, var(--vscode-menu-border)); }
++.library-group-editor button { padding-inline: 6px; background: transparent; cursor: pointer; white-space: nowrap; }
++.library-group-editor button:hover { background: var(--vscode-menu-selectionBackground); color: var(--vscode-menu-selectionForeground); }
++.library-group-editor :is(input,button):focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
++.library-group-palette { display: flex; gap: 3px; align-items: center; padding-inline: 2px; }
++.library-group-palette button { width: 18px; height: 18px; padding: 0; border-radius: 50%; border-color: var(--vscode-widget-border, transparent); background: var(--library-swatch); }
++.library-group-palette button:hover { background: var(--library-swatch); outline: 1px solid currentColor; outline-offset: 1px; }
++.library-group-palette button[aria-pressed=true] { outline: 1px solid var(--vscode-menu-foreground); outline-offset: 1px; }
 diff --git a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
-index b67d48d0768..d86d7b227b8 100644
+index b67d48d0768..50ce4a7336d 100644
 --- a/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 +++ b/src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts
 @@ -4,6 +4,10 @@
@@ -1749,11 +1844,20 @@ index b67d48d0768..d86d7b227b8 100644
  import './media/multieditortabscontrol.css';
 +import { IStorageService } from '../../../../platform/storage/common/storage.js';
 +import { toAction } from '../../../../base/common/actions.js';
-+import { libraryGroupColors, type LibraryTabGroup } from './libraryTabGroupModel.js';
++import { libraryGroupColors, type LibraryGroupColor, type LibraryTabGroup } from './libraryTabGroupModel.js';
 +import { addGroupMembers, membershipKey, moveNamedTabGroup, onDidChangeLibraryTabGroups, reconcileTabMove, saveTabGroups, tabGroups, tabIdentity, transferTabMembership } from './libraryTabGroups.js';
  import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
  import { shorten } from '../../../../base/common/labels.js';
  import { EditorResourceAccessor, Verbosity, IEditorPartOptions, SideBySideEditor, DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, IUntypedEditorInput, preventEditorClose, EditorCloseMethod, EditorsOrder, IToolbarActions } from '../../../common/editor.js';
+@@ -14,7 +18,7 @@ import { EventType as TouchEventType, GestureEvent, Gesture } from '../../../../
+ import { KeyCode } from '../../../../base/common/keyCodes.js';
+ import { ResourceLabels, IResourceLabel, DEFAULT_LABELS_CONTAINER } from '../../labels.js';
+ import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
+-import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
++import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+ import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+ import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 @@ -32,7 +36,8 @@ import { activeContrastBorder, contrastBorder, editorBackground } from '../../..
  import { ResourcesDropHandler, DraggedEditorIdentifier, DraggedEditorGroupIdentifier, extractTreeDropData, isWindowDraggedOver } from '../../dnd.js';
  import { Color } from '../../../../base/common/color.js';
@@ -1773,12 +1877,13 @@ index b67d48d0768..d86d7b227b8 100644
  import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
  import { ITreeViewsDnDService } from '../../../../editor/common/services/treeViewsDndService.js';
  import { DraggedTreeItemsIdentifier } from '../../../../editor/common/services/treeViewsDnd.js';
-@@ -174,9 +179,16 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -174,9 +179,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		@IHostService hostService: IHostService,
  		@IMenuService menuService: IMenuService,
  		@IModelService modelService: IModelService,
 +		@IStorageService private readonly libraryStorage: IStorageService,
 +		@ICommandService private readonly libraryCommands: ICommandService,
++		@IContextViewService private readonly libraryGroupContext: IContextViewService,
  	) {
  		super(parent, editorPartsView, groupsView, groupView, tabsModel, menuIds, breadcrumbsInHeader, useModernUITabs, contextMenuService, instantiationService, contextKeyService, keybindingService, notificationService, quickInputService, themeService, editorResolverService, hostService, menuService, modelService);
  
@@ -1790,7 +1895,7 @@ index b67d48d0768..d86d7b227b8 100644
  		// Resolve the correct path library for the OS we are on
  		// If we are connected to remote, this accounts for the
  		// remote OS.
-@@ -298,6 +310,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -298,6 +311,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			this.addTabContainer = this.createAddTabControl(this.tabsContainer, this.menuIds.tabsBarAddTab, undefined, () => this.layout(this.dimensions));
  		}
  
@@ -1808,7 +1913,7 @@ index b67d48d0768..d86d7b227b8 100644
  		// Create Editor Toolbar
  		this.editorToolbarsContainer = $('.editor-toolbars');
  		this.tabsAndActionsContainer.appendChild(this.editorToolbarsContainer);
-@@ -309,6 +332,42 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -309,6 +333,42 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		return this.tabsAndActionsContainer;
  	}
  
@@ -1851,7 +1956,7 @@ index b67d48d0768..d86d7b227b8 100644
  	private get tabCount(): number {
  		const tabsContainer = assertReturnsDefined(this.tabsContainer);
  		return this.addTabContainer ? tabsContainer.children.length - 1 : tabsContainer.children.length;
-@@ -342,7 +401,8 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -342,7 +402,8 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this._register(tabsScrollbar.onScroll(e => {
  			if (e.scrollLeftChanged) {
  				scrollable.scrollLeft = e.scrollLeft;
@@ -1861,7 +1966,7 @@ index b67d48d0768..d86d7b227b8 100644
  			}
  		}));
  
-@@ -422,11 +482,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -422,11 +483,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Forward scrolling inside the container to our custom scrollbar
  		this._register(addDisposableListener(tabsContainer, EventType.SCROLL, () => {
  			if (tabsContainer.classList.contains('scroll')) {
@@ -1875,7 +1980,7 @@ index b67d48d0768..d86d7b227b8 100644
  		}));
  
  		// New file when double-clicking on tabs container (but not tabs)
-@@ -655,17 +713,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -655,17 +714,20 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  	openEditor(editor: EditorInput, options?: IInternalEditorOpenOptions): boolean {
  		const changed = this.handleOpenedEditors();
@@ -1898,7 +2003,7 @@ index b67d48d0768..d86d7b227b8 100644
  	}
  
  	private handleOpenedEditors(): boolean {
-@@ -810,6 +871,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -810,6 +872,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		const editorLabel = this.tabLabels[fromTabIndex];
  		this.tabLabels.splice(fromTabIndex, 1);
  		this.tabLabels.splice(targetTabIndex, 0, editorLabel);
@@ -1906,7 +2011,7 @@ index b67d48d0768..d86d7b227b8 100644
  
  		// Redraw tabs in the range of the move
  		this.forEachTab((editor, tabIndex, tabContainer, tabLabelWidget, tabLabel, tabActionBar) => {
-@@ -1025,6 +1087,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1025,6 +1088,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		tabContainer.appendChild(tabFillContainer);
  		const tabConnectedEdgeContainer = $('.tab-connected-edge', { 'aria-hidden': true });
  		tabContainer.appendChild(tabConnectedEdgeContainer);
@@ -1914,7 +2019,7 @@ index b67d48d0768..d86d7b227b8 100644
  		const tabDivider = $('.tab-divider', { 'aria-hidden': true });
  		tabContainer.appendChild(tabDivider);
  
-@@ -1288,6 +1351,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1288,6 +1352,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  		// Context menu
  		disposables.add(addDisposableListener(tab, EventType.CONTEXT_MENU, e => {
@@ -1922,7 +2027,7 @@ index b67d48d0768..d86d7b227b8 100644
  			EventHelper.stop(e, true);
  
  			const editor = this.tabsModel.getEditorByIndex(tabIndex);
-@@ -1411,7 +1475,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1411,7 +1476,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  					targetIndex++;
  				}
  
@@ -1931,7 +2036,7 @@ index b67d48d0768..d86d7b227b8 100644
  			}
  		}));
  
-@@ -1450,7 +1514,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1450,7 +1515,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (isTab) {
  				dropTarget = this.computeDropTarget(e, tabIndex, element);
  			} else {
@@ -1942,22 +2047,89 @@ index b67d48d0768..d86d7b227b8 100644
  			}
  		} else {
  			dropTarget = undefined;
-@@ -1789,7 +1855,104 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1789,7 +1856,181 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		}
  	}
  
 +	private editLibraryGroup(anchor: HTMLElement, pane: string, group: LibraryTabGroup): void {
-+		this.contextMenuService.showContextMenu({
++		const model = tabGroups(this.libraryStorage);
++		const owner = anchor.closest<HTMLElement>('.monaco-workbench') ?? getWindow(anchor).document.body;
++		let nameInput: HTMLInputElement;
++		const context = this.libraryGroupContext.showContextView({
 +			getAnchor: () => anchor,
-+			getActions: () => [
-+				toAction({id:'library.closeGroup', label:'Close group', run: () => this.libraryCommands.executeCommand('_library.closeTabGroup',this.groupView.id,group.id)}),
-+				toAction({id:'library.dissolveGroup', label:'Dissolve group', run: () => {
-+					tabGroups(this.libraryStorage).dissolve(pane,group.id);
++			hostAsPopover: true,
++			focus: () => { nameInput.focus(); nameInput.select(); },
++			render: container => {
++				const listeners = new DisposableStore();
++				const doc = container.ownerDocument;
++				const editor = doc.createElement('form');
++				editor.className = 'library-group-editor';
++				editor.setAttribute('role', 'dialog');
++				editor.setAttribute('aria-label', 'Edit tab group');
++				container.appendChild(editor);
++
++				nameInput = doc.createElement('input');
++				nameInput.setAttribute('aria-label', 'Group name');
++				nameInput.value = group.name;
++				editor.appendChild(nameInput);
++
++				const addButton = (parent: HTMLElement, label: string, action: () => void) => {
++					const button = doc.createElement('button');
++					button.type = 'button';
++					button.textContent = label;
++					parent.appendChild(button);
++					listeners.add(addDisposableListener(button, EventType.CLICK, action));
++					return button;
++				};
++				const commit = () => {
++					const name = nameInput.value.trim();
++					if (!name) { nameInput.focus(); return; }
++					model.update(pane, group.id, { name });
++					saveTabGroups(this.libraryStorage);
++					context.close();
++				};
++				const save = addButton(editor, '✓', commit);
++				save.title = 'Save name';
++				save.setAttribute('aria-label', 'Save name');
++
++				const palette = doc.createElement('div');
++				palette.className = 'library-group-palette';
++				palette.setAttribute('role', 'group');
++				palette.setAttribute('aria-label', 'Group color');
++				editor.appendChild(palette);
++				for (const color of Object.keys(libraryGroupColors) as LibraryGroupColor[]) {
++					const swatch = addButton(palette, '', () => {
++						model.update(pane, group.id, { color });
++						saveTabGroups(this.libraryStorage);
++						for (const selected of palette.querySelectorAll('button')) {
++							selected.setAttribute('aria-pressed', String(selected === swatch));
++						}
++					});
++					swatch.title = color;
++					swatch.setAttribute('aria-label', color);
++					swatch.setAttribute('aria-pressed', String((group.color ?? 'Blue') === color));
++					swatch.style.setProperty('--library-swatch', libraryGroupColors[color]);
++				}
++
++				addButton(editor, 'Dissolve group', () => {
++					context.close();
++					model.dissolve(pane, group.id);
 +					saveTabGroups(this.libraryStorage);
 +					this.groupView.focus();
-+				}})
-+			]
-+		});
++				}).title = 'Keep the tabs open';
++				addButton(editor, 'Close group', () => {
++					context.close();
++					void this.libraryCommands.executeCommand('_library.closeTabGroup', this.groupView.id, group.id);
++				}).title = 'Save the group and close its tabs';
++
++				listeners.add(addDisposableListener(editor, 'submit', event => { event.preventDefault(); commit(); }));
++				listeners.add(addDisposableListener(editor, EventType.KEY_DOWN, event => {
++					event.stopPropagation();
++					if (event.key === 'Escape') { event.preventDefault(); context.close(); }
++				}));
++				return listeners;
++			},
++		}, owner);
 +	}
 +
 +	private redrawLibraryTabGroup(editor: EditorInput, index: number, tab: HTMLElement): void {
@@ -2001,9 +2173,19 @@ index b67d48d0768..d86d7b227b8 100644
 +					this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
 +				});
 +				header.addEventListener('mousedown', e => e.stopPropagation());
-+				header.addEventListener('dblclick', e => e.stopPropagation());
++				header.addEventListener('dblclick', e => {
++					e.stopPropagation();
++					const selected = model.groups(pane).find(item => item.id === header!.dataset.groupId);
++					if (selected) { this.editLibraryGroup(header!, pane, selected); }
++				});
 +				header.addEventListener('mouseup', e => e.stopPropagation());
-+				header.addEventListener('keydown', e => { if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || e.key === ' ')) { e.stopPropagation(); } });
++				header.addEventListener('keydown', e => {
++					if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') {
++						e.preventDefault(); e.stopPropagation();
++						const selected = model.groups(pane).find(item => item.id === header!.dataset.groupId);
++						if (selected) { this.editLibraryGroup(header!, pane, selected); }
++					} else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || e.key === ' ')) { e.stopPropagation(); }
++				});
 +				header.addEventListener('click', e => { e.stopPropagation(); const id = header?.dataset.groupId; if (id) { model.toggle(pane, id); saveTabGroups(this.libraryStorage); } });
 +				header.addEventListener('contextmenu', e => {
 +					e.preventDefault(); e.stopPropagation();
@@ -2047,7 +2229,7 @@ index b67d48d0768..d86d7b227b8 100644
  		const isTabSticky = this.tabsModel.isSticky(tabIndex);
  		const options = this.groupsView.partOptions;
  
-@@ -1851,6 +2014,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1851,6 +2092,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			description = tabLabel.description || '';
  		}
  
@@ -2059,7 +2241,7 @@ index b67d48d0768..d86d7b227b8 100644
  		if (tabLabel.ariaLabel) {
  			tabContainer.setAttribute('aria-label', tabLabel.ariaLabel);
  			// Set aria-description to empty string so that screen readers would not read the title as well
-@@ -1998,7 +2166,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -1998,7 +2244,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Inactive: only show "Unlock" and secondary actions
  		else {
  			return {
@@ -2068,7 +2250,7 @@ index b67d48d0768..d86d7b227b8 100644
  				secondary: editorActions.secondary
  			};
  		}
-@@ -2081,6 +2249,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2081,6 +2327,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		// Layout tabs
  		if (dimensions.container !== Dimension.None && dimensions.available !== Dimension.None) {
  			this.doLayoutTabs(dimensions, options);
@@ -2076,7 +2258,7 @@ index b67d48d0768..d86d7b227b8 100644
  		}
  
  		// Remember the dimensions used in the control so that we can
-@@ -2463,6 +2632,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2463,6 +2710,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  
  		const activeTabAndIndex = this.tabsModel.activeEditor ? this.getTabAndIndex(this.tabsModel.activeEditor) : undefined;
  		const [activeTab, activeTabIndex] = activeTabAndIndex ?? [undefined, undefined];
@@ -2084,7 +2266,7 @@ index b67d48d0768..d86d7b227b8 100644
  
  		// Figure out if active tab is positioned static which has an
  		// impact on whether to reveal the tab or not later
-@@ -2485,10 +2655,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2485,10 +2733,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		this.connectedTabOverflowEdge?.classList.toggle('connected-tab-adjacent-sticky', stickyTabsWidth > 0);
  
  		this.clearConnectedTabClipping();
@@ -2098,7 +2280,7 @@ index b67d48d0768..d86d7b227b8 100644
  			// DOM bounds reflect native scroll clamping before the custom scrollbar dimensions update.
  			const scrollLeft = tabsContainer.scrollLeft;
  			const tabsBounds = tabsContainer.getBoundingClientRect();
-@@ -2496,7 +2667,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2496,7 +2745,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			const scrollableBounds = tabsScrollbar.getDomNode().getBoundingClientRect();
  			const targetWindow = getWindow(activeTabFill);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-border', targetWindow.getComputedStyle(activeTab).getPropertyValue('--modern-ui-connected-tab-border'));
@@ -2107,7 +2289,7 @@ index b67d48d0768..d86d7b227b8 100644
  			overflowEdge.classList.toggle('connected-tab-square-left', edgeStyle.borderTopLeftRadius === '0px');
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-border', edgeStyle.borderTopColor);
  			overflowEdge.style.setProperty('--modern-ui-connected-tab-overflow-top-background', edgeStyle.backgroundImage);
-@@ -2523,9 +2694,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2523,9 +2772,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		let activeTabPosX: number | undefined;
  		let activeTabWidth: number | undefined;
  
@@ -2121,7 +2303,7 @@ index b67d48d0768..d86d7b227b8 100644
  		}
  
  		// Update scrollbar
-@@ -2749,13 +2921,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2749,13 +2999,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  		return !!findParentWithClass(element, 'action-item', 'tab');
  	}
  
@@ -2137,7 +2319,7 @@ index b67d48d0768..d86d7b227b8 100644
  		const options: IEditorOptions = {
  			sticky: this.tabsModel instanceof StickyEditorGroupModel && this.tabsModel.stickyCount === targetEditorIndex,
  			index: targetEditorIndex
-@@ -2796,6 +2969,13 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2796,6 +3047,13 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			if (Array.isArray(data) && data.length > 0) {
  				const sourceGroup = this.editorPartsView.getGroup(data[0].identifier.groupId);
  				if (sourceGroup) {
@@ -2151,7 +2333,7 @@ index b67d48d0768..d86d7b227b8 100644
  					for (const de of data) {
  						const editor = de.identifier.editor;
  
-@@ -2810,7 +2990,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2810,7 +3068,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  							targetEditorIndex--;
  						}
  
@@ -2160,7 +2342,7 @@ index b67d48d0768..d86d7b227b8 100644
  							sourceGroup.moveEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
  
  							if (this.tabsModel instanceof UnstickyEditorGroupModel && this.groupView.isSticky(editor)) {
-@@ -2820,8 +3000,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2820,8 +3078,17 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  							sourceGroup.copyEditor(editor, this.groupView, { ...options, index: targetEditorIndex });
  						}
  
@@ -2178,7 +2360,7 @@ index b67d48d0768..d86d7b227b8 100644
  				}
  			}
  
-@@ -2848,6 +3037,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
+@@ -2848,6 +3115,35 @@ export class MultiEditorTabsControl extends EditorTabsControl {
  			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
  		}
  
@@ -2957,6 +3139,83 @@ index e94429e8cbf..74a55f9f23c 100644
  				'markdownDescription': localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'doubleClickTabToToggleEditorGroupSizes' }, "Controls how the editor group is resized when double clicking on a tab. This value is ignored when {0} is not set to {1}.", '`#workbench.editor.showTabs#`', '`multiple`'),
  				'enumDescriptions': [
  					localize('workbench.editor.doubleClickTabToToggleEditorGroupSizes.maximize', "All other editor groups are hidden and the current editor group is maximized to take up the entire editor area."),
+diff --git a/src/vs/workbench/browser/workbench.ts b/src/vs/workbench/browser/workbench.ts
+index c806624875a..b25fa0e4fd7 100644
+--- a/src/vs/workbench/browser/workbench.ts
++++ b/src/vs/workbench/browser/workbench.ts
+@@ -4,12 +4,17 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import './style.js';
+-import { runWhenWindowIdle } from '../../base/browser/dom.js';
++import { $, addDisposableListener, append, EventType, runWhenWindowIdle } from '../../base/browser/dom.js';
+ import { Event, Emitter, setGlobalLeakWarningThreshold } from '../../base/common/event.js';
+ import { RunOnceScheduler, timeout } from '../../base/common/async.js';
+ import { isFirefox, isSafari, isChrome } from '../../base/browser/browser.js';
+ import { mark } from '../../base/common/performance.js';
+ import { onUnexpectedError, setUnexpectedErrorHandler } from '../../base/common/errors.js';
++import { localize } from '../../nls.js';
++import { ICommandService } from '../../platform/commands/common/commands.js';
++import { IContextKeyService } from '../../platform/contextkey/common/contextkey.js';
++import product from '../../platform/product/common/product.js';
++import { EditorPartModalVisibleContext } from '../common/contextkeys.js';
+ import { Registry } from '../../platform/registry/common/platform.js';
+ import { isWindows, isLinux, isWeb, isNative, isMacintosh } from '../../base/common/platform.js';
+ import { IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../common/contributions.js';
+@@ -345,10 +350,53 @@ export class Workbench extends Layout {
+ 		// Notification Handlers
+ 		this.createNotificationsHandlers(instantiationService, notificationService);
+ 
++		if (isNative && product.applicationName.startsWith('library-code')) {
++			this.createLibraryCommandCenterLauncher(instantiationService);
++		}
++
+ 		// Add Workbench to DOM
+ 		this.parent.appendChild(this.mainContainer);
+ 	}
+ 
++	private createLibraryCommandCenterLauncher(instantiationService: IInstantiationService): void {
++		const contextKeyService = instantiationService.invokeFunction(accessor => accessor.get(IContextKeyService));
++		const label = localize('libraryCommandCenterLauncher', "Command center");
++		const launcher = append(this.mainContainer, $('button.library-command-center-launcher', {
++			type: 'button',
++			title: label,
++			'aria-label': label,
++			'aria-haspopup': 'dialog'
++		})) as HTMLButtonElement;
++		const icon = append(launcher, $('span.library-command-center-icon', { 'aria-hidden': 'true' }));
++		for (let tile = 0; tile < 4; tile++) {
++			append(icon, $('span'));
++		}
++
++		const modalKeys = new Set([EditorPartModalVisibleContext.key]);
++		const updateVisibility = () => {
++			launcher.hidden = contextKeyService.getContextKeyValue<boolean>(EditorPartModalVisibleContext.key) === true;
++		};
++		this._register(contextKeyService.onDidChangeContext(event => {
++			if (event.affectsSome(modalKeys)) {
++				updateVisibility();
++			}
++		}));
++		updateVisibility();
++
++		// Preserve the focused editor or terminal so the modal can restore it on close.
++		this._register(addDisposableListener(launcher, EventType.MOUSE_DOWN, event => event.preventDefault()));
++		this._register(addDisposableListener(launcher, EventType.CLICK, async () => {
++			launcher.disabled = true;
++			try {
++				await instantiationService.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('library.commandCenter'));
++			} catch (error) {
++				onUnexpectedError(error);
++			} finally {
++				launcher.disabled = false;
++			}
++		}));
++	}
++
+ 	private createPart(id: string, role: string, classes: string[]): HTMLElement {
+ 		const part = document.createElement(role === 'status' ? 'footer' /* Use footer element for status bar #98376 */ : 'div');
+ 		part.classList.add('part', ...classes);
 diff --git a/src/vs/workbench/common/editor/editorGroupModel.ts b/src/vs/workbench/common/editor/editorGroupModel.ts
 index 1e0507653bd..dc5a7afd956 100644
 --- a/src/vs/workbench/common/editor/editorGroupModel.ts

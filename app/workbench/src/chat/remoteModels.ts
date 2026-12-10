@@ -41,13 +41,29 @@ export function startRemoteModels(context:ModelContext,receive:(value:ReturnType
  const timer=setTimeout(()=>{void loadRemoteModels(context,request,signal).then(value=>{if(current)receive(value)}).catch(error=>{if(current)fail(error)})},300);
  return()=>{current=false;clearTimeout(timer);abort.abort()};
 }
+// Only verified catalogs are cached, and only for the exact host, account and folder.
+const catalogCache=new Map<string,{value:ReturnType<typeof validateRemoteModels>;expires:number}>();
+const catalogLifetime=5*60_000;
+
 export function useRemoteModels(context:ModelContext,enabled:boolean,retry=0){
- const key=JSON.stringify([context,retry]);
- const [result,setResult]=useState<{key:string;models:RemoteModel[];commands:any[];notice:string}>({key:'',models:[],commands:[],notice:''});
+ const key=JSON.stringify(context),requestKey=JSON.stringify([key,retry]);
+ const cached=catalogCache.get(key);
+ const value=cached&&cached.expires>Date.now()?cached.value:undefined;
+ const [result,setResult]=useState<{key:string;value?:ReturnType<typeof validateRemoteModels>;notice:string}>({key:'',notice:''});
  useEffect(()=>{
   if(!enabled)return;
-  setResult({key,models:[],commands:[],notice:'Loading models…'});
-  return startRemoteModels(context,value=>setResult({key,models:value.models,commands:value.commands,notice:''}),error=>setResult({key,models:[],commands:[],notice:error.message||'Remote model catalog unavailable. Your saved model is retained.'}));
- },[key,enabled]);
- return enabled&&result.key===key?result:{models:[],commands:[],notice:''};
+  if(!context.cwd||!context.account_id){
+   setResult({key:requestKey,notice:!context.cwd?'Choose a folder to load models.':'Choose an account or check sign-in to load models.'});return;
+  }
+  if(value&&!retry){setResult({key:requestKey,value,notice:''});return;}
+  setResult({key:requestKey,notice:value?'':'Loading models…'});
+  return startRemoteModels(context,next=>{
+   catalogCache.delete(key);
+   catalogCache.set(key,{value:next,expires:Date.now()+catalogLifetime});
+   if(catalogCache.size>64)catalogCache.delete(catalogCache.keys().next().value!);
+   setResult({key:requestKey,value:next,notice:''});
+  },error=>setResult({key:requestKey,notice:error.message||'Remote model catalog unavailable. Your saved model is retained.'}));
+ },[requestKey,enabled]);
+ const current=result.key===requestKey?result:undefined;
+ return {...(current?.value||value||{models:[],commands:[]}),notice:enabled?(current?.notice||(!current&&!value?'Loading models…':'')):''};
 }

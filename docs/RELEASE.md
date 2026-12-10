@@ -23,7 +23,7 @@
 | `app/data/` | Private per-user state; only the example configuration is shareable |
 | `app/output/` | Local reports, screenshots, and release archives; ignored |
 
-Installed dependencies, caches, historical asset hashes, screenshots, and timestamped VSIX files do not belong in the shared source repository. Keep build products under ignored output/build directories. Keep collected data and completed results until their owner explicitly chooses to remove them.
+Keep installed dependencies, caches, historical asset hashes, QA captures, and timestamped VSIX files out of the shared repository. README screenshots under `docs/screenshots/` use only synthetic data and receive a visual privacy check. Keep build products under ignored output/build directories.
 
 The development machine may contain private requirement notes and QA reports. The release packager uses an explicit allowlist rather than copying that entire checkout.
 
@@ -32,9 +32,9 @@ The development machine may contain private requirement notes and QA reports. Th
 1. Build the browser client from the locked dependencies.
 2. Run `python3 scripts/package_workspace.py` from the root. It creates a new dated output directory and never overwrites a previous release.
 3. Inspect `PACKAGE-INVENTORY.json` and `PRIVACY-SCAN.json` beside the archive; they are not part of the shipped tree. The scan fails the build and prints `file:line` for any hit of the private deny-list (`data/privacy-denylist.txt`, one term per line, case-insensitive whole words unless written `=Term` for an exact-case match, never shipped), personal home paths, emails, phone numbers, `.edu` hostnames or credential-shaped values. Then extract the archive into a new writable directory.
-4. Confirm that `app/data/` contains only `config.example.json`. No source histories, account profiles, journals, logs, screenshots, or personal configuration should ship.
+4. Confirm that `app/data/` contains only `config.example.json`. Exclude histories, account profiles, journals, logs, private screenshots, and personal configuration.
 5. With a temporary home directory, create configuration and run `python3 app/pipeline.py --parse-only`. Confirm empty history is accepted without provider model calls.
-6. Start the extracted server on an unused loopback port. Verify Workspace loads, accounts return a truthful empty/discovered state, and missing histories have useful empty states. Stop only this test process.
+6. Start the extracted server on an unused loopback port. Verify Workbench loads, accounts return a truthful empty/discovered state, and the Command Center loads and persists task decisions across restart. Stop only these test processes.
 7. Build the VSIX in the extracted checkout. Exercise it with a mocked backend; do not send a paid message as release QA.
 8. Review the final file list and secret scan before committing. Push only the extracted sanitized tree.
 

@@ -37,7 +37,7 @@ class ObservedSessionTest(unittest.TestCase):
         earlier=event('started','t',1,1,observed_at='2026-12-03T03:59:59-08:00')
         stopped=event('answered','t',2,2)
         rows=view({'mac':[earlier,stopped],'sc':[earlier]},now='2026-12-03T12:05:00+00:00',
-                  index={KEY:{'title_seed':'Observed dialogue','root_key':KEY}},
+                  index={KEY:{'title':'Observed dialogue','title_seed':'An inferred title','root_key':KEY}},
                   projects={'projects':[{'id':'p','name':'Program'}]},
                   links={'sc':{KEY:{'thread_id':'thread','thread_title':'Registry title','project_id':'p'}}})
         self.assertEqual(len(rows),1)

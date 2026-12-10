@@ -135,6 +135,7 @@ def wire(blob, event, matcher, script, timeout):
 def check_hooks(fix):
     wanted = [
         (CLAUDE_SETTINGS, "SessionStart", "startup|resume|clear", 2400, BAD),
+        (CLAUDE_SETTINGS, "Stop", "*", 60, WARN),
         (CLAUDE_SETTINGS, "SessionEnd", "*", 60, WARN),
         (CODEX_HOOKS, "SessionStart", "^startup$", 2400, WARN),
         (CODEX_HOOKS, "Stop", "*", 60, WARN),

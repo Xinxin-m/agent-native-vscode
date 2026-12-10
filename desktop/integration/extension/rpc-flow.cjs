@@ -54,7 +54,7 @@ function createReadCache(send,{now=Date.now,maxEntries=16,sendState,stateGap=500
  }
  return {request,invalidate};
 }
-const parallelActions=new Set(['subscribe','unsubscribe','tabIdentityReady','title','terminal','toggleSecondarySidebar','toggleSidebar','advancedEditor','confirm','sessionDetails','models','imageResource']);
+const parallelActions=new Set(['subscribe','unsubscribe','tabIdentityReady','title','closeCommandCenter','terminal','toggleSecondarySidebar','toggleSidebar','advancedEditor','confirm','sessionDetails','models','imageResource','history','endpoint','copy']);
 function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
  let mutations=Promise.resolve(),opens=Promise.resolve();
  return message=>{
@@ -65,8 +65,9 @@ function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
    return write;
   }
   if(message.action==='open'){const operation=opens.then(()=>handle(message));opens=operation.catch(()=>{});return operation}
-  // A model update check writes no Library data and an install can take minutes, so it must not hold the send lane.
-  const parallel=(message.action==='api'&&(message.body===undefined||message.path==='/api/models/refresh'))||parallelActions.has(message.action)||(message.action==='githubAccounts'&&!message.connect);
+  // Native pickers can wait indefinitely for input. Keep them and clipboard writes off the draft and send queue.
+  const localFolderPicker=message.path==='/api/conversation/folder'&&message.body?.host_id==='mac';
+  const parallel=(message.action==='api'&&(message.body===undefined||message.path==='/api/models/refresh'||localFolderPicker))||parallelActions.has(message.action)||(message.action==='githubAccounts'&&!message.connect);
   if(parallel)return Promise.resolve().then(()=>handle(message));
   const operation=mutations.then(()=>handle(message));
   mutations=operation.catch(()=>{});return operation;

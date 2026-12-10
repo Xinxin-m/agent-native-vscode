@@ -1,4 +1,5 @@
 export type WorkspaceRoot={id?:string;root_id?:string;path:string;host_id?:string;label?:string;scope_known?:boolean};
+export function canBrowseFilesHost(host:any){return host?.can_browse_files??(host?.configured!==false);}
 const hostId=(value:any)=>typeof value==='string'&&value.trim()?(value==='local'?'mac':value):'';
 export function workspacePath(value:any){
  if(typeof value!=='string'||!value.startsWith('/')||value.includes('\0'))return '';
