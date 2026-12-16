@@ -31,12 +31,33 @@ md.renderer.rules.table_close=(tokens,i,options,env,renderer)=>
   renderer.renderToken(tokens,i,options)+'</div>';
 md.renderer.rules.heading_open=(tokens,i,options,env,renderer)=>{const slug=(tokens[i+1]?.content||'section').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'-')||'section';env.headings??={};const count=env.headings[slug]||0;env.headings[slug]=count+1;tokens[i].attrSet('id',slug+(count?'-'+count:''));return renderer.renderToken(tokens,i,options);};
 const math=(text:string,displayMode=false)=>{try{return katex.renderToString(text,{displayMode,throwOnError:false,trust:false,strict:'ignore'})}catch{return md.utils.escapeHtml(text)}};
-md.inline.ruler.before('escape','math_inline',(state:any,silent:boolean)=>{
- const start=state.pos,src=state.src,paren=src.startsWith('\\(',start),dollar=src[start]==='$'&&src[start+1]!=='$';if(!paren&&!dollar)return false;
- const begin=start+(paren?2:1),end=src.indexOf(paren?'\\)':'$',begin);if(end<0||end===begin||src.slice(begin,end).includes('\n'))return false;
- // The dollar in a following currency amount cannot close an equation.
- if(dollar&&(/\s/.test(src[begin])||/\s/.test(src[end-1])||/[0-9]/.test(src.charAt(end+1))))return false;
- if(!silent){const token=state.push('math_inline','math',0);token.content=src.slice(begin,end)}state.pos=end+(paren?2:1);return true;
+// In prose, ($) is a unit label and a quoted dollar amount is currency.
+const isCurrencyUnit = (source: string, pos: number) =>
+  source[pos - 1] === '(' && source[pos + 1] === ')';
+const quotedCurrency = /^-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?["'”’]/;
+md.inline.ruler.before('escape', 'math_inline', (state, silent) => {
+  const {pos: start, src} = state;
+  const paren = src.startsWith('\\(', start);
+  const dollar = src[start] === '$' && src[start + 1] !== '$';
+  if (!paren && !dollar) return false;
+  const begin = start + (paren ? 2 : 1);
+  if (dollar && (isCurrencyUnit(src, start) || (/["'“‘]/.test(src.charAt(start - 1)) && quotedCurrency.test(src.slice(begin))))) {
+    return false;
+  }
+  const end = src.indexOf(paren ? '\\)' : '$', begin);
+  if (end <= begin || end >= state.posMax || src.slice(begin, end).includes('\n')) return false;
+  if (dollar) {
+    const beforeClose = src[end - 1];
+    const afterClose = src.charAt(end + 1);
+    // After an opening bracket, a dollar touching the following expression can open it.
+    const opensBracketedMath = (beforeClose === '(' || beforeClose === '[') && /[\p{L}\p{N}\\]/u.test(afterClose);
+    if (isCurrencyUnit(src, end) || opensBracketedMath || /\s/.test(src[begin]) || /\s/.test(beforeClose) || /\d/.test(afterClose)) {
+      return false;
+    }
+  }
+  if (!silent) state.push('math_inline', 'math', 0).content = src.slice(begin, end);
+  state.pos = end + (paren ? 2 : 1);
+  return true;
 });
 md.renderer.rules.math_inline=(tokens,i)=>math(tokens[i].content);
 md.block.ruler.before('fence','math_block',(state:any,startLine:number,endLine:number,silent:boolean)=>{

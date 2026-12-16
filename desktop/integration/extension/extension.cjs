@@ -155,7 +155,7 @@ function activate(context){
     if(!local||!(await fs.stat(resource.path).then(info=>info.isFile(),()=>false)))throw error;
    }
   }
-  if(resource.kind==='files'&&resource.root_id===undefined){const location=await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId);if(vscode.workspace.getConfiguration('library').get('files.tabWorkspace')==='all')location.root_id='all';resource={...resource,...location};}
+  if(resource.kind==='files'&&resource.root_id===undefined){const location=await require('./file-context.cjs').workspaceFor(vscode,filesTab);if(vscode.workspace.getConfiguration('library').get('files.tabWorkspace')==='all')location.root_id='all';resource={...resource,...location};}
   if(resource.kind==='project-map'){
    if(!resource.project_id||!validProjectMapId(resource.project_id))throw Error('Select a project to open its map.');
    if(resource.meta?.sessionHistory){await projectMaps.open(resource.project_id,resource.title,explicitColumn);return;}
@@ -218,7 +218,7 @@ function activate(context){
    // Adding the first workspace folder can restart the extension host. Open the
    // requested document first so the editor is present when the window restores.
    await vscode.commands.executeCommand('vscode.open',uri,{viewColumn:column,preview:false,...selection});
-   await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId,uri);return;
+   await require('./file-context.cjs').workspaceFor(vscode,filesTab,uri);return;
   }
   await place();
   if(resource.kind==='url'){
@@ -457,7 +457,7 @@ function activate(context){
  command('library.notifications',()=>open({kind:'notifications',title:'Notifications'},'tab'));
  command('library.commandCenter',()=>open({kind:'command-center',title:'Command center'}));
  command('library.settings',()=>open({kind:'settings',title:'Settings'}));command('library.projects',()=>open({kind:'projects',title:'Projects'}));
- command('library.openFiles',async uri=>{const location=uri?await require('./file-context.cjs').workspaceFor(vscode,filesTab.rootId,uri):{};return open({kind:'files',title:'Files',...location});});
+ command('library.openFiles',async uri=>{const location=uri?await require('./file-context.cjs').workspaceFor(vscode,filesTab,uri):{};return open({kind:'files',title:'Files',...location});});
  if(true){
   if(!context.globalState.get('quietChromeV3')){void (async()=>{const config=vscode.workspace.getConfiguration('workbench');await config.update('statusBar.visible',false,vscode.ConfigurationTarget.Global);await config.update('layoutControl.enabled',false,vscode.ConfigurationTarget.Global);await context.globalState.update('quietChromeV3',true);})().catch(showError);}
   if(!context.globalState.get('unifiedRailV1')){

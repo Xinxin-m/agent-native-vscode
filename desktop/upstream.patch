@@ -132,6 +132,24 @@ index 11037accc23..673ca8bdbda 100644
  			});
  			const protocol = new ElectronProtocol(webContents, onMessage);
  
+diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
+index f039180c9d1..be51502de43 100644
+--- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
++++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
+@@ -441,6 +441,13 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+ 
+ 			// Otherwise prevent unload and handle it from window
+ 			e.preventDefault();
++
++			// Library Code: on macOS closing the last window quits, so the window, its
++			// untitled workspace and its editors are restored on the next launch.
++			if (isMacintosh && !this._quitRequested && this.windowCounter === 1) {
++				electron.app.quit();
++				return;
++			}
+ 			this.unload(window, UnloadReason.CLOSE).then(veto => {
+ 				if (veto) {
+ 					this.windowToCloseRequest.delete(windowId);
 diff --git a/src/vs/platform/notification/common/notification.ts b/src/vs/platform/notification/common/notification.ts
 index 43db795ae04..9bb5e6e3396 100644
 --- a/src/vs/platform/notification/common/notification.ts

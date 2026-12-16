@@ -16,11 +16,23 @@ function create(vscode,{api,backups}){
  const moves=new Map(),fs=vscode.workspace.fs;
  const parts=path=>{const list=String(path||'').split('/').filter(Boolean);if(list.some(p=>p==='..'||p==='.')||String(path||'').startsWith('/'))throw fail('outside_root','The path is outside the workspace',403);return list;};
  const exists=async uri=>{try{await fs.stat(uri);return true;}catch{return false;}};
+ // Mac folders Files shows without adding them to the window's workspace (see addRoot).
+ const loose=new Map();
  async function roots(){
   const folders=vscode.workspace.workspaceFolders||[],remote=new Map();
   if(folders.some(f=>f.uri.scheme!=='file'))try{for(const r of (await api('/api/files/roots')).roots||[])remote.set(r.id||r.root_id,r);}catch{}
-  return folders.map(f=>f.uri.scheme==='file'?{id:f.uri.toString(),host_id:'mac',path:f.uri.fsPath,label:f.name,access:'write',uri:f.uri}
+  const open=folders.map(f=>f.uri.scheme==='file'?{id:f.uri.toString(),host_id:'mac',path:f.uri.fsPath,label:f.name,access:'write',uri:f.uri}
    :{id:f.uri.authority,scope_known:remote.has(f.uri.authority),host_id:remote.get(f.uri.authority)?.host_id||f.name.split(' · ').pop(),path:remote.get(f.uri.authority)?.path||'/',label:f.name,access:'read',uri:f.uri});
+  return [...open,...[...loose.values()].filter(r=>!open.some(f=>f.id===r.id))];
+ }
+ // Adding a folder to a window with none would turn it into an untitled workspace, which asks to be saved on close.
+ async function addRoot({host_id,path:folder}={}){
+  if(host_id!=='mac'||typeof folder!=='string'||!folder.startsWith('/'))throw fail('unsupported','Only a folder on this Mac can be added here');
+  const uri=vscode.Uri.file(folder);
+  if(!((await fs.stat(uri)).type&vscode.FileType.Directory))throw fail('not_directory','This is not a folder');
+  const root=(await roots()).find(r=>r.id===uri.toString())||{id:uri.toString(),host_id:'mac',path:uri.fsPath,label:folder.split('/').filter(Boolean).pop()||'/',access:'write',uri};
+  if(!(vscode.workspace.workspaceFolders||[]).some(f=>f.uri.toString()===root.id))loose.set(root.id,root);
+  const {uri:_,...shown}=root;return {ok:true,root:shown};
  }
  const find=(all,id)=>all.find(r=>r.id===id)||(()=>{throw fail('not_found','This workspace is no longer open',404);})();
  const at=(root,path)=>{const list=parts(path);return list.length?vscode.Uri.joinPath(root.uri,...list):root.uri;};
@@ -135,6 +147,7 @@ function create(vscode,{api,backups}){
  }
  // Removes the folder from this window's workspace; its files are untouched.
  async function removeRoot({root_id}={}){
+  if(loose.delete(root_id))return {ok:true,removed:root_id};
   const index=(vscode.workspace.workspaceFolders||[]).findIndex(f=>rootId(f.uri)===root_id);
   if(index<0)throw fail('not_found','This workspace is no longer open',404);
   if(!vscode.workspace.updateWorkspaceFolders(index,1))throw fail('remove_failed','The folder was not removed',500);
@@ -143,6 +156,7 @@ function create(vscode,{api,backups}){
  async function request(path,body){
   const [route,search]=String(path).split('?'),query=Object.fromEntries(new URLSearchParams(search||''));
   if(route==='/api/files/roots'&&body===undefined)return {ok:true,roots:(await roots()).map(({uri,...root})=>root)};
+  if(route==='/api/files/roots'&&body!==undefined)return addRoot(body);
   if(route==='/api/files/list'&&body===undefined)return {ok:true,...await list(query.root_id,query.path||'')};
   if(route==='/api/files/create'&&body!==undefined)return createItem(body);
   if(route==='/api/files/move'&&body!==undefined)return move(body);

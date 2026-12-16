@@ -21,12 +21,33 @@ md.renderer.rules.table_close=(tokens,i,options,env,renderer)=>
   renderer.renderToken(tokens,i,options)+'</div>';
 md.renderer.rules.heading_open=(tokens,i,options,env,renderer)=>{const slug=(tokens[i+1]?.content||'section').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'-')||'section';env.headings??={};const count=env.headings[slug]||0;env.headings[slug]=count+1;tokens[i].attrSet('id',slug+(count?'-'+count:''));return renderer.renderToken(tokens,i,options);};
 const math=(text:string,displayMode=false)=>{try{return katex.renderToString(text,{displayMode,throwOnError:false,trust:false,strict:'ignore'})}catch{return md.utils.escapeHtml(text)}};
-md.inline.ruler.before('escape','math_inline',(state:any,silent:boolean)=>{
- const start=state.pos,src=state.src,paren=src.startsWith('\\(',start),dollar=src[start]==='$'&&src[start+1]!=='$';if(!paren&&!dollar)return false;
- const begin=start+(paren?2:1),end=src.indexOf(paren?'\\)':'$',begin);if(end<0||end===begin||src.slice(begin,end).includes('\n'))return false;
- // The dollar in a following currency amount cannot close an equation.
- if(dollar&&(/\s/.test(src[begin])||/\s/.test(src[end-1])||/[0-9]/.test(src.charAt(end+1))))return false;
- if(!silent){const token=state.push('math_inline','math',0);token.content=src.slice(begin,end)}state.pos=end+(paren?2:1);return true;
+// In prose, ($) is a unit label and a quoted dollar amount is currency.
+const isCurrencyUnit = (source: string, pos: number) =>
+  source[pos - 1] === '(' && source[pos + 1] === ')';
+const quotedCurrency = /^-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?["'”’]/;
+md.inline.ruler.before('escape', 'math_inline', (state, silent) => {
+  const {pos: start, src} = state;
+  const paren = src.startsWith('\\(', start);
+  const dollar = src[start] === '$' && src[start + 1] !== '$';
+  if (!paren && !dollar) return false;
+  const begin = start + (paren ? 2 : 1);
+  if (dollar && (isCurrencyUnit(src, start) || (/["'“‘]/.test(src.charAt(start - 1)) && quotedCurrency.test(src.slice(begin))))) {
+    return false;
+  }
+  const end = src.indexOf(paren ? '\\)' : '$', begin);
+  if (end <= begin || end >= state.posMax || src.slice(begin, end).includes('\n')) return false;
+  if (dollar) {
+    const beforeClose = src[end - 1];
+    const afterClose = src.charAt(end + 1);
+    // After an opening bracket, a dollar touching the following expression can open it.
+    const opensBracketedMath = (beforeClose === '(' || beforeClose === '[') && /[\p{L}\p{N}\\]/u.test(afterClose);
+    if (isCurrencyUnit(src, end) || opensBracketedMath || /\s/.test(src[begin]) || /\s/.test(beforeClose) || /\d/.test(afterClose)) {
+      return false;
+    }
+  }
+  if (!silent) state.push('math_inline', 'math', 0).content = src.slice(begin, end);
+  state.pos = end + (paren ? 2 : 1);
+  return true;
 });
 md.renderer.rules.math_inline=(tokens,i)=>math(tokens[i].content);
 md.block.ruler.before('fence','math_block',(state:any,startLine:number,endLine:number,silent:boolean)=>{
@@ -40,12 +61,15 @@ const normalFence=md.renderer.rules.fence!;
 md.renderer.rules.fence=(tokens,i,opts,env,renderer)=>`<div class="chat-code"><div class="chat-code-head"><span>${md.utils.escapeHtml(tokens[i].info.split(/\s/)[0]||'code')}</span><button type="button" data-copy-code="true">Copy</button></div>${normalFence(tokens,i,opts,env,renderer)}</div>`;
 md.renderer.rules.image=(tokens,i)=>{const token=tokens[i],src=token.attrGet('src')||'',alt=md.utils.escapeHtml(token.content||'Image');if(/^https?:\/\//i.test(src))return `<img src="${md.utils.escapeHtml(src)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`;return `<img data-local-image="${md.utils.escapeHtml(src)}" alt="${alt}" loading="lazy">`};
 md.renderer.rules.code_inline=(tokens,i)=>{const text=tokens[i].content,escaped=md.utils.escapeHtml(text);return isInlineLink(text)?`<a href="${md.utils.escapeHtml(text.replace(/^file:\/\//i,''))}" data-file-link="true"><code>${escaped}</code></a>`:`<code>${escaped}</code>`};
+export function renderMarkdownHtml(text: string) {
+  return md.render(formatUnfencedCode(text || ''), {});
+}
 export function Markdown({text,host_id='mac',cwd='',chat_key,searchQuery=''}:{text:string;host_id?:string;cwd?:string;chat_key?:string;searchQuery?:string}){
  const openTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);useEffect(()=>()=>clearTimeout(openTimer.current),[]);
  const wb=useWorkbench(),container=useRef<HTMLDivElement>(null),menuRef=useRef<HTMLDivElement>(null);const [menu,setMenu]=useState<{resource:Resource;x:number;y:number}|null>(null);
  const endpoint=(window as any).__LIBRARY_BOOT__?.endpoint;
  const renderedLink=(href:string)=>parseRenderedLink(href,cwd,host_id,{endpoint,chatKey:chat_key});
- const markup=useMemo(()=>DOMPurify.sanitize(md.render(formatUnfencedCode(text||''),{}),{USE_PROFILES:{html:true,mathMl:true,svg:true},ADD_ATTR:['target'],FORBID_TAGS:['script','iframe','object','embed','form','input','style']}),[text]);
+ const markup=useMemo(()=>DOMPurify.sanitize(renderMarkdownHtml(text),{USE_PROFILES:{html:true,mathMl:true,svg:true},ADD_ATTR:['target'],FORBID_TAGS:['script','iframe','object','embed','form','input','style']}),[text]);
  useEffect(()=>{const root=container.current;if(!root)return;root.querySelectorAll('mark[data-chat-search-highlight]').forEach(mark=>mark.replaceWith(document.createTextNode(mark.textContent||'')));root.normalize();if(!searchQuery.trim())return;const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes:Text[]=[];let node:Node|null;while((node=walker.nextNode()))if(!(node.parentElement?.closest('.katex,button')))nodes.push(node as Text);for(const textNode of nodes){const parts=searchParts(textNode.textContent,searchQuery);if(!parts.some(part=>part.match))continue;const fragment=document.createDocumentFragment();for(const part of parts){if(!part.match){fragment.append(document.createTextNode(part.text));continue;}const mark=document.createElement('mark');mark.className='search-highlight';mark.dataset.chatSearchHighlight='true';mark.textContent=part.text;fragment.append(mark);}textNode.replaceWith(fragment);}},[markup,searchQuery]);
 
  useEffect(()=>{let cancelled=false;const images=[...container.current?.querySelectorAll<HTMLImageElement>('img[data-local-image]')||[]];if(images.length)void api(query('/api/files/roots',{host_id})).then(async data=>{for(const img of images){const file=parseFileLink(img.dataset.localImage||'',cwd,host_id);if(!file?.path)continue;const root=(data.roots||[]).filter((r:any)=>(r.host_id||'mac')===host_id&&(file.path===r.path||file.path.startsWith(r.path.replace(/\/$/,'')+'/'))).sort((a:any,b:any)=>b.path.length-a.path.length)[0];if(cancelled)return;if(root){try{const src=await imageSource(query('/api/files/content',{root_id:root.id||root.root_id,path:file.path.slice(root.path.length).replace(/^\//,'')||'.'}));if(!cancelled)img.src=src}catch{img.alt+=' (preview unavailable)'}}else if(chat_key){try{const result=await api('/api/files/reference',{chat_key,path:file.path});if(!cancelled&&result.resource?.file_id){const src=await imageSource(query('/api/files/content',{file_id:result.resource.file_id}));if(!cancelled)img.src=src}}catch{img.alt+=' (open file to inspect)'}}}}).catch(()=>{});return()=>{cancelled=true}},[markup,host_id,cwd,chat_key]);

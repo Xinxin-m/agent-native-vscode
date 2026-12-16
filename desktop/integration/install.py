@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path.home() / 'Applications/Library Code.app'
@@ -146,41 +148,77 @@ def check_debug_endpoint(identity):
         raise GuardError('Debugging endpoint does not belong to the selected client process tree')
 
 def check_snapshot(snapshot):
-    groups=snapshot.get('workbench',{}).get('groups')
-    if not isinstance(groups,list) or not groups or 'activeRuns' not in snapshot or 'views' not in snapshot:
+    windows=snapshot.get('windows')
+    if not isinstance(windows,list) or not windows or 'activeRuns' not in snapshot or 'views' not in snapshot \
+            or not all(isinstance(w.get('groups'),list) and w['groups'] for w in windows):
         raise GuardError('Client preservation snapshot is incomplete')
-    if any(tab.get('dirty') for group in groups for tab in group.get('tabs',[])):
+    if any(tab.get('dirty') for w in windows for group in w['groups'] for tab in group.get('tabs',[])):
         raise GuardError('Dirty native editor is open; preserve it before closing the client')
 
-def tab_layout(snapshot):
-    return [[(tab.get('name'),bool(tab.get('dirty'))) for tab in group.get('tabs',[])]
-            for group in snapshot['workbench']['groups']]
+def window_key(window):
+    """The window's workspace id (None for an empty window) and the tabs of each editor group."""
+    tabs=tuple(tuple((tab.get('name'),bool(tab.get('dirty'))) for tab in group.get('tabs',[])) for group in window['groups'])
+    return window.get('workspace'),tabs
 
-def draft_hashes(snapshot):
-    return sorted((json.dumps(v.get('resource'),sort_keys=True),key,value)
-                  for v in snapshot.get('views',[]) for key,value in v.get('draftHashes',{}).items())
+def lost_windows(before, after):
+    """Windows from before the swap that no window has after it (extra windows are not a loss)."""
+    remaining=[window_key(w) for w in after.get('windows',[])]
+    lost=[]
+    for key in map(window_key,before['windows']):
+        if key in remaining: remaining.remove(key)
+        else: lost.append(key)
+    return lost
 
 def snapshot(receipt, name):
     target=receipt/(name+'.json')
     run([NODE,ROOT/'integration/qa/delivery-state.cjs',target])
     return json.loads(target.read_text())
 
+def client_snapshot(receipt, name):
+    """The open client's state before a close; a client with no window has nothing to restore and must wait."""
+    try:
+        state=snapshot(receipt,name)
+    except subprocess.CalledProcessError as exc:
+        if 'No Library workbench window is open' in (exc.stderr or ''):
+            raise GuardError('Client has no open window; waiting for one so its workspace can be checked') from exc
+        raise
+    check_snapshot(state)
+    return state
+
 def wait_restored(receipt, before, attempts=60):
-    """Wait for restored groups, tabs and webviews; retain each private sample."""
-    expected_groups=before['workbench']['groups']
-    expected_tabs=sum(len(group.get('tabs',[])) for group in expected_groups)
-    expected_views=len(before.get('views',[]))
+    """Wait until every window from before is back with its tabs; retain each private sample.
+
+    Webviews of hidden tabs and closed sidebars load only when shown, so their count is no restore signal;
+    drafts are checked from storage by draft-preservation.py.
+    """
+    missing='no window could be read'
     for attempt in range(attempts):
         try:
             after=snapshot(receipt,f'after-{attempt:03d}')
-            groups=after.get('workbench',{}).get('groups',[])
-            tabs=sum(len(group.get('tabs',[])) for group in groups)
-            if len(groups)>=len(expected_groups) and tabs>=expected_tabs and len(after.get('views',[]))>=expected_views:
+            lost=lost_windows(before,after)
+            if not lost:
                 return after
+            missing=f'{len(lost)} window(s) with {sum(len(group) for _,tabs in lost for group in tabs)} tabs not back'
         except (subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError):
             pass
         time.sleep(.5)
-    raise GuardError('Client reopened; restoration verification is pending, possibly due to a Keychain prompt. Inspect '+str(receipt))
+    raise GuardError(f'Client reopened; restoration verification is pending: {missing}. Inspect {receipt}')
+
+def backend_run(rid):
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    query=urllib.parse.urlencode({'id':rid,'after':10**12})
+    with opener.open('http://127.0.0.1:8744/api/run?'+query,timeout=12) as response:
+        return json.load(response)['run']
+
+def check_runs_kept(before, after, receipt=''):
+    """Broker runs belong to the backend, so a client swap leaves each one running on the same process or finished."""
+    new={r['id']:r for r in after['activeRuns']}
+    for old in before['activeRuns']:
+        now=new.get(old['id']) or backend_run(old['id'])
+        status=now.get('status')
+        moved=status not in {'completed','failed'} and (now.get('process_pid'),now.get('process_identity'))!=(old.get('process_pid'),old.get('process_identity'))
+        if moved or status=='interrupted' or now.get('recovery_blocked'):
+            raise GuardError(f"Provider run {old['id']} changed or was interrupted; inspect private receipt {receipt}")
 
 def draft_capture(receipt, mode):
     output=run([sys.executable,ROOT/'integration/qa/draft-preservation.py',mode,receipt/'drafts.json'])
@@ -217,15 +255,17 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
             raw=run(['ps','-p',str(pid),'-o','args=']).strip()
             executable=str(app/'Contents/MacOS/Library Code')
             if not raw.startswith(executable): raise GuardError('Cannot preserve launch arguments')
-            launch_args=shlex.split(raw[len(executable):])
-            if any(a in ('--user-data-dir','--profile','--profile-name') or a.startswith(('--user-data-dir=','--profile=','--profile-name=')) for a in launch_args):
+            # Reopen the saved session without positional paths, which suppress window restore.
+            requested_args=shlex.split(raw[len(executable):])
+            if any(a in ('--user-data-dir','--profile','--profile-name') or a.startswith(('--user-data-dir=','--profile=','--profile-name=')) for a in requested_args):
                 raise GuardError('A custom profile cannot be verified by the daily preservation helpers')
-            ports=[a.split('=',1)[1] for a in launch_args if a.startswith('--remote-debugging-port=')]
-            ports += [launch_args[i+1] for i,a in enumerate(launch_args[:-1]) if a=='--remote-debugging-port']
-            if ports!=['19342']:
+            debug_ports=[a.split('=',1)[1] for a in requested_args if a.startswith('--remote-debugging-port=')]
+            debug_ports += [requested_args[i+1] for i,a in enumerate(requested_args[:-1]) if a=='--remote-debugging-port']
+            if debug_ports!=['19342']:
                 raise GuardError('The daily client must use the verified 19342 debugging endpoint for preservation checks')
+            launch_args=['--remote-debugging-port=19342']
             check_debug_endpoint(identity)
-            before=snapshot(receipt,'before');check_snapshot(before)
+            before=client_snapshot(receipt,'before')
         if before_replace: before_replace()
         run(['ditto',candidate,staged])
         validate_candidate(staged,expected_hash,expected_extension)
@@ -236,8 +276,7 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
             if check_children(pid,processes(),app)!=identity: raise GuardError('Client process tree changed during preflight')
             check_debug_endpoint(identity)
             if before_replace:
-                before = snapshot(receipt, 'before-close')
-                check_snapshot(before)
+                before = client_snapshot(receipt, 'before-close')
                 if before['activeRuns']:
                     raise GuardError('New agent activity appeared before client close.')
                 draft_capture(receipt, 'capture')
@@ -266,12 +305,7 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
             reopened=True
             after=wait_restored(receipt,before)
             draft_capture(receipt,'check')
-            if tab_layout(before)!=tab_layout(after) or draft_hashes(before)!=draft_hashes(after):
-                raise GuardError('Reopened client state differs; inspect private receipt '+str(receipt))
-            old={r['id']:(r.get('process_pid'),r.get('process_identity')) for r in before['activeRuns']}
-            new={r['id']:(r.get('process_pid'),r.get('process_identity')) for r in after['activeRuns']}
-            if any(new.get(k)!=v for k,v in old.items()):
-                raise GuardError('Provider run identity changed or disappeared; inspect private receipt '+str(receipt))
+            check_runs_kept(before,after,receipt)
         return {'ok':True,'rollback':str(backup),'receipt':str(receipt),'reopened':bool(pid)}
     except Exception as exc:
         # Only recover after an attempted close, and never disturb a client that
@@ -293,7 +327,8 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
         if before_replace and not close_attempted and staged.is_dir() and not backup.exists():
             # A deferred idle check needs the receipt, not another full staging copy.
             shutil.rmtree(staged)
-        # Keep the unique receipt, evidence and any backup for inspection.
+        # Keep evidence and any backup. A refusal before capture leaves no receipt.
+        if not any(receipt.iterdir()): receipt.rmdir()
         raise
 
 def main(argv=None):
