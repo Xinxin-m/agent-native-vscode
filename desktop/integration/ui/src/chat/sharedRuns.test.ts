@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
+import {detachedState,sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
 import {createConversationStore} from '../state/conversations';
 describe('shared run following',()=>{
  it('adopts a new run after a terminal run while retaining unsent drafts and retries',()=>{
@@ -14,6 +14,26 @@ describe('shared run following',()=>{
   expect(sharedRunPatch({runId:'old'},{id:'old',status:'completed'},{id:'old'})).toEqual({});
   expect(sharedRunPatch({runId:'just-submitted'},{id:'old',status:'completed'},{id:'stale'})).toEqual({});
   expect(sharedRunPatch({forkSourceKey:'source'},{},{id:'new'})).toEqual({});
+ });
+ it('keeps the source chat open when a linked chat shares its conversation, but follows an automatic continuation',()=>{
+  const source={nativeKey:'claude-a'},linked={id:'r2',key:'codex-b',conversation_key:'claude-a',source_key:'claude-a',status:'completed'};
+  expect(sharedRunPatch(source,{},linked)).toEqual({});
+  expect(sharedRunPatch({...source,runId:'r1'},{id:'r1',status:'completed'},linked)).toEqual({});
+  expect(sharedRunPatch(source,{},{id:'r1',key:'claude-a'})).toMatchObject({runId:'r1'});
+  expect(sharedRunPatch(source,{},{...linked,key:'',status:'starting'})).toEqual({});
+  const failed=[{...source,runId:'r1'},{id:'r1',status:'failed'}] as const;
+  for(const field of ['provider_switch_from','quota_failover_from']){
+   expect(sharedRunPatch(...failed,{...linked,[field]:{run_id:'r1'}})).toMatchObject({nativeKey:'codex-b'});
+   expect(sharedRunPatch(...failed,{...linked,key:'',[field]:{run_id:'r1'}})).toMatchObject({runId:'r2'});
+   expect(sharedRunPatch(source,{},{...linked,[field]:{run_id:'r1'}})).toEqual({});
+   expect(sharedRunPatch(...failed,{...linked,source_key:'codex-x',[field]:{run_id:'other'}})).toEqual({});
+  }
+ });
+ it('a hidden pane follows an automatic continuation it missed a step of, and a detached source chat is back on its own provider',()=>{
+  const third={id:'r3',key:'codex-b',source_key:'claude-a',provider_switch_from:{run_id:'r2'}};
+  expect(sharedRunPatch({nativeKey:'claude-a',runId:'r1'},{id:'r1',status:'failed'},third)).toMatchObject({nativeKey:'codex-b'});
+  expect(sharedRunPatch({nativeKey:'claude-a',runId:'r1'},{id:'r1',status:'completed'},third)).toEqual({});
+  expect(detachedState('claude-a')).toMatchObject({nativeKey:'claude-a',provider:'claude',runId:undefined,executionOverrides:{}});
  });
  it('deduplicates submitted prompt against saved transcript and local sends',()=>{
   const r={id:'r',message:'hello'};

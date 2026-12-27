@@ -8,6 +8,7 @@ const bridge=require('./bridge.cjs');const {tabTitle,tabIcon}=require('./tab-tit
 const {createReadCache,createDispatcher,scopeState}=require('./rpc-flow.cjs');
 const {utilityDestination,targetColumn,resourceKey,besideFileColumn}=require('./panes.cjs');
 const agentTabs=require('./agent-tabs.cjs');
+const {splitStorage,named,linkedKey,hasUserContent,nativeChatKey}=require('./chat-identity.cjs');
 const {revealWorkspaceFolder,showInitialChats,createWorkspaceChoice,canBrowseFilesHost}=require('./workspace-navigation.cjs');
 const defaults={theme:'dark',fontSize:14,lineHeight:1.65,readingWidth:780,openDefault:'right',maxAutoPanes:3,defaultProvider:'ask',defaultModels:{},thinking:'collapsed',toolOutput:'folded',composerMax:null,foldComposer:true,sendKey:'enter',whileWorking:'queue',openAtLatest:true,tabGroups:'manual',groupFiles:false,confirmMoves:'some',showHidden:false,liveRefresh:15};
 async function revealExisting(vscode,resource,column,background=false){
@@ -233,7 +234,9 @@ function activate(context){
   if(resource.kind==='chat'&&resource.draftId&&!resource.key&&Object.keys(resource.meta||{}).every(k=>k==='source')&&dest==='tab'&&await vscode.commands.executeCommand('_library.focusUnusedChat',column))return;
   if(utility!==undefined&&await revealExisting(vscode,resource,column))return;
   const key=resourceKey(resource);if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});if(dest!=='background')panel.reveal(destination||explicitColumn?column:undefined);return;}
-  if(await revealExisting(vscode,resource,destination||explicitColumn?column:undefined,dest==='background'))return;
+  // A restored tab saved under this chat may show the linked chat it moved on to; that tab is not this chat's.
+  const moved=resource.kind==='chat'&&resource.key&&linkedKey(resource.key,context.workspaceState.get('draft:'+key));
+  if(!moved&&await revealExisting(vscode,resource,destination||explicitColumn?column:undefined,dest==='background'))return;
   if(['sessions','files'].includes(resource.kind)&&await focusTab(vscode,t=>/library\.conversation$/.test(t.input?.viewType||'')&&t.label===resource.title))return;
   if(panels.has(key)){const panel=panels.get(key);if(resource.kind==='files'&&resource.meta?.filesPath)void panel.webview.postMessage({type:'filesContext',resource});if(dest!=='background')panel.reveal(destination||explicitColumn?column:undefined);return;}
   const panel=vscode.window.createWebviewPanel('library.conversation',resource.kind==='chat'?tabTitle(resource.title):resource.title||'New chat',dest==='background'?{viewColumn:column,preserveFocus:true}:column,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]});
@@ -250,12 +253,21 @@ function activate(context){
   if(!current)return open(resource,'tab',column);
   current.reveal(column);return current.webview.postMessage({type:'dropChat',resource});
  }
+ // Saved state left by a model switch can still show the linked chat; give each chat its own before a tab opens it.
+ const chatStateName=chatKey=>'draft:'+resourceKey({kind:'chat',key:chatKey});
+ function splitChat(chatKey,values){
+  const split=splitStorage(chatKey,values,linked=>!panels.has(resourceKey({kind:'chat',key:linked}))&&!hasUserContent(context.workspaceState.get(chatStateName(linked))));
+  if(split.linked)void context.workspaceState.update(chatStateName(split.linked.key),split.linked.values);
+  if(split.linked||split.values!==context.workspaceState.get(chatStateName(chatKey)))void context.workspaceState.update(chatStateName(chatKey),split.values);
+  return split;
+ }
+ function chatStorage(chatKey){const values=context.workspaceState.get(chatStateName(chatKey));return values?splitChat(chatKey,values).values:{};}
  function connect(view,kind,resource,key){
   const webview=view.webview,disposables=[],streams=new Map();views.add(webview);if(kind==='files')fileViews.add(webview);
   if(['sidebar','projects','recent'].includes(kind))chatNavigationViews.add(webview);
-  const storageKey='draft:'+key;
+  let storageKey='draft:'+key;
   let build;try{build=require('./build-info.json')}catch{}
-  const configuration={kind,resource,preferences,build,doubleClickMs,endpoint:vscode.workspace.getConfiguration('library').get('endpoint'),workspaceChoice:workspaceChoice.get(),initialWorkspace:kind==='sidebar'?context.globalState.get('library.pendingWorkspace'):undefined,storage:context.workspaceState.get(storageKey,{})};
+  const configuration={id:randomUUID(),kind,resource,preferences,build,doubleClickMs,endpoint:vscode.workspace.getConfiguration('library').get('endpoint'),workspaceChoice:workspaceChoice.get(),initialWorkspace:kind==='sidebar'?context.globalState.get('library.pendingWorkspace'):undefined,storage:kind==='chat'&&resource?.key?chatStorage(resource.key):context.workspaceState.get(storageKey,{})};
   webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
   const nonce=randomBytes(24).toString('base64');const media=n=>webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri,'media',n)).with({query:'v='+encodeURIComponent(nonce)}).toString();
   webview.html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data: blob: https:; connect-src 'none';"><link rel="stylesheet" href="${media('main.css')}"></head><body><div id="root"></div><script nonce="${nonce}">window.__LIBRARY_BOOT__=${JSON.stringify(configuration).replace(/</g,'\\u003c')};</script><script nonce="${nonce}" type="module" src="${media('boot.js')}"></script></body></html>`;
@@ -263,6 +275,18 @@ function activate(context){
    // A Files tab reads and moves workspace files itself; other tabs and the tree refresh after a move.
    if(m.action==='api'&&kind==='files'&&String(m.path).startsWith('/api/files/')){if(m.body!==undefined)trusted();const value=await filesTab.request(m.path,m.body);if(m.body!==undefined)for(const w of fileViews)if(w!==webview)void w.postMessage({type:'refresh'});return value;}
    if(m.action==='filesRoot'){if(kind!=='files'||typeof m.root_id!=='string'||typeof m.title!=='string')throw Error('Invalid workspace');if(panels.get(key)===view)panels.delete(key);resource={...resource,root_id:m.root_id,title:m.title.slice(0,150)};key=resourceKey(resource);panels.set(key,view);view.title=resource.title;return true;}
+   // A model switch continued this tab in a new linked chat. The tab takes that chat's identity, so the source chat opens in its own tab again.
+   if(m.action==='chatMoved'){
+    if(kind!=='chat'||!resource?.key||!nativeChatKey(m.key))throw Error('Invalid linked chat');
+    const nextKey=resourceKey({kind:'chat',key:m.key}),previous=key;if(nextKey===previous)return true;
+    // A closed or reused tab no longer owns its key, and another tab or an unsent draft of the linked chat must survive.
+    if(panels.get(previous)!==view||panels.has(nextKey)||hasUserContent(context.workspaceState.get('draft:'+nextKey)))return false;
+    const saved=context.workspaceState.get(storageKey),savedAt=storageKey;
+    panels.delete(previous);resource={...resource,key:m.key};key=nextKey;storageKey='draft:'+key;panels.set(key,view);
+    if(saved!==undefined)await context.workspaceState.update(storageKey,named(m.key,saved));
+    await context.workspaceState.update(savedAt,undefined);
+    await Promise.resolve(vscode.commands.executeCommand('_library.renameTabKey',previous,nextKey)).catch(()=>{});return true;
+   }
    if(m.action==='api'){
     bridge.route(m.path,m.body===undefined?'GET':'POST');
     const inboxAction=(m.path==='/api/notices'&&['read','archive'].includes(m.body?.action))||m.path==='/api/seen';
@@ -364,7 +388,10 @@ function activate(context){
  context.subscriptions.push(vscode.window.registerWebviewViewProvider('library.notificationsSidebar',{resolveWebviewView(view){notificationsView=view;view.onDidDispose(()=>{if(notificationsView===view)notificationsView=null});connect(view,'notifications',{kind:'notifications',meta:{view:'sidebar'}},'notifications:sidebar');}},{webviewOptions:{retainContextWhenHidden:true}}));
  // Cmd+L shows Notifications in the secondary side bar even when another view was last open there, and hides the bar when Notifications is showing.
  context.subscriptions.push(vscode.commands.registerCommand('library.toggleNotificationsSidebar',()=>vscode.commands.executeCommand(notificationsView?.visible?'workbench.action.closeAuxiliaryBar':'library.notificationsSidebar.focus')));
- context.subscriptions.push(vscode.window.registerWebviewPanelSerializer('library.conversation',{async deserializeWebviewPanel(panel,state){const resource=state?.resource;if(resource){const key=resourceKey(resource);panels.set(key,panel);connect(panel,resource.kind,resource,key);}else{panel.dispose();}}}));
+ context.subscriptions.push(vscode.window.registerWebviewPanelSerializer('library.conversation',{async deserializeWebviewPanel(panel,state){let resource=state?.resource;if(resource){
+  // A tab saved while it showed a linked chat comes back as that chat when the chat is free, otherwise as its own chat.
+  if(resource.kind==='chat'&&resource.key&&linkedKey(resource.key,state.storage)){const {linked}=splitChat(resource.key,state.storage);if(linked)resource={...resource,key:linked.key};}
+  const key=resourceKey(resource);panels.set(key,panel);connect(panel,resource.kind,resource,key);}else{panel.dispose();}}}));
  require('./tab-cleanup.cjs').register(vscode,context);
  require('./tab-project-groups.cjs').register(vscode,context,api);
  require('./icon-bar.cjs').register(vscode,context);

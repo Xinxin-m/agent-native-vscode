@@ -4,6 +4,20 @@ function endpoint(value){const u=new URL(value);if(u.protocol!=='http:'||!['loca
 function request(base,route,body,options={}){return new Promise((resolve,reject)=>{const origin=endpoint(base);if(!route.startsWith('/')||route.startsWith('//'))return reject(Error('Invalid API path'));const raw=body===undefined?null:JSON.stringify(body);const req=http.request(origin+route,{method:raw===null?'GET':'POST',headers:raw===null?(options.etag?{'If-None-Match':options.etag}:{}):{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}},res=>{let text='',size=0;res.on('data',chunk=>{size+=chunk.length;if(size>64*1024*1024){res.destroy();reject(Error('Library response exceeds 64 MB'));}else text+=chunk;});res.on('error',reject);res.on('end',()=>{try{if(res.statusCode===304&&options.cached!==undefined){resolve(options.cached);return;}const data=JSON.parse(text);if(res.statusCode<200||res.statusCode>=300||data.ok===false||data.error){const error=Error(data.error||`HTTP ${res.statusCode}`);error.data=data;error.status=res.statusCode;reject(error);}else{options.onEtag?.(res.headers.etag||'');resolve(data);}}catch(e){e.status=res.statusCode;reject(e);}});});req.setTimeout(15000,()=>req.destroy(Error('Library timed out. Draft retained; retry uses the same request ID.')));req.on('error',reject);req.end(raw);});}
 const terminal=status=>['completed','failed','interrupted','cancelled','canceled','error'].includes(status);
 function replay(state,run,events){const old=state?.run.id===run.id?state:{events:[],cursor:0,run:{}};const map=new Map(old.events.map(e=>[e.seq,e]));for(const e of events||[])if(Number.isFinite(e.seq))map.set(e.seq,e);const ordered=[...map.values()].sort((a,b)=>a.seq-b.seq);return{...old,run:{...old.run,...run},events:ordered,cursor:Math.max(0,...ordered.map(e=>e.seq))};}
+// Linked chats started by a model switch share their source's conversation ID. The selected chat shows only its own runs,
+// or the automatic continuation of the run already shown here.
+function ownRun(selected,shown,run){
+ if(!run)return false;
+ if(run.id===shown?.id||run.key===(shown?.key||selected)||!run.key&&!run.handoff)return true;
+ const from=run.quota_failover_from||run.provider_switch_from;return Boolean(from?.run_id&&from.run_id===shown?.id);
+}
+// Hands the draft of a chat to the chat that continues it. An unconfirmed request stays with the session it was meant for.
+function moveDraft(drafts,from,to){
+ const old=drafts[from],next=drafts[to],unconfirmed=d=>d&&(d.pending||d.queuedRequest||d.remoteStart||d.remotePending),filled=d=>d&&(d.text||d.attachments?.length||unconfirmed(d));
+ if(unconfirmed(old)||filled(old)&&filled(next))return false;
+ if(filled(old)){drafts[to]=old;delete drafts[from];}
+ return true;
+}
 function pending(state){if(!state||terminal(state.run.status)||state.events.some(e=>e.event==='done'))return[];const resolved=new Set(state.events.filter(e=>e.event==='request_resolved').map(e=>String(e.data.request_id)));return state.events.filter(e=>['approval','question'].includes(e.event)&&!resolved.has(String(e.data.request_id||e.data.id)));}
 function prepare(state,key,defaults,conversationKey=key){if(state.pending)return state.pending;const {provider,host_id,account,model,effort}=defaults;const text=state.text.trim(),goal=text.match(/^\/goal\s+([\s\S]+)$/i),remote=/^\/(?:remote-control|remote\s+control|rc)$/i.test(text);const operation=goal?'goal':remote?'remote_control':text==='/compact'?'compact':'message';state.pendingText=state.text;state.pending={request_id:randomUUID(),key,conversation_key:conversationKey,message:goal?goal[1].trim():remote?'/remote-control':state.text,operation,provider,host_id,account,model,effort,attachments:['compact','remote_control'].includes(operation)?[]:(state.attachments||[]).map(a=>a.id)};return state.pending;}
 function accepted(state){if(state.text===(state.pendingText??state.pending?.message))state.text='';const sent=new Set(state.pending?.attachments||[]);state.attachments=(state.attachments||[]).filter(a=>!sent.has(a.id));state.pending=null;delete state.pendingText;}
@@ -38,4 +52,4 @@ function orderTree(tree){if(!tree||!Array.isArray(tree.nodes))return tree;const 
  for(const key of sort(tree.nodes.filter(n=>!childKeys.has(n.key)).map(n=>n.key)))walk(key);
  for(const n of tree.nodes)if(!seen.has(n.key))out.push({...n,agent_status:agentStatus(n)});
  return {...tree,nodes:out};}
-module.exports={visibleRoot,orderTree,agentStatus,attachmentMime,endpoint,request,terminal,replay,pending,prepare,accepted,fileTarget,workbenchFileLink,clusterWorkbenchTarget};
+module.exports={visibleRoot,orderTree,agentStatus,attachmentMime,endpoint,request,terminal,replay,ownRun,moveDraft,pending,prepare,accepted,fileTarget,workbenchFileLink,clusterWorkbenchTarget};

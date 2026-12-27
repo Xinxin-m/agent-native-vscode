@@ -30,7 +30,7 @@ import {reuseSnapshot,peerRoster} from './state/pollingSnapshots';
 import {documentKey,snapshot,resolveFile,acceptTransferredDraft,useFileDocument,moveDocument} from './viewers/documents';
 import {sameFile} from './viewers/helpers';
 import {windowIdentity,viewIdentity,filePreviewGroup,fileTargetPane,createPaneNavigation,createWindowTransfers,createNarrowPaneController,dropWorkspaceResource,findOpenChat,conversationTransferSnapshot,acceptTransferredConversation} from './state/workspace';
-import {conversationIdentity,conversations} from './state/conversations';
+import {conversationIdentity,conversations,hasUnsent} from './state/conversations';
 import {utilityKinds,utilityWindow,useUtilityWindows} from './open/utilityWindows';
 import './open/utilityPopup.css';
 import {isPlainNewChat,unusedNewChat} from './open/newChat';
@@ -93,12 +93,14 @@ function UtilityPopup({resource,dismiss}:{resource:Resource;dismiss:()=>void}){
   </div>
  </dialog>;
 }
+// A tab handed to a linked chat keeps its mounted view, so typing is not interrupted. Any other chat shown in the tab starts fresh.
+function boundaryKey(params:any){const id=resourceId(params.resource),handed=params.handed;return !handed?id:handed.id===id?handed.view:id+':'+handed.view;}
 function Panel({params,api:panelApi,containerApi}:IDockviewPanelProps){const [visible,setVisible]=useState(panelApi.isVisible);useEffect(()=>{setVisible(panelApi.isVisible);const listener=panelApi.onDidVisibilityChange(e=>setVisible(e.isVisible));return()=>listener.dispose();},[panelApi]);const {open}=useContext(WorkbenchContext);const {menu}=useContext(ShellContext);const resource={...params.resource,meta:{...params.resource.meta,viewId:panelApi.id,panelVisible:visible}} as Resource;if(resource.kind==='file')return <ErrorBoundary key={panelApi.id}><FileViewer resource={resource} onNavigate={target=>{
  const existing=findOpenFile(containerApi.panels,target);
  if(existing&&existing.id!==panelApi.id){open(target,'tab');return;}
  panelApi.updateParameters({...params,resource:target});
  panelApi.setTitle(target.title||target.path?.split('/').at(-1)||'File');
- }}/></ErrorBoundary>;return <ErrorBoundary key={resourceId(resource)}>{resource.kind==='chat'?<Conversation resource={resource}/>:utilityKinds.has(resource.kind)?<UtilityPage resource={resource} visible={visible}/>:resource.kind==='project'?<ProjectMap resource={resource} panelApi={panelApi}/>:resource.kind==='overview'?<AgentOverview/>:resource.kind==='sessions'?<SessionsView/>:resource.kind==='url'?<WebPage resource={resource}/>:resource.kind==='files'?<FilesTab params={params} panelApi={panelApi} onContext={menu}/>:<Welcome/>}</ErrorBoundary>;}
+ }}/></ErrorBoundary>;return <ErrorBoundary key={boundaryKey(params)}>{resource.kind==='chat'?<Conversation resource={resource}/>:utilityKinds.has(resource.kind)?<UtilityPage resource={resource} visible={visible}/>:resource.kind==='project'?<ProjectMap resource={resource} panelApi={panelApi}/>:resource.kind==='overview'?<AgentOverview/>:resource.kind==='sessions'?<SessionsView/>:resource.kind==='url'?<WebPage resource={resource}/>:resource.kind==='files'?<FilesTab params={params} panelApi={panelApi} onContext={menu}/>:<Welcome/>}</ErrorBoundary>;}
 function WebPage({resource}:{resource:Resource}){return <div className="workspace-web-page"><div className="workspace-web-address"><span title="Some sites block embedded views. Open externally if the page does not load.">{resource.url}</span><small>Page blank? This site may require an external browser.</small><button onClick={()=>window.open(resource.url,'_blank','noopener,noreferrer')}>Open externally</button></div><iframe title={resource.title||resource.url} src={resource.url} sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerPolicy="no-referrer"/></div>;}
 // Reports the chats in front of her (the active tab of each pane) as seen, only while this window is visible and focused.
 function SeenReporter({dock,active,groups}:{dock:any;active:any;groups:number}){useSeenReporter(()=>(dock.current?.groups||[]).map((g:any)=>g.activePanel?.params?.resource).filter((r:any)=>r?.kind==='chat').map((r:any)=>r.key||conversations.peek(conversationIdentity(r))?.nativeKey).filter(Boolean),[active,groups]);return null;}
@@ -366,6 +368,10 @@ export default function App(){
  // Agent tree "Open in current tab" and its back arrow: swap this tab's chat; an already open chat is focused instead.
  const replaceChat=(panelId:string|undefined,r:Resource)=>{const panel=panelId?dock.current?.getPanel(panelId):undefined,found=findOpenChat(dock.current?.panels||[],r);if(!panel||(found&&found!==panel))return void open(r,'tab',panel?.group.id);
   panel.api.updateParameters({...panel.params,resource:r,preview:false});panel.api.setTitle(r.title||'Conversation');panel.api.setActive();nav.current.visit(panel.group.id,r);saveHistory();};
+ // After a model switch the tab belongs to the new linked chat, unless that chat is already open or holds an unsent draft.
+ const moveChat=(panelId:string|undefined,key:string)=>{const api=dock.current,panel=panelId?api?.getPanel(panelId):undefined;if(!api||!panel)return false;
+  if(hasUnsent('chat:'+key)&&[undefined,key].includes(conversations.shows('chat:'+key))||api.panels.some(p=>p!==panel&&p.params.resource.kind==='chat'&&(p.params.resource.key===key||p.params.resource.draftId&&conversations.shows(conversationIdentity(p.params.resource))===key)))return false;
+  const resource={...panel.params.resource,key};panel.api.updateParameters({...panel.params,resource,handed:{id:resourceId(resource),view:boundaryKey(panel.params)}});localStorage.setItem(layoutKey.current,JSON.stringify(api.toJSON()));return true;};
  const groupTabs=async(mode:'provider'|'project',includeFiles=false)=>{
   const apiDock=dock.current;if(!apiDock)return;
   let projects:any[]=[];if(mode==='project'){try{projects=(await api('/api/project_catalog')).projects||[]}catch{notify('Project catalog is unavailable.');return;}}
@@ -658,7 +664,7 @@ export default function App(){
    </MenuFlyout>});
   }
  }
- return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
+ return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,moveChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
  <FloatingCommandCenter/><PathContextMenu/><SeenReporter dock={dock} active={active} groups={groupCount}/><div className={'app '+(utilityWindow?'utility-window sidebar-hidden':!sidebar?'sidebar-hidden':'')} style={{'--sidebar-width':width+'px'} as any}>
   {!utilityWindow&&<ActivityRail mode={mode} sidebar={sidebar} onSelect={next=>{if(next==='search'){setSidebar(true);setMode('search');setTimeout(()=>window.dispatchEvent(new Event('library-search')),0);return;}setSidebar(!(sidebar&&(mode===next||next==='chats'&&mode==='search')));setMode(next)}}/>}
   {sidebar&&!utilityWindow&&<><Sidebar mode={mode} setMode={setMode} onContext={showMenu} onDismiss={()=>setSidebar(false)}/><button className="sidebar-scrim" aria-label="Dismiss navigation overlay" onClick={()=>setSidebar(false)}/></>}

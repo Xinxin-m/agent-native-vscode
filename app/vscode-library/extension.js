@@ -1,6 +1,6 @@
 'use strict';
 const vscode=require('vscode'),fs=require('node:fs/promises'),path=require('node:path'),{randomBytes,randomUUID}=require('node:crypto');
-const {visibleRoot,orderTree,attachmentMime,endpoint,request,terminal,replay,pending,prepare,accepted,fileTarget,workbenchFileLink,clusterWorkbenchTarget}=require('./core');
+const {visibleRoot,orderTree,attachmentMime,endpoint,request,terminal,replay,ownRun,moveDraft,pending,prepare,accepted,fileTarget,workbenchFileLink,clusterWorkbenchTarget}=require('./core');
 function activate(context){let panel,refreshed=0,queue=Promise.resolve(),selected='',nativeKey='',chat=null,defaults=null,runState=null,drafts=context.globalState.get('drafts',{}),chats=[],catalog=[],disposed=false,polling=false,error='',chatRevision,chatRunStamp='',metadataNotice='',commandList=[],commandKey='',runQueue=null,queueSupported=false,queueError='',tree=null,accounts=[],capabilities={};
  const api=(route,body)=>request(endpoint(vscode.workspace.getConfiguration('library').get('endpoint')),route,body);
  const filePanels=new Map();
@@ -33,13 +33,16 @@ function activate(context){let panel,refreshed=0,queue=Promise.resolve(),selecte
   if(!selected){publish();return;}
   try{capabilities=(await api('/api/capabilities')).providers||{};}catch{capabilities={};}
   const latest=await api('/api/conversation/run?key='+encodeURIComponent(selected));
-  if(latest.run){
-   const after=runState?.run.id===latest.run.id?runState.cursor:0;
-   const value=await api('/api/run?id='+encodeURIComponent(latest.run.id)+'&after='+after);
+  const run=ownRun(selected,runState?.run,latest.run)?latest.run:runState?.run;
+  if(run){
+   const after=runState?.run.id===run.id?runState.cursor:0;
+   const value=await api('/api/run?id='+encodeURIComponent(run.id)+'&after='+after);
    runState={...replay(runState,value.run,value.events),truncatedBefore:after===0?value.events_truncated_before??null:runState?.truncatedBefore};
    if(draft().pending?.request_id&&draft().pending.request_id===value.run.request_id){accepted(draft());await save();}
   }else runState=null;
   const actualKey=runState?.run.key||selected;
+  // The panel now shows the chat that continues the selected one: select it, so a reload returns to it and the source chat opens on its own.
+  if(runState?.run.handoff&&actualKey!==selected&&moveDraft(drafts,selected,actualKey)){selected=actualKey;await Promise.all([context.globalState.update('selected',selected),save()]);}
   if(actualKey!==nativeKey){nativeKey=actualKey;defaults=null;chat=null;chatRevision=undefined;}
   if(!defaults&&runState){const r=runState.run;defaults={provider:r.provider,host_id:r.host_id||r.execution_host,account:r.account_id||r.account,model:r.model||'',effort:r.effort||'',cwd:r.cwd,provisional:true};}
 
