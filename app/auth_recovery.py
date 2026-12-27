@@ -144,6 +144,8 @@ def recover(obj,body):
     payload={'key':key if index else '', 'message':message,'provider':target,
              'model':(run or {}).get('model','') if action!='handoff' else '',
              'effort':(run or {}).get('effort','') if action!='handoff' else '',
+             # The chat's current switch wins over the one the failed run started with.
+             'ultracode':action!='handoff' and body.get('ultracode',(run or {}).get('ultracode')) is True,
              'account':selected if action!='handoff' else body.get('account_id',''),
              'host_id':meta.get('host_id') or meta.get('node') or 'mac',
              'new':{'cwd':meta.get('cwd'),'tool':target},'handoff':action=='handoff',
