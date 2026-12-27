@@ -48,7 +48,7 @@ import {useChatActivity,markChatViewed} from '../state/activity';
 import {groupToolEvents,activityEvents,sessionStatus} from './toolEvents';
 import {liveSegments,mergeCodexMessages,runView} from './runView';
 import {fetchQueue,queueAction,queueFromEvents,pendingItems,queueSupported,queueLabel,withSending,withoutItem,type Queue,type QueueItem} from './runQueue';
-import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
+import {detachedState,sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
 import {firstLine,isPrompt,stickyPromptIndex,userPrompts} from './userPrompts';
 import {draftRequests,sentLabel} from './pendingMessages';
 import {openDecisions,decisionLine,type Decision} from './openDecisions';
@@ -91,6 +91,7 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const shownRemote=!remoteMode&&nativeRemote?.on?{status:'connected',session_url:nativeRemote.url}:remoteState;
  useEffect(()=>{if(identifiedProvider&&!state.runId&&state.provider!==identifiedProvider&&!state.executionOverrides?.provider)conversations.hydrate(id,{provider:identifiedProvider,nativeProvider:identifiedProvider})},[id,identifiedProvider,state.runId,state.provider,state.executionOverrides?.provider]);
  const sharedKey=run.run.conversation_key||metadata.conversation_key||nativeKey;
+ const savedRun=useRef({id,runId:state.runId,live:false});if(savedRun.current.id!==id)savedRun.current={id,runId:state.runId,live:false};
  const loadedKey=useRef(''),indexedChat=wb.data?.chats?.find((c:any)=>c.key===(nativeKey||state.forkSourceKey)),indexedStamp=indexedChat?.transcript_revision||(indexedChat?[indexedChat.ts_last,indexedChat.title,indexedChat.flagged].join(':'):wb.data?.revision);
  const nativeEvidence=(wb.liveSessions||[]).find((s:any)=>s.chat_key===nativeKey&&s.alive&&!s.process_only&&Number(s.observed_at)>0&&Math.abs(Date.now()/1000-Number(s.observed_at))<150);
  const activity=useChatActivity({...resource,key:nativeKey,runId:state.runId});
@@ -118,7 +119,11 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
   const wake=()=>{if(!document.hidden)void poll()};void poll();window.addEventListener('focus',wake);document.addEventListener('visibilitychange',wake);
   return()=>{closed=true;clearTimeout(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake)};
  },[id,sharedKey,state.forkSourceKey,state.runId,run.run.status]);
- useEffect(()=>{if(!state.runId)return;const actual=run.run;if(actual.key&&actual.key!==state.nativeKey)patch({nativeKey:actual.key,nativeProvider:actual.provider});if(terminal(actual.status)&&actual.key){void wb.refresh().catch(()=>{});setReload(v=>v+1)}},[state.runId,run.run.status,run.run.key]);
+ useEffect(()=>{if(!state.runId)return;const actual=run.run;
+  // A switch saved before its linked chat had an ID and finished since: that chat has its own entry, so this tab stays on the source chat. A run still working is followed.
+  if(actual.status&&!terminal(actual.status))savedRun.current.live=true;
+  if(savedRun.current.runId===state.runId&&!savedRun.current.live&&terminal(actual.status)&&state.nativeKey&&actual.handoff&&actual.key&&actual.key!==state.nativeKey){conversations.hydrate(id,detachedState(state.nativeKey));return;}
+  if(actual.key&&actual.key!==state.nativeKey)patch({nativeKey:actual.key,nativeProvider:actual.provider});if(terminal(actual.status)&&actual.key){void wb.refresh().catch(()=>{});setReload(v=>v+1)}},[state.runId,run.run.status,run.run.key]);
  useEffect(()=>{const viewed=()=>{if(scroll.current?.getClientRects().length&&nearBottom.current&&scroll.current.scrollHeight-scroll.current.scrollTop-scroll.current.clientHeight<120)markChatViewed({...resource,meta:{...resource.meta,ts_last:chat?.ts_last}})};viewed();window.addEventListener('focus',viewed);document.addEventListener('visibilitychange',viewed);return()=>{window.removeEventListener('focus',viewed);document.removeEventListener('visibilitychange',viewed)}},[resource.key,chat?.ts_last]);
  // Opening a conversation starts at its latest reply. Follow later layout changes
  // (images, math and streaming), until the reader deliberately scrolls upward.

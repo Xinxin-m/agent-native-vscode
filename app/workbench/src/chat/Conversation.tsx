@@ -48,7 +48,7 @@ import {groupToolEvents,activityEvents,sessionStatus} from './toolEvents';
 import {liveSegments,mergeCodexMessages,runView} from './runView';
 import {fetchQueue,queueAction,queueFromEvents,pendingItems,queueSupported,queueLabel,withSending,withoutItem,type Queue,type QueueItem} from './runQueue';
 import {steeringOutcome} from './steering';
-import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
+import {detachedState,sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
 import {firstLine,isPrompt,stickyPromptIndex,userPrompts} from './userPrompts';
 import {draftRequests,sentLabel} from './pendingMessages';
 import {openDecisions,decisionLine,type Decision} from './openDecisions';
@@ -60,7 +60,9 @@ const stringify=(value:any)=>typeof value==='string'?value:JSON.stringify(value,
 function IconButton({label,children,...props}:any){return <button type="button" className="chat-icon" aria-label={label} title={label} {...props}>{children}</button>}
 // `embedded` renders the chat inside the agent tree popup, which supplies its own controls.
 export function Conversation({resource,embedded}:{resource:Resource;embedded?:{lead?:ReactNode;actions?:ReactNode;status?:ReactNode}}){
- const wb=useWorkbench(),flags=useFlags(),id=conversationIdentity(resource),known={...(wb.data?.chats?.find((c:any)=>c.key===resource.key)||{}),...(resource.meta||{})};
+ // One record for as long as this view shows the resource, also while a model switch is handing the tab to its new chat.
+ const opened=resource.key||resource.draftId||resource.runId||'',record=useRef({opened,id:''});if(!record.current.id||record.current.opened!==opened)record.current={opened,id:conversationIdentity(resource)};
+ const wb=useWorkbench(),flags=useFlags(),id=record.current.id,known={...(wb.data?.chats?.find((c:any)=>c.key===resource.key)||{}),...(resource.meta||{})};
  const identifiedProvider=known.source||(/^(claude|codex)-/.test(resource.key||'')?resource.key!.split('-')[0]:undefined);
  const defaultHost=resource.host_id||hostFor(known),host=wb.hosts.find((h:any)=>(h.id||h.host_id)===defaultHost);
  const state=useConversation(id,{provider:identifiedProvider||(wb.preferences.defaultProvider==='codex'?'codex':'claude'),host_id:defaultHost,cwd:resource.cwd||known.cwd||host?.default_cwd||'',...(resource.cwd&&!resource.key?{executionOverrides:{cwd:true,host_id:true}}:{}),nativeKey:resource.key,nativeProvider:identifiedProvider,runId:resource.runId,forkSourceKey:resource.meta?.forkSourceKey,forkThroughTurn:resource.meta?.forkThroughTurn,account:nativeAccount(known),text:resource.meta?.editText||''});
@@ -84,6 +86,9 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const patch=(value:any)=>conversations.patch(id,value),metadata={...known,...(chat||{})},nativeKey=state.nativeKey||resource.key,providerOriginal=state.nativeProvider||metadata.source,willHandoff=Boolean(state.forkSourceKey)||needsHandoff(state,nativeKey,providerOriginal,metadata),boundHost=hostFor(metadata),existing=Boolean(nativeKey),active=Boolean(state.runId&&(!run.run.status||!terminal(run.run.status))),pending=pendingRequests(run),output=runOutput(run);
  useEffect(()=>{if(identifiedProvider&&!state.runId&&state.provider!==identifiedProvider&&!state.executionOverrides?.provider)conversations.hydrate(id,{provider:identifiedProvider,nativeProvider:identifiedProvider})},[id,identifiedProvider,state.runId,state.provider,state.executionOverrides?.provider]);
  const sharedKey=run.run.conversation_key||metadata.conversation_key||nativeKey;
+ // A model switch continues this tab in a new linked chat: hand the tab over to it, so the source chat opens in its own tab again. If that chat already has its own tab or draft, this tab goes back to its own chat.
+ useEffect(()=>{if(embedded||!resource.key||!state.nativeKey||state.nativeKey===resource.key||!wb.moveChat)return;if(!wb.moveChat(resource.meta?.viewId,state.nativeKey))conversations.hydrate(id,detachedState(resource.key));},[state.nativeKey]);
+ const savedRun=useRef({id,runId:state.runId,live:false});if(savedRun.current.id!==id)savedRun.current={id,runId:state.runId,live:false};
  const loadedKey=useRef(''),indexedChat=wb.data?.chats?.find((c:any)=>c.key===(nativeKey||state.forkSourceKey)),indexedStamp=indexedChat?.transcript_revision||(indexedChat?[indexedChat.ts_last,indexedChat.title,indexedChat.flagged].join(':'):wb.data?.revision);
  const nativeEvidence=(wb.liveSessions||[]).find((s:any)=>s.chat_key===nativeKey&&s.alive&&!s.process_only&&Number(s.observed_at)>0&&Math.abs(Date.now()/1000-Number(s.observed_at))<150);
  const activity=useChatActivity({...resource,key:nativeKey,runId:state.runId});
@@ -115,7 +120,11 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
   const wake=()=>{if(!document.hidden)void poll()};void poll();window.addEventListener('focus',wake);document.addEventListener('visibilitychange',wake);
   return()=>{closed=true;controller.abort();window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake)};
  },[id,sharedKey,state.forkSourceKey,state.runId,run.run.status,resource.meta?.panelVisible,wb.runs]);
- useEffect(()=>{if(!state.runId)return;const actual=run.run;if(actual.key&&actual.key!==state.nativeKey)patch({nativeKey:actual.key,nativeProvider:actual.provider});if(terminal(actual.status)&&actual.key){void wb.refresh().catch(()=>{});setReload(v=>v+1)}},[state.runId,run.run.status,run.run.key]);
+ useEffect(()=>{if(!state.runId)return;const actual=run.run;
+  // A switch saved before its linked chat had an ID and finished since: that chat has its own entry, so this tab stays on the source chat. A run still working is followed.
+  if(actual.status&&!terminal(actual.status))savedRun.current.live=true;
+  if(savedRun.current.runId===state.runId&&!savedRun.current.live&&terminal(actual.status)&&state.nativeKey&&actual.handoff&&actual.key&&actual.key!==state.nativeKey){conversations.hydrate(id,detachedState(state.nativeKey));return;}
+  if(actual.key&&actual.key!==state.nativeKey)patch({nativeKey:actual.key,nativeProvider:actual.provider});if(terminal(actual.status)&&actual.key){void wb.refresh().catch(()=>{});setReload(v=>v+1)}},[state.runId,run.run.status,run.run.key]);
  useEffect(()=>{const viewed=()=>{if(scroll.current?.getClientRects().length&&nearBottom.current&&scroll.current.scrollHeight-scroll.current.scrollTop-scroll.current.clientHeight<120)markChatViewed({...resource,meta:{...resource.meta,ts_last:chat?.ts_last}})};viewed();window.addEventListener('focus',viewed);document.addEventListener('visibilitychange',viewed);return()=>{window.removeEventListener('focus',viewed);document.removeEventListener('visibilitychange',viewed)}},[resource.key,chat?.ts_last]);
  // Opening a conversation starts at its latest reply. Follow later layout changes
  // (images, math and streaming), until the reader deliberately scrolls upward.

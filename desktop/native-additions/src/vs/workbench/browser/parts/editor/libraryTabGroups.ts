@@ -325,6 +325,11 @@ CommandsRegistry.registerCommand('_library.refreshTabGroups', accessor => {
  }
  if (modified) saveTabGroups(storage); else changed.fire();
 });
+// A chat tab that continues in a linked chat after a model switch keeps its place in a named group.
+CommandsRegistry.registerCommand('_library.renameTabKey', (accessor, previous: unknown, next: unknown) => {
+ const storage = accessor.get(IStorageService);
+ if (typeof previous === 'string' && typeof next === 'string' && previous && next && tabGroups(storage).replaceKey(previous, next)) saveTabGroups(storage);
+});
 interface TabContext {groupId:number; editorIndex:number}
 function groupSelection(groups: IEditorGroupsService, context?: TabContext) {
  const group=context ? groups.getGroup(context.groupId) : groups.activeGroup;

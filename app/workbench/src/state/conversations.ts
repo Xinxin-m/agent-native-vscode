@@ -13,7 +13,16 @@ type StorageLike=Pick<Storage,'getItem'|'setItem'>;
 const prefix='library.workbench.conversation.';
 const aliases=new Map<string,string>();
 try{Object.entries(JSON.parse(globalThis.localStorage?.getItem('library.workbench.conversation-aliases')||'{}')).forEach(([key,value])=>aliases.set(key,String(value)))}catch{}
-export const conversationIdentity=(resource:Resource)=>resource.draftId?`draft:${resource.draftId}`:resource.key?(aliases.get(resource.key)||`chat:${resource.key}`):resource.runId?`run:${resource.runId}`:'draft:welcome';
+export const conversationIdentity=(resource:Resource)=>resource.draftId?`draft:${resource.draftId}`:resource.key?chatIdentity(resource.key):resource.runId?`run:${resource.runId}`:'draft:welcome';
+// A tab that switched model keeps its record while it shows the new linked chat. The source chat then needs a record of its own.
+function chatIdentity(key:string){
+ const own=(id:string)=>{const shown=conversations.shows(id);return !shown||shown===key;},alias=aliases.get(key);
+ if(alias&&own(alias))return alias;
+ let id=`chat:${key}`;for(let n=2;!own(id);n++)id=`chat:${key}~${n}`;
+ return id;
+}
+// Text, files or an unconfirmed send that is not in a transcript yet.
+export function hasUnsent(id:string){const r=conversations.saved(id);return Boolean(r&&(r.text||r.attachments?.length||r.pending||r.steering||r.conflicts?.length));}
 function uid(){return globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random()}`}
 export function createConversationStore(storage?:StorageLike,options:{writerId?:string;now?:()=>number}={}){
  const unreadable=new Set<string>();
@@ -39,7 +48,8 @@ export function createConversationStore(storage?:StorageLike,options:{writerId?:
   const conflicts=[...local.conflicts],divergent=Boolean((local.text!==incoming.text||JSON.stringify(local.attachments)!==JSON.stringify(incoming.attachments))&&(local.text||local.attachments.length));if(divergent&&!conflicts.some(c=>c.text===incoming.text&&JSON.stringify(c.attachments)===JSON.stringify(incoming.attachments)))conflicts.push({text:incoming.text,attachments:incoming.attachments||[],at:now()});
   records.set(id,{...local,...(!divergent?incoming:{}),runId:incoming.runId||local.runId,nativeKey:incoming.nativeKey||local.nativeKey,steering:incoming.steering,lastSteering:incoming.lastSteering||local.lastSteering,sent:[...local.sent,...(incoming.sent||[]).filter((sent:any)=>!local.sent.some(s=>s.runId===sent.runId&&(sent.requestId?s.requestId===sent.requestId:s.receiptSeq===sent.receiptSeq&&s.text===sent.text)))],answerDrafts:{...incoming.answerDrafts,...local.answerDrafts},conflicts,revision:Math.max(local.revision,incoming.revision||0)});emit(id);
  }
- return {get,peek:(id:string)=>records.get(id),patch,hydrate:(id:string,changes:Partial<ConversationState>)=>patch(id,changes,false),prepare,accepted,prepareSteering,steeringAccepted,steeringHanded,receive,reconcile,failed:(id:string,error:string)=>patch(id,{error}),subscribe:(id:string,fn:()=>void)=>{if(!listeners.has(id))listeners.set(id,new Set());listeners.get(id)!.add(fn);return()=>{listeners.get(id)?.delete(fn)}}};
+ const saved=(id:string):ConversationState|undefined=>{if(records.has(id))return records.get(id);try{return JSON.parse(storage?.getItem(prefix+id)||'null')?.record}catch{return undefined}};
+ return {get,saved,shows:(id:string)=>saved(id)?.nativeKey,peek:(id:string)=>records.get(id),patch,hydrate:(id:string,changes:Partial<ConversationState>)=>patch(id,changes,false),prepare,accepted,prepareSteering,steeringAccepted,steeringHanded,receive,reconcile,failed:(id:string,error:string)=>patch(id,{error}),subscribe:(id:string,fn:()=>void)=>{if(!listeners.has(id))listeners.set(id,new Set());listeners.get(id)!.add(fn);return()=>{listeners.get(id)?.delete(fn)}}};
 }
 let disk:StorageLike|undefined;try{disk=globalThis.localStorage}catch{}
 export const conversations=createConversationStore(disk);

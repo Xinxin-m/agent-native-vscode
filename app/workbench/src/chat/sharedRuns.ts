@@ -3,8 +3,14 @@ import {compactFollowup,isReceipt,normalized,sameMessage,sentLabel,unrecorded} f
 // Patching execution only keeps a local unsent draft, attachments and retry ID.
 export function sharedRunPatch(state:any,current:any,next:any){
  if(!next?.id||next.id===state.runId||state.forkSourceKey||(state.runId&&(current?.id!==state.runId||!terminal(current?.status))))return {};
+ // A linked chat started by a model switch shares its source's conversation ID, and has no key until its provider reports one.
+ // Only an automatic continuation of the work this pane shows may move it to another chat; a hidden pane can miss a step in between.
+ const from=next.quota_failover_from||next.provider_switch_from;
+ if(state.nativeKey&&next.key!==state.nativeKey&&!(from&&state.runId&&(from.run_id===state.runId||next.source_key===state.nativeKey&&current?.status==='failed')))return {};
  return {runId:next.id,...(next.key?{nativeKey:next.key,nativeProvider:next.provider}:{}),...(next.account_id?{nativeAccount:next.account_id}:{})};
 }
+// Execution state for a source chat that is no longer followed into its linked chat: its own provider, no run, native defaults.
+export function detachedState(key:string){return {runId:undefined,nativeKey:key,nativeProvider:key.split('-')[0],nativeAccount:undefined,provider:key.split('-')[0],model:'',effort:'',account:'',executionOverrides:{}};}
 // A steer handed to the broker resolves from the journal (receipt, rejection, or the run
 // ending first) or from the transcript (submittedMessages). Unresolved steers time out into Resend.
 function steerDelivery(s:any,run:any,events:any[],claimed:Set<number>,now:number){

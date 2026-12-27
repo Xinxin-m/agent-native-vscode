@@ -15,7 +15,7 @@ export interface WorkbenchContextValue {
   notify:(message:string)=>void; refresh:()=>Promise<void>;
   setPreferences:(patch:Partial<Preferences>)=>void;
   updateTitle:(resource:Resource,title:string)=>void;
-  history?:(panelId:string)=>void; replace?:(panelId:string|undefined,resource:Resource)=>void; renameChat?:(key:string,title:string)=>Promise<string>;
+  history?:(panelId:string)=>void; replace?:(panelId:string|undefined,resource:Resource)=>void; moveChat?:(panelId:string|undefined,key:string)=>boolean; renameChat?:(key:string,title:string)=>Promise<string>;
 }
 
 export function utilityPlacement(preferences:Pick<Preferences,'utilityPlacement'|'utilityPopups'>):UtilityPlacement {
