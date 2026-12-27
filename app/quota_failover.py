@@ -259,7 +259,7 @@ def continue_run(obj, rid, launch, ctrl):
         meta = {k: run[k] for k in ('cwd', 'account_id', 'host_id', 'conversation_key') if k in run}
         meta.update(id=run['session_id'], source='claude')
         payload = {'key': run['key'], 'message': CONTINUE, 'provider': 'claude',
-            'model': model, 'effort': run.get('effort') or '',
+            'model': model, 'effort': run.get('effort') or '', 'ultracode': run.get('ultracode') is True,
             'account': selected['account_id'], 'request_id': 'quota-handoff-' + rid}
         provenance = {'run_id': rid, 'account_id': run['account_id']}
         if shared_store:

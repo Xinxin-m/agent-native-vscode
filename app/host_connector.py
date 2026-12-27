@@ -592,7 +592,7 @@ def assert_session_not_running(config_dir, session_id):
             raise NativeSessionBusy('Claude is using this chat. Your message is still a draft. Send it here once Claude finishes.')
 
 
-def local_launch(tool, cwd, account_id=None, session_id=None, model=None, effort=None, protocol='exec', images=None, shared_session_from=None):
+def local_launch(tool, cwd, account_id=None, session_id=None, model=None, effort=None, protocol='exec', images=None, shared_session_from=None, ultracode=False):
     validate_request(tool, cwd, session_id, model, effort, protocol)
     cwd = os.path.realpath(cwd)
     if not os.path.isdir(cwd):
@@ -631,6 +631,8 @@ def local_launch(tool, cwd, account_id=None, session_id=None, model=None, effort
             argv += ['--model', model]
         if effort:
             argv += ['--effort', effort]
+        if ultracode:  # dynamic workflows on top of any effort level
+            argv += ['--settings', '{"ultracode": true}']
     else:
         argv = [executable, 'exec'] + (['resume', session_id] if session_id else []) + ['--json', '--skip-git-repo-check']
         if model:
@@ -646,7 +648,7 @@ def local_launch(tool, cwd, account_id=None, session_id=None, model=None, effort
             'transport': 'local', 'account_id': account_id, 'account_selection': selection}
 
 
-def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model=None, effort=None, protocol='exec', images=None, shared_session_from=None):
+def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model=None, effort=None, protocol='exec', images=None, shared_session_from=None, ultracode=False):
     """Build a Popen-compatible launch; never execute, SSH, or export credentials.
 
     Remote availability is granted only by a fresh explicit hosts.probe_host().
@@ -657,11 +659,13 @@ def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model
     host = hosts.get_host(host_id)
     validate_request(tool, cwd, session_id, model, effort, protocol)
     if host.get('transport') == 'local':
-        return local_launch(tool, cwd, account_id, session_id, model, effort, protocol, images, **({'shared_session_from': shared_session_from} if shared_session_from else {}))
+        return local_launch(tool, cwd, account_id, session_id, model, effort, protocol, images, **({'shared_session_from': shared_session_from} if shared_session_from else {}), **({'ultracode': True} if ultracode else {}))
     if shared_session_from:
         raise ValueError('Account recovery on remote hosts is not available')
     if not host.get('can_execute') or not host.get('machine_id'):
         raise ValueError('Execution host is offline, unconfigured or needs an explicit probe')
+    if ultracode and 'ultracode' not in (host.get('capabilities') or []):
+        raise ValueError('Update the Library helper on this host to use Ultracode, or turn Ultracode off')
     if images:
         raise ValueError('Remote attachments require staging; choose a local chat or remove the attachment')
     if session_id and not account_id:
@@ -684,7 +688,7 @@ def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model
     wanted = selection['account_id']
     request = dict(host_id=host_id, machine_id=host['machine_id'], job_id=host.get('job_id'),
                    tool=tool, cwd=cwd, account_id=wanted, session_id=session_id, model=model,
-                   effort=effort, protocol=protocol)
+                   effort=effort, protocol=protocol, **({'ultracode': True} if ultracode else {}))
     return {'argv': ssh_command(host, 'run', request), 'cwd': None, 'env': None, 'host_label': host.get('label') or host_id,
             'host_id': host_id, 'execution_cwd': cwd, 'transport': 'ssh', 'account_id': wanted, 'account_selection': selection}
 
@@ -908,7 +912,7 @@ def inventory():
         catalogs = {provider: command_catalog(provider)['commands'] for provider in ('claude', 'codex')}
     except ImportError:
         catalogs = {}
-    return dict(identity, protocol=PROTOCOL, capabilities=['run', 'inventory', 'stop', 'models', 'resolve', 'login', 'account-management', 'account-quota'], accounts=accounts, sessions=sessions, commands=catalogs,
+    return dict(identity, protocol=PROTOCOL, capabilities=['run', 'inventory', 'stop', 'models', 'resolve', 'login', 'account-management', 'account-quota', 'ultracode'], accounts=accounts, sessions=sessions, commands=catalogs,
                 active_accounts=_local_accounts().get('state', {}).get('active', {}))
 
 
@@ -1418,7 +1422,7 @@ def main():
             print(json.dumps(dict(current, **result)))
             signal.alarm(0)
             return
-        launch = local_launch(**{k: request.get(k) for k in ('tool', 'cwd', 'account_id', 'session_id', 'model', 'effort', 'protocol')})
+        launch = local_launch(**{k: request.get(k) for k in ('tool', 'cwd', 'account_id', 'session_id', 'model', 'effort', 'protocol')}, ultracode=request.get('ultracode') is True)
         os.chdir(launch['cwd'])
         os.execve(launch['argv'][0], launch['argv'], launch['env'])
     except (ValueError, OSError, TypeError, KeyError) as exc:

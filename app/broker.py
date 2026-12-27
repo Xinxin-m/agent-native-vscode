@@ -706,6 +706,8 @@ def prepare_run(body, index, chat_loader, evidence_loader=None, clean_handoff=Fa
             'model': str(body.get('model') or ''), 'effort': str(body.get('effort') or ''),
             'account_id': account, 'attachments': list(body.get('attachments') or []),
             'request_id': str(body.get('request_id') or '')[:200], 'handoff': handoff}
+    if provider == 'claude' and body.get('ultracode') is True:
+        spec['ultracode'] = True
     spec['conversation_key'] = (meta or {}).get('conversation_key') or str(body.get('conversation_key') or key)
     if handoff and body.get('through_turn') is not None:
         spec['conversation_key'] = ''  # An explicit fork owns a new conversation.
@@ -963,7 +965,8 @@ class Broker:
                                   session_id=spec.get('session_id') or None,
                                   model=spec.get('model') or None, effort=spec.get('effort') or None,
                                   protocol=protocol, images=None,
-                                  **({'shared_session_from': spec['shared_session_from']} if spec.get('shared_session_from') else {}))
+                                  **({'shared_session_from': spec['shared_session_from']} if spec.get('shared_session_from') else {}),
+                                  **({'ultracode': True} if spec.get('ultracode') else {}))
         launch['protocol'] = protocol
         if launch.get('transport') == 'local' and spec.get('operation') == 'remote_control':
             # Claude offers Remote Control only under the account's own claude.ai login, never a proxy token or API key.
@@ -1256,6 +1259,14 @@ class Broker:
             self.store.update(rid, remote_control={'status': 'disconnecting'})
             self._send(ctrl, {'type': 'control_request', 'request_id': 'remote-off',
                              'request': {'subtype': 'remote_control', 'enabled': False}})
+        elif action == 'ultracode':
+            # Like /effort ultracode [on|off]: applies to the live session, so queued and steered messages follow it too.
+            if run['provider'] != 'claude' or ctrl['protocol'] != 'claude-stream':
+                raise ValueError('Ultracode is available only in Claude chats')
+            enabled = body.get('enabled') is True
+            self._send(ctrl, {'type': 'control_request', 'request_id': 'ultracode-' + uuid.uuid4().hex,
+                             'request': {'subtype': 'apply_flag_settings', 'settings': {'ultracode': enabled}}})
+            self.store.update(rid, ultracode=enabled)
         elif action == 'message':
             if run.get('operation') != 'remote_control' or ctrl['protocol'] != 'claude-stream':
                 raise ValueError('Messages require a persistent Claude session')
@@ -3237,7 +3248,7 @@ def queue_post(req, query, body):
             raise QueueError('queue_item_resolved', 'Nothing is queued in this conversation.')
         item.update(state='delivering', updated_at=now())
         obj._queue_save(qkey, items)
-    run_body = {k: body[k] for k in ('model', 'effort', 'account') if body.get(k)}
+    run_body = {k: body[k] for k in ('model', 'effort', 'account', 'ultracode') if body.get(k)}
     result = create_run(req, {}, dict(run_body, key=item.get('key') or key, message=item['text'],
                                       attachments=item.get('attachments') or [], request_id='queue-' + item['id']))
     if isinstance(result, tuple):
