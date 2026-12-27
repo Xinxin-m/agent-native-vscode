@@ -38,6 +38,8 @@ SLURM_SSH_KEEPALIVE_S = 15
 SLURM_SSH_COMMAND_S = SLURM_SSH_CONNECT_S + 20  # connector work and command startup after the proxy handshake
 SID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
 MODEL = re.compile(r'^[A-Za-z0-9._\-\[\]:]{1,160}$')
+# Codex models advertise their own effort levels (such as 'ultra'), and Codex rejects one the model lacks.
+CODEX_EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,29}')
 PROFILE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$')
 
 
@@ -459,8 +461,7 @@ def validate_request(tool, cwd, session_id, model, effort, protocol):
         raise ValueError('Invalid session identity')
     if model and (not isinstance(model, str) or not MODEL.fullmatch(model)):
         raise ValueError('Invalid model identifier')
-    efforts = {'low', 'medium', 'high', 'xhigh', 'max'} if tool == 'claude' else {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'}
-    if effort and effort not in efforts:
+    if effort and not (effort in {'low', 'medium', 'high', 'xhigh', 'max'} if tool == 'claude' else isinstance(effort, str) and CODEX_EFFORT.fullmatch(effort)):
         raise ValueError('Unsupported effort for the selected tool')
     if protocol not in ('exec', 'app-server', 'claude-stream') or (protocol == 'app-server' and tool != 'codex') or (protocol == 'claude-stream' and tool != 'claude'):
         raise ValueError('Protocol does not match the selected chat tool')

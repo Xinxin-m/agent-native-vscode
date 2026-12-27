@@ -30,7 +30,6 @@ INDEX = os.path.join(DATA, "index.json")
 LOCK = threading.Lock()
 TIMEOUT_S = 1800
 CLAUDE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
-CODEX_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -101,13 +100,14 @@ def _claude_cmd(sid, model, effort):
 
 
 def _codex_cmd(sid, model, effort):
+    from host_connector import CODEX_EFFORT
     cmd = [clis.cli("codex"), "exec"]
     if sid:
         cmd += ["resume", sid]
     cmd += ["--json", "--skip-git-repo-check"]
     if model:
         cmd += ["-m", model]
-    if effort in CODEX_EFFORTS:
+    if effort and CODEX_EFFORT.fullmatch(effort):
         cmd += ["-c", f'model_reasoning_effort="{effort}"']
     return cmd + ["-"]  # "-" = read the prompt from stdin
 
