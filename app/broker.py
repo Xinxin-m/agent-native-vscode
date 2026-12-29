@@ -29,6 +29,7 @@ import uuid
 import agent_activity
 import attention_watch
 import stream
+import workspace_groups
 
 # One approval policy for hooks, broker and monitor: ~/.claude/hooks/approval_policy.py (absent: every approval asks as before).
 sys.path.insert(0, os.path.expanduser('~/.claude/hooks'))
@@ -2989,6 +2990,7 @@ class Broker:
         if run['provider'] == 'claude' and (run.get('quota_failover') or run.get('quota_failover_from')) and path and Path(path).is_file():
             import indexer
             native_chat = indexer.parse_claude(path)
+        transcript = path
         # Bind identity and provenance on both index and cleaned projection. The
         # raw run journal remains the authoritative rich timeline.
         with stream.LOCK:
@@ -3008,6 +3010,13 @@ class Broker:
                         import indexer
                         indexer.mark_quota_handoff_seed(record, run)
                     stream._jsave(str(path), data, indent=1)
+        if run['host_id'] not in ('mac', 'local'):
+            return  # The synced transcript has the folder's real path, which can differ from the one typed here.
+        try:
+            # The chat enters the list now, so it enters its project now, not at the next refresh.
+            workspace_groups.place(run['key'], Path(stream.INDEX).parent, transcript)
+        except Exception as exc:
+            print(f"run {run['id']}: chat not placed in a project: {type(exc).__name__}: {exc}")
 
 
 _BROKER = None

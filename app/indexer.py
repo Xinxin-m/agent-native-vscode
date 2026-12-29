@@ -964,6 +964,11 @@ def reconcile_desktop_lineage(index, desktop_parents):
                           is_child=True, lineage_source=DESKTOP_LINEAGE_SOURCE)
 
 
+def started_by_agent(meta):
+    """Whether a chat's first prompt starts with the header agents put on the sessions they create."""
+    return bool(_AGENT_HEADER.match(meta.get("first_prompt") or ""))
+
+
 def reconcile_agent_prompt_lineage(index):
     """Recognize agent-created sessions from the first prompt's provenance prefix.
     With a known parent in the index it nests under it; otherwise it is still a child
