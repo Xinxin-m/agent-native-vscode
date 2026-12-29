@@ -7,6 +7,7 @@ import binascii
 import json
 import mmap
 import re
+import struct
 
 TYPES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 MAX_BYTES = 32 * 1024 * 1024
@@ -19,8 +20,9 @@ CODEX_IMAGE_TAG = re.compile(r'\s*(?:<image(?:\s[^>]*)?>|</image>)\s*')
 def _claude(content):
     for block in content if isinstance(content, list) else []:
         source = block.get('source') if isinstance(block, dict) and block.get('type') == 'image' else None
-        if isinstance(source, dict) and source.get('type') == 'base64' and source.get('media_type') in TYPES:
-            yield source['media_type'], source.get('data') or ''
+        if isinstance(source, dict) and source.get('type') == 'base64' and source.get('media_type') in TYPES \
+                and isinstance(source.get('data'), str):
+            yield source['media_type'], source['data']
 
 
 def _codex(content):
@@ -44,13 +46,69 @@ def of_record(record):
     return (str(ref), images) if images and ref else ('', [])
 
 
+def size(raw):
+    """{'width', 'height'} as a browser shows the image, from its first bytes; {} when they do not tell."""
+    try:
+        width = height = 0
+        if raw[:8] == b'\x89PNG\r\n\x1a\n':
+            width, height = struct.unpack('>II', raw[16:24])
+            at = raw.find(b'eXIf', 0, raw.find(b'IDAT'))
+            if at > 0 and _exif_turned(raw[at + 4:]):
+                width, height = height, width
+        elif raw[:4] == b'GIF8':
+            width, height = struct.unpack('<HH', raw[6:10])
+        elif raw[:4] == b'RIFF' and raw[8:15] == b'WEBPVP8':
+            kind = raw[15:16]
+            if kind == b'X':
+                width, height = (1 + int.from_bytes(raw[at:at + 3], 'little') for at in (24, 27))
+            elif kind == b'L':
+                bits = int.from_bytes(raw[21:25], 'little')
+                width, height = 1 + (bits & 0x3fff), 1 + (bits >> 14 & 0x3fff)
+            else:
+                width, height = (value & 0x3fff for value in struct.unpack('<HH', raw[26:30]))
+        elif raw[:2] == b'\xff\xd8':
+            at, turned = 2, False
+            while raw[at] == 0xff:
+                marker, length = raw[at + 1], struct.unpack('>H', raw[at + 2:at + 4])[0]
+                if marker == 0xe1 and raw[at + 4:at + 10] == b'Exif\0\0':
+                    turned = _exif_turned(raw[at + 10:at + 2 + length])
+                if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+                    height, width = struct.unpack('>HH', raw[at + 5:at + 9])
+                    break
+                at += 2 + length
+            if turned:
+                width, height = height, width
+        return {'width': width, 'height': height} if width and height else {}
+    except (struct.error, IndexError):
+        return {}
+
+
+def _exif_turned(tiff):
+    """Whether the orientation tag turns the picture on its side, as phone photos often are."""
+    order = '<' if tiff[:2] == b'II' else '>'
+    at = struct.unpack(order + 'I', tiff[4:8])[0]
+    for entry in range(struct.unpack(order + 'H', tiff[at:at + 2])[0]):
+        tag, _, _, value = struct.unpack(order + 'HHIH', tiff[at + 2 + entry * 12:at + 12 + entry * 12])
+        if tag == 0x112:
+            return value >= 5
+    return False
+
+
+def _size(encoded):
+    try:
+        return size(base64.b64decode(encoded[:400_000], validate=True))  # a multiple of 4; JPEG headers can be long
+    except (TypeError, ValueError):  # not base64 at all
+        return {}
+
+
 def references(record, seen):
     """What the index keeps, in the shape of an attachment. `seen` counts the images per id in one file:
     older Codex records have only a timestamp, which several can share."""
     ref, images = of_record(record)
     first = seen.get(ref, 0)
     seen[ref] = first + len(images)
-    return [{'name': 'Image', 'mime': mime, 'image': ref, 'n': first + n} for n, (mime, _) in enumerate(images)]
+    return [{'name': 'Image', 'mime': mime, 'image': ref, 'n': first + n, **_size(encoded)}
+            for n, (mime, encoded) in enumerate(images)]
 
 
 def read(paths, ref, n):

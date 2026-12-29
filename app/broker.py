@@ -9,6 +9,7 @@ import calendar
 import codecs
 import copy
 import auth_failure
+import chat_images
 import datetime
 import fcntl
 import hashlib
@@ -635,6 +636,8 @@ class RunStore:
         item = {'id': aid, 'name': name, 'mime': str(mime or 'application/octet-stream')[:100],
                 'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
                 'path': str(path), 'host_id': 'mac', 'created_at': now()}
+        if item['mime'].startswith('image/'):
+            item.update(chat_images.size(raw))
         stream._jsave(str(folder / 'attachment.json'), item)
         return item
 
@@ -2805,7 +2808,7 @@ class Broker:
 
     def _queue_files(self, attachments):
         """What a client needs to show a queued message's files, also after a reload."""
-        return [{k: item[k] for k in ('id', 'name', 'mime')} for item in map(self.store.attachment, attachments)]
+        return [{k: item[k] for k in ('id', 'name', 'mime', 'width', 'height') if k in item} for item in map(self.store.attachment, attachments)]
 
     def _queue_items(self, qkey):
         return stream._jload(str(self._queue_path(qkey)), {}).get('items') or []
@@ -2988,7 +2991,7 @@ class Broker:
             path = stream._codex_rollout(launch.get('env') or {}, st.sid)
         stream._persist(run['key'], run['provider'], st.sid, run['cwd'], path,
                         run['message'], run['text'], not bool(run.get('original_key')), run['created_at'], now(),
-                        [{k: a[k] for k in ('id', 'name', 'mime', 'path') if k in a} for a in run.get('attachment_records') or []])
+                        [{k: a[k] for k in ('id', 'name', 'mime', 'path', 'width', 'height') if k in a} for a in run.get('attachment_records') or []])
         native_chat = None
         if run['provider'] == 'claude' and (run.get('quota_failover') or run.get('quota_failover_from')) and path and Path(path).is_file():
             import indexer

@@ -38,7 +38,7 @@ export function FloatingCommandCenter(){
   // A native HTML modal makes the rest of the document inert. Keep the
   // workspace launcher reachable when another utility is in the top layer.
   const update=()=>{
-   const modals=Array.from(document.querySelectorAll('dialog:modal')).filter(node=>node!==dialog.current);
+   const modals=Array.from(document.querySelectorAll('dialog:modal')).filter(node=>node!==dialog.current&&!node.classList.contains('chat-lightbox'));
    setPortal(modals.at(-1)||document.body);
   };
   const toggle=(event:Event)=>{if(event.target instanceof HTMLDialogElement)update();};

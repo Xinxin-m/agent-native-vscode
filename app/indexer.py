@@ -39,7 +39,7 @@ import chat_images
 
 # 11: preserve published Codex reasoning summaries when replaying transcript history.
 # 12: retain the first meaningful task for a chat that begins with setup or a greeting.
-META_V = 14
+META_V = 15
 LINEAGE_FIELDS = ('agent_id', 'parent_agent_id', 'parent_session_id', 'parent_key',
                   'root_key', 'root_session_id', 'is_child', 'agent_label',
                   'agent_path', 'spawned_children', 'lineage_source',

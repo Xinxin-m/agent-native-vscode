@@ -2,6 +2,7 @@
 import base64
 import http.client
 import json
+import struct
 import tempfile
 import threading
 import unittest
@@ -39,6 +40,22 @@ class Case(unittest.TestCase):
         return str(path)
 
 
+class SizeTests(unittest.TestCase):
+    def test_each_format(self):
+        jpeg = lambda extra=b'': b'\xff\xd8' + extra + b'\xff\xc0\x00\x11\x08' + struct.pack('>HH', 300, 400) + b'\x03'
+        exif = lambda turn: b'\xff\xe1' + struct.pack('>H', 34) + b'Exif\0\0MM\0*' + struct.pack('>IHHHIHHI', 8, 1, 0x112, 3, 1, turn, 0, 0)
+        webp = lambda kind, rest: b'RIFF\0\0\0\0WEBPVP8' + kind + rest
+        for raw, wanted in ((PNG, (1, 1)), (b'GIF89a' + struct.pack('<HH', 7, 9), (7, 9)), (jpeg(), (400, 300)), (jpeg(exif(1)), (400, 300)), (jpeg(exif(6)), (300, 400)),
+                            (webp(b'X', b'\0' * 8 + (99).to_bytes(3, 'little') + (49).to_bytes(3, 'little')), (100, 50)),
+                            (webp(b'L', b'\0' * 4 + b'\x2f' + (99 | 49 << 14).to_bytes(4, 'little')), (100, 50)),
+                            (webp(b' ', b'\0' * 10 + struct.pack('<HH', 100, 50)), (100, 50))):
+            self.assertEqual(chat_images.size(raw), dict(zip(('width', 'height'), wanted)), raw[:16])
+        tiff = exif(6)[10:]
+        self.assertEqual(chat_images.size(PNG[:16] + struct.pack('>II', 30, 20) + b'\0' * 9 + struct.pack('>I', len(tiff)) + b'eXIf' + tiff + b'\0' * 8 + b'IDAT'), {'width': 20, 'height': 30})
+        for raw in (b'', b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n', b'<svg/>', jpeg()[:8], b'\xff\xd8' + exif(6)[:20]):
+            self.assertEqual(chat_images.size(raw), {})
+
+
 class ClaudeTests(Case):
     def row(self, n, content, **extra):
         return {'type': 'user', 'uuid': ID + str(n), 'parentUuid': ID + str(n - 1), 'timestamp': f'2026-12-01T10:0{n}:00.000Z', 'cwd': '/w',
@@ -61,11 +78,20 @@ class ClaudeTests(Case):
         self.assertEqual([turn['text'] for turn in users], ['Look at this', '', 'And this'])
         self.assertEqual([[(a['image'][-1], a['n'], a['mime']) for a in turn['attachments']] for turn in users],
                          [[('1', 0, 'image/png'), ('1', 1, 'image/jpeg')], [('3', 0, 'image/png')], [('5', 0, 'image/png')]])
+        self.assertEqual({k: users[1]['attachments'][0].get(k) for k in ('width', 'height')}, {'width': 1, 'height': 1})
         self.assertNotIn('base64', json.dumps(chat), 'the index holds references, not pictures')
         self.assertEqual(chat_images.read([path], ID + '1', 1), ('image/jpeg', JPEG))
         self.assertEqual(chat_images.read([str(self.dir / 'gone'), path], ID + '5', 0), ('image/png', PNG))
         self.assertIsNone(chat_images.read([path], ID + '1', 2))
         self.assertIsNone(chat_images.read([path], ID + '6', 0), 'a tool result is not a message')
+
+    def test_damaged_image_data_does_not_stop_indexing(self):
+        for data in ('[image removed \u2026]', '', 7, None):
+            block = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': data}}
+            path = self.write('s.jsonl', [self.row(1, [text('Look'), block]), self.answer(2)])
+            chat = indexer.parse_claude(path)
+            self.assertEqual([t['text'] for t in chat['turns']], ['Look', 'Answer 2'])
+            self.assertIsNone((chat_images.read([path], ID + '1', 0) or (0, None))[1] or None)
 
     def test_messages_that_become_one_turn_keep_all_their_images(self):
         chat = indexer.parse_claude(self.write('s.jsonl', [self.row(1, [image()]), self.row(2, [text('What is it?'), image()])]))

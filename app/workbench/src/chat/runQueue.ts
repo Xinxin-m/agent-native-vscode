@@ -2,7 +2,7 @@ import {api,query} from '../api/client';
 import type {RunEvent} from '../state/runs';
 // Client side of the broker's message queue (docs/V2-CONTRACTS.md, "Queued messages and steering").
 // A server without the queue routes answers 404; the composer then keeps its single Send.
-export interface QueueItem {id:string;key:string;text:string;attachments?:string[];files?:{id:string;name:string;mime:string}[];state:string;version?:number;position?:number;error?:string|null}
+export interface QueueItem {id:string;key:string;text:string;attachments?:string[];files?:{id:string;name:string;mime:string;width?:number;height?:number}[];state:string;version?:number;position?:number;error?:string|null}
 export interface Queue {key:string;revision:string;active_run_id?:string|null;held?:boolean;items:QueueItem[]}
 let supported:boolean|undefined;
 export const queueSupported=()=>supported===true;
