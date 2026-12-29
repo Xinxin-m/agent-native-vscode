@@ -92,6 +92,17 @@ class FlagTests(unittest.TestCase):
         self.assertEqual(self.call('POST', '/api/config', {'sidebar_list': 'flagged'})[0], 200)
         self.assertEqual(self.call('GET', '/api/state')[1]['config']['sidebar_list'], 'flagged')
 
+    def test_default_permissions_are_saved_per_provider_and_checked(self):
+        saved = lambda: self.call('GET', '/api/state')[1]['config'].get('default_permissions')
+        self.assertIsNone(saved())
+        self.assertEqual(self.call('POST', '/api/config', {'default_permissions': {'claude': 'auto'}})[0], 200)
+        self.assertEqual(self.call('POST', '/api/config', {'default_permissions': {'codex': 'full'}})[0], 200)
+        self.assertEqual(saved(), {'claude': 'auto', 'codex': 'full'})
+        for wrong in ({'codex': 'plan'}, {'other': 'ask'}, {'claude': ['auto']}):
+            self.assertNotEqual(self.call('POST', '/api/config', {'default_permissions': wrong})[0], 200)
+        self.call('POST', '/api/config', {'default_permissions': {'codex': ''}})
+        self.assertEqual(saved(), {'claude': 'auto'})
+
     def test_saved_remote_control_list_falls_back_to_recent(self):
         config = json.load(open(self.files['config']))
         json.dump(dict(config, sidebar_list='remote'), open(self.files['config'], 'w'))

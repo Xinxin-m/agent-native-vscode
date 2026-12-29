@@ -20,6 +20,16 @@ class RecoveryTests(unittest.TestCase):
   r=auth_recovery.recover(self.obj,{'id':self.run['id'],'action':'retry'});s=self.specs[-1]
   self.assertEqual((s['provider'],s['session_id'],s['account_id'],s['message']),('claude','s','claude-old','Please continue'))
   again=auth_recovery.recover(self.obj,{'id':self.run['id'],'action':'retry'});self.assertEqual(r['run']['id'],again['run']['id']);self.assertEqual(len(self.specs),1)
+ def test_recovery_keeps_the_chats_permissions_and_a_handoff_never_loosens_them(self):
+  self.obj.store.update(self.run['id'],permissions='ask',permissions_choice='auto')
+  def recover(choice,**extra):
+   self.specs.clear();self.obj.store.update(self.run['id'],permissions_choice=choice)
+   auth_recovery.recover(self.obj,{'id':self.run['id'],'action':'retry',**extra})
+   self.obj.store.update(self.obj.store.list()[0]['id'],status='failed')
+   return self.specs[-1].get('permissions')
+  self.assertEqual([recover('auto'),recover('plan'),recover('')],['auto','plan',None])
+  self.assertEqual([recover('',permissions='ask'),recover('auto',permissions='ask'),recover('',permissions='read')],['ask','auto',None])
+  self.assertEqual([recover(c,action='handoff',provider='codex',request_id='h-'+c) for c in ('ask','edits','auto','plan','full','')],['ask','ask','auto','read',None,None])
  def test_account_requires_shared_store_and_keeps_native_session(self):
   with patch.object(host_connector,'shared_session_store',return_value='/shared') as proof,patch('live.mac_sessions',return_value=([],[4242])):
    auth_recovery.recover(self.obj,{'id':self.run['id'],'action':'account','account_id':'claude-next'})

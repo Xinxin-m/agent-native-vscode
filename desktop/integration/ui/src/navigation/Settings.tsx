@@ -10,6 +10,7 @@ import {useNotices,NoticeToggle,NoticeDuration} from './Notices';
 import {Insights} from './Insights';
 import {SessionCleanup} from './SessionCleanup';
 import {ModelUpdates} from '../chat/ModelUpdates';
+import {permissionChoices} from '../chat/permissions';
 import {SECTIONS,matches,shownSections,type SettingRow} from './settingsSearch';
 
 type Row=SettingRow&{control:React.ReactNode;wide?:boolean};
@@ -20,13 +21,13 @@ const choose=(label:string,value:any,options:any[][],onChange:(value:string)=>vo
 
 // Agent settings stored in the server's config.json. Shown only when the server says it can save them.
 function useServerSettings(data:any,refresh:()=>Promise<void>){
- const [supported,setSupported]=useState<string[]>([]),[local,setLocal]=useState<Record<string,any>>({}),[status,setStatus]=useState<Record<string,string>>({});
- useEffect(()=>{let live=true;api('/api/capabilities').then(c=>{if(live)setSupported(c.settings||[])}).catch(()=>{});return()=>{live=false}},[]);
- async function set(key:string,value:any){setLocal(l=>({...l,[key]:value}));setStatus(s=>({...s,[key]:'Saving…'}));try{await api('/api/config',{[key]:value});await refresh();setStatus(s=>({...s,[key]:'Saved'}));}catch(e:any){setLocal(l=>{const next={...l};delete next[key];return next});setStatus(s=>({...s,[key]:'Not saved: '+e.message}));}}
+ const [supported,setSupported]=useState<string[]>([]),[permissions,setPermissions]=useState<Record<string,string[]>>({}),[local,setLocal]=useState<Record<string,any>>({}),[status,setStatus]=useState<Record<string,string>>({});
+ useEffect(()=>{let live=true;api('/api/capabilities').then(c=>{if(live){setSupported(c.settings||[]);setPermissions(Object.fromEntries(Object.entries(c.providers||{}).map(([name,p]:any)=>[name,p.permissions||[]])))}}).catch(()=>{});return()=>{live=false}},[]);
+ async function set(key:string,value:any,shown=value){setLocal(l=>({...l,[key]:shown}));setStatus(s=>({...s,[key]:'Saving…'}));try{await api('/api/config',{[key]:value});await refresh();setStatus(s=>({...s,[key]:'Saved'}));}catch(e:any){setLocal(l=>{const next={...l};delete next[key];return next});setStatus(s=>({...s,[key]:'Not saved: '+e.message}));}}
  const value=(key:string,fallback:any)=>local[key]??data?.config?.[key]??fallback;
  // Checked stores `on`, unchecked `off`; `fallback` is the server's default when the key is unset.
  const toggle=(key:string,fallback:any=false,on:any=true,off:any=false)=><span className="setting-control"><small role="status">{status[key]}</small><input type="checkbox" checked={value(key,fallback)===on} onChange={e=>void set(key,e.target.checked?on:off)}/></span>;
- return {supported,toggle,set,value,status};
+ return {supported,permissions,toggle,set,value,status};
 }
 
 // Hosts the session cleanup rule reaches: this Mac, plus SSH hosts that are set up and allow stopping.
@@ -44,6 +45,7 @@ function useEditorConfig(){
 export function Settings({onEditorTool}:{onEditorTool?:(tool:string)=>Promise<unknown>}={}){
  const {data,hosts,refresh,preferences:p,setPreferences}=useWorkbench();const [tab,setTab]=useState('Appearance'),[query,setQuery]=useState(''),[toolError,setToolError]=useState('');
  const notices=useNotices(),server=useServerSettings(data,refresh),editor=useEditorConfig(),v=editor.values,engine=editor.schemas['library.chatEngine'];
+ const defaults=server.value('default_permissions',{});
  const build=(window as any).__LIBRARY_BOOT__?.build;
  const official=(v['library.chatEngine']??engine?.default)==='official',on=(value:boolean,change:(v:boolean)=>void)=><input type="checkbox" checked={value} onChange={e=>change(e.target.checked)}/>;
  const models=(provider:string)=>{const v=p.defaultModels?.[provider]||'',list=[['','Last used model'],...composerModels(provider,data?.compose_options?.[provider]?.models||[],v).filter((m:any)=>m.id).map((m:any)=>[m.id,m.label])];return v&&!list.some(o=>o[0]===v)?[...list,[v,v]]:list;};
@@ -70,7 +72,8 @@ export function Settings({onEditorTool}:{onEditorTool?:(tool:string)=>Promise<un
   {section:'Chats',label:'Send key',hint:'The key that sends a message. Shift+Enter always adds a new line.',keywords:'enter cmd keyboard',control:choose('Send key',p.sendKey||'enter',[['enter','Enter'],['mod','Cmd+Enter']],x=>setPreferences({sendKey:x as any}))},
   {section:'Chats',label:'While an agent is working, Enter',hint:'Queue waits for the turn to end. Steer delivers now.',keywords:'queue steer running',control:choose('While an agent is working, Enter',p.whileWorking||'queue',[['queue','Queues'],['steer','Steers']],x=>setPreferences({whileWorking:x as any}))},
   {section:'Chats',label:'Open chats at the latest message',hint:'Off: chats open where you left them.',keywords:'scroll bottom',control:on(p.openAtLatest!==false,x=>setPreferences({openAtLatest:x}))}]),
-  ...(server.supported.includes('auto_approve_tools')?[{section:'Agents',label:'Approve tool requests automatically',hint:'Accepts command and file-edit approvals in Library runs.',keywords:'auto-approve permission',control:server.toggle('auto_approve_tools',true)}]:[]),
+  ...(server.supported.includes('auto_approve_tools')?[{section:'Agents',label:'Approve tool requests automatically',hint:'Accepts command and file-edit approvals in chats with no permissions set.',keywords:'auto-approve permission',control:server.toggle('auto_approve_tools',true)}]:[]),
+  ...(server.supported.includes('default_permissions')?[{section:'Agents',label:'Permissions',hint:'Used unless a chat has its own choice in the model menu.',keywords:'approve ask auto accept edits plan full access read only sandbox mode claude codex',control:<span className="setting-control"><small role="status">{server.status.default_permissions}</small>{[['claude','Claude'],['codex','Codex']].map(([provider,name])=><label key={provider}>{name} {choose('Permissions in '+name+' chats',defaults[provider]||'',[['','Not set'],...permissionChoices(provider,server.permissions[provider]).map(c=>[c.id,c.name])],x=>void server.set('default_permissions',{[provider]:x},{...defaults,[provider]:x}))}</label>)}</span>}]:[]),
   ...(server.supported.includes('agent_questions')?[{section:'Agents',label:'Answer agent questions automatically',hint:'The agent picks an answer, says so, and lists the question as an open decision.',keywords:'questions ask defer open decisions',control:server.toggle('agent_questions','defer','defer','ask')}]:[]),
   ...(server.supported.includes('attention_sound')?[{section:'Agents',label:'Sound when an agent needs you',hint:'Plays once when a run waits for your answer.',keywords:'chime approval notification',control:server.toggle('attention_sound',true)}]:[]),
   ...(server.supported.includes('auto_compact')?[{section:'Agents',label:'Compact automatically',hint:'When a conversation fills this share of its context window, compact it at the end of the turn.',keywords:'context compaction idle',control:<span className="setting-control"><small role="status">{server.status.auto_compact}</small>{compact.enabled&&<>{choose('Compact at',compact.threshold,[.4,.5,.6,.7].map(n=>[n,Math.round(n*100)+'%']),x=>setCompact({threshold:+x}))}{choose('Compact when idle',compact.idle_minutes,[[0,'Idle: off'],[15,'Idle: 15 min'],[30,'Idle: 30 min'],[60,'Idle: 60 min']],x=>setCompact({idle_minutes:+x}))}</>}<input type="checkbox" aria-label="Compact automatically" checked={compact.enabled!==false} onChange={e=>setCompact({enabled:e.target.checked})}/></span>}]:[]),

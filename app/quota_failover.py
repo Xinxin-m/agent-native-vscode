@@ -282,7 +282,8 @@ def continue_run(obj, rid, launch, ctrl):
             spec['source_turn'] = chat['native_source_turn']
             provenance.update(mode='linked_handoff', prompt_sha256=hashlib.sha256(spec['prompt'].encode()).hexdigest())
         marker['mode'] = provenance['mode']
-        spec.update(quota_failover_from=provenance,
+        # The chat's choice as it is now: it can change while the accounts are checked.
+        spec.update(quota_failover_from=provenance, permissions_choice=obj.store.get(rid).get('permissions_choice') or '',
                     quota_failover_attempted_accounts=attempted + [selected['account_id']])
         broker.announce_quota_move(run['account_id'], selected['account_id'])
         publish(to_account_id=selected['account_id'], reason='Continuing with verified available model quota.')
