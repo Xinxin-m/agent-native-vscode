@@ -81,9 +81,11 @@ function requestBytes(base,path){return new Promise((resolve,reject)=>{
 module.exports.requestBytes=requestBytes;
 
 // Webviews cannot resolve relative backend image URLs. Only bounded image
-// responses from the two existing file/attachment routes cross this bridge.
+// responses from the file, attachment and chat image routes cross this bridge.
 function imageResource(base,path){return new Promise((resolve,reject)=>{
- let origin;try{origin=endpoint(base);if(typeof path!=='string'||path.length>32768||path.includes('#')||path.includes('\\')||!['/api/files/content','/api/attachment'].includes(path.split('?')[0]))throw Error('Unsupported image route');}catch(e){reject(e);return;}
- const req=http.get(origin+path,res=>{const mime=String(res.headers['content-type']||'').split(';')[0].trim().toLowerCase();if(res.statusCode!==200||!/^image\/(png|jpeg|gif|webp|avif|svg\+xml|bmp|x-icon)$/.test(mime)){res.resume();reject(Error('The referenced image is unavailable'));return;}const chunks=[];let length=0;res.on('data',chunk=>{length+=chunk.length;if(length>8*1024*1024)res.destroy(Error('Image preview exceeds 8 MB; open the file to view it'));else chunks.push(chunk)});res.on('error',reject);res.on('end',()=>resolve('data:'+mime+';base64,'+Buffer.concat(chunks).toString('base64')));});req.setTimeout(20000,()=>req.destroy(Error('Image preview timed out')));req.on('error',reject);
+ let origin;try{origin=endpoint(base);if(typeof path!=='string'||path.length>32768||path.includes('#')||path.includes('\\')||!['/api/files/content','/api/attachment','/api/chat/image'].includes(path.split('?')[0]))throw Error('Unsupported image route');}catch(e){reject(e);return;}
+ // An attached image can be as large as the composer accepts, plus what a provider adds.
+ const limit=(path.startsWith('/api/files/')?8:24)*1024*1024;
+ const req=http.get(origin+path,res=>{const mime=String(res.headers['content-type']||'').split(';')[0].trim().toLowerCase();if(res.statusCode!==200||!/^image\/(png|jpeg|gif|webp|avif|svg\+xml|bmp|x-icon)$/.test(mime)){res.resume();reject(Error('The referenced image is unavailable'));return;}const chunks=[];let length=0;res.on('data',chunk=>{length+=chunk.length;if(length>limit)res.destroy(Error('Image preview exceeds '+limit/1048576+' MB; open the file to view it'));else chunks.push(chunk)});res.on('error',reject);res.on('end',()=>resolve('data:'+mime+';base64,'+Buffer.concat(chunks).toString('base64')));});req.setTimeout(20000,()=>req.destroy(Error('Image preview timed out')));req.on('error',reject);
 });}
 module.exports.imageResource=imageResource;

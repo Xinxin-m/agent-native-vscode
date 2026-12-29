@@ -30,6 +30,20 @@
 .chat-turn.is-reasoning .chat-message-body{font-size:.85em}
 .chat-steer{height:31px;padding:0 10px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:calc(var(--radius)*1.5);font:inherit;font-size:12px;cursor:pointer;flex-shrink:0}
 .chat-steer:disabled{color:var(--muted);cursor:default}
+.chat-images{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;gap:8px;margin-bottom:8px}
+.chat-image{display:block;max-width:100%;padding:0;border:0;border-radius:min(var(--radius),12px);background:var(--rail);box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 9%,transparent);overflow:hidden;cursor:zoom-in}
+.chat-image img{display:block;width:100%;height:100%;object-fit:contain}
+.chat-image.is-unsized{min-width:120px;min-height:90px;max-width:min(480px,100%)}
+.chat-image.is-unsized img{width:auto;height:auto;max-width:100%;max-height:360px}
+.chat-image:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chat-turn.is-user>.chat-message-body.is-bare{padding:0;background:transparent}
+.chat-message-body.is-bare>.chat-role{justify-content:flex-end;margin:0}
+.chat-lightbox{width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;cursor:zoom-out}
+.chat-lightbox[open]{display:grid;place-items:center}
+.chat-lightbox::backdrop{background:#000c}
+.chat-lightbox img{max-width:94vw;max-height:92vh;border-radius:var(--radius);object-fit:contain}
+.chat-lightbox-close{position:absolute;top:14px;right:14px;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:#0008;color:#fff;cursor:pointer}
+.chat-lightbox-close:hover{background:#000c;color:#fff}
 .chat-composer{max-height:100vh;transition:max-height 120ms ease}
 .chat-composer-area.is-folded .chat-composer{max-height:0;overflow:hidden;padding-top:0;padding-bottom:0;border-width:0}
 .chat-composer-folded{display:block;width:100%;text-align:left;font:inherit;font-size:12px;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:calc(var(--radius)*2);padding:7px 12px;cursor:text}

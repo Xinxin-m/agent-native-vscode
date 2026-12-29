@@ -360,6 +360,14 @@ def chat_body(key):
         return response
 
 
+def chat_image(key, ref, n):
+    """One image of a user message. The transcripts come from the index, never from the request."""
+    import chat_images
+    meta = (json_cache.latest(FILES["index"], {}) or {}).get(key) or {}
+    paths = [p for p in dict.fromkeys([meta.get("file"), *(meta.get("files_all") or [])]) if p]
+    return chat_images.read(paths, ref, int(n)) if str(n).isdigit() else None
+
+
 def _remember_state_rows(state):
     rows = {row["key"]: hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True).encode()).digest()
             for row in state["payload"].get("chats", [])}
@@ -922,6 +930,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "not found"}, 404)
             except (OSError, ValueError):
                 return self._json({"error": "Chat could not be read"}, 500)
+        if u.path == "/api/chat/image":
+            found = chat_image(*((q.get(name) or [""])[0] for name in ("key", "id", "n")))
+            if not found:
+                return self._json({"error": "not found"}, 404)
+            self.send_response(200)
+            for name, value in (("Content-Type", found[0]), ("Content-Length", str(len(found[1]))), ("Content-Disposition", "inline"),
+                                ("Cache-Control", "private, max-age=86400, immutable"), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(found[1])
+            return
         if self._plugin("GET", u.path, {k: v[0] for k, v in q.items()}, None):
             return
         self.send_error(404)

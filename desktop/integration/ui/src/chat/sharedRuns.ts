@@ -26,7 +26,7 @@ export function submittedMessages(turns:any[],sent:any[],run:any,events:any[]=[]
    // The receipt of a queued message sent with Steer now confirms that message, not a new one.
    const steered=messages.find(s=>s.queueSteer&&s.receiptSeq===undefined&&sameMessage(s,{text:event.data.message}));
    if(steered){steered.receiptSeq=event.seq;delete steered.delivery}
-   else messages.push({text:event.data.message,runId:run.id,ts:event.ts,operation:'steer',receiptSeq:event.seq,requestId:event.data.request_id});
+   else messages.push({text:event.data.message,runId:run.id,ts:event.ts,operation:'steer',receiptSeq:event.seq,requestId:event.data.request_id,attachments:event.data.attachments||[]});
   }
   // A queued message the broker delivered at a turn end, or steered now, is a sent message until indexed.
   const change=event.event==='queue'&&event.data?.change,steer=change&&(change.state==='steered'||change.action==='steer'),item=change&&(steer||change.state==='delivered'||change.action==='delivered')&&(change.item||queued.get(change.item_id));
@@ -34,14 +34,14 @@ export function submittedMessages(turns:any[],sent:any[],run:any,events:any[]=[]
   for(const queuedItem of (event.event==='queue'&&event.data?.items)||[])queued.set(queuedItem.id,queuedItem);
   const early=item&&steer&&messages.find(s=>s.operation==='steer'&&s.receiptSeq!==undefined&&!s.requestId&&!s.queueItem&&sameMessage(s,{text:item.text}));
   if(early)early.queueItem=item.id;
-  else if(item?.text&&!messages.some(s=>s.queueItem===item.id))messages.push({text:item.text,runId:run.id,ts:event.ts,sentAt:item.created_at,operation:'queue',queueItem:item.id,...(steer?{queueSteer:true,delivery:sentLabel(run?.provider)}:{queueSeq:event.seq})});
+  else if((item?.text||item?.attachments?.length)&&!messages.some(s=>s.queueItem===item.id))messages.push({text:item.text,runId:run.id,ts:event.ts,sentAt:item.created_at,operation:'queue',queueItem:item.id,...(item.attachments?.length?{queued:item}:{}),...(steer?{queueSteer:true,delivery:sentLabel(run?.provider)}:{queueSeq:event.seq})});
  }
  const acknowledged=pending&&messages.some(s=>s.receiptSeq>(pending.cursor??-1)&&sameMessage(s,{requestId:pending.requestId,text:pending.message}));
- if(pending?.runId===run?.id&&!acknowledged)messages.push({text:pending.message,runId:run.id,operation:'steer',sentAt:pending.sentAt,delivery:pending.phase==='sending'?'Sending…':pending.phase==='unconfirmed'?'Confirmation pending':sentLabel(run?.provider)});
+ if(pending?.runId===run?.id&&!acknowledged)messages.push({text:pending.message,runId:run.id,operation:'steer',sentAt:pending.sentAt,attachments:pending.attachments||[],delivery:pending.phase==='sending'?'Sending…':pending.phase==='unconfirmed'?'Confirmation pending':sentLabel(run?.provider)});
  // Claude may retain a leading /compact command in the transcript while the
  // broker records only the follow-up prompt.
  const claudeRunPrompt=run?.provider==='claude';
- if(run?.message&&!run?.quota_failover_from&&!['compact','remote_control'].includes(run.operation)&&!messages.some(s=>s.operation!=='steer'&&normalized(claudeRunPrompt?compactFollowup(s.text):s.text)===normalized(run.message)))messages.unshift({text:run.message,runId:run.id,ts:run.created_at,claudeRunPrompt});
+ if((run?.message||run?.attachment_records?.length)&&!run?.quota_failover_from&&!['compact','remote_control'].includes(run.operation)&&!messages.some(s=>s.operation!=='steer'&&normalized(claudeRunPrompt?compactFollowup(s.text):s.text)===normalized(run.message)))messages.unshift({text:run.message||'',runId:run.id,ts:run.created_at,claudeRunPrompt});
  return unrecorded(turns,messages,Date.parse(run?.created_at||''));
 }
 export function nativeRunError(error:any){
