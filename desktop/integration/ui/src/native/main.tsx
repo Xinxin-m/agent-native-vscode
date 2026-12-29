@@ -11,6 +11,7 @@ import {useSeenReporter,useChatActivity} from '../state/activity';
 import {rowStatus} from '../navigation/chats';
 import {api,noteServerState} from '../api/client';
 import {Conversation} from '../chat/Conversation';
+import {carriesImage} from '../chat/imageDrop';
 import {Sidebar} from '../navigation/Sidebar';
 import {WorkspaceScopeProvider} from '../navigation/WorkspaceSelector';
 import {Projects} from '../navigation/Projects';
@@ -54,6 +55,11 @@ return <WorkbenchContext.Provider value={value}><PathContextMenu/>{boot.kind==='
 // The host stops every webview from taking drops once it sees a Library drag. Keeping a Files tab's
 // drags inside the webview lets them land in another Files tab; other panes still open the file.
 if(boot.kind==='files')for(const type of ['dragstart','drag','dragenter','dragover'])document.addEventListener(type,event=>event.stopPropagation());
+// A chat pane gets every image drag over it. Where the chat takes none, such as on an error, nothing may be dropped.
+if(boot.kind==='chat')for(const type of ['dragenter','dragover'] as const)document.addEventListener(type,event=>{
+ if(!carriesImage(event.dataTransfer))return;
+ event.preventDefault();event.stopPropagation();event.dataTransfer!.dropEffect='none';
+});
 if(boot.kind==='command-center')document.addEventListener('keydown',event=>{
  if(event.key!=='Escape'||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
  // Code-OSS forwards webview keystrokes at window, including canceled events.

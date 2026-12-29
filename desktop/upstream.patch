@@ -4621,7 +4621,7 @@ index f4e0901e636..80a6e60a6bf 100644
  	'updated-intrinsic-content-size': { width: number; height: number };
  };
 diff --git a/src/vs/workbench/contrib/webview/browser/webviewWindowDragMonitor.ts b/src/vs/workbench/contrib/webview/browser/webviewWindowDragMonitor.ts
-index 923f49b2ffd..8f22c6546bb 100644
+index 923f49b2ffd..ee06db9eb7b 100644
 --- a/src/vs/workbench/contrib/webview/browser/webviewWindowDragMonitor.ts
 +++ b/src/vs/workbench/contrib/webview/browser/webviewWindowDragMonitor.ts
 @@ -7,6 +7,7 @@ import * as DOM from '../../../../base/browser/dom.js';
@@ -4632,8 +4632,13 @@ index 923f49b2ffd..8f22c6546bb 100644
  
  /**
   * Allows webviews to monitor when an element in the VS Code editor is being dragged/dropped.
-@@ -18,29 +19,53 @@ export class WebviewWindowDragMonitor extends Disposable {
- 	constructor(targetWindow: CodeWindow, getWebview: () => IWebview | undefined) {
+@@ -15,40 +16,65 @@ import { IWebview } from './webview.js';
+  * event so it can handle editor element drag drop.
+  */
+ export class WebviewWindowDragMonitor extends Disposable {
+-	constructor(targetWindow: CodeWindow, getWebview: () => IWebview | undefined) {
++	/** @param takesDrag whether the webview, which the drag is over, takes the drag itself: it stays reachable then. */
++	constructor(targetWindow: CodeWindow, getWebview: () => IWebview | undefined, takesDrag?: (event: DragEvent) => boolean) {
  		super();
  
 +		const tracker = libraryDragSourceFor(targetWindow);
@@ -4694,11 +4699,12 @@ index 923f49b2ffd..8f22c6546bb 100644
  			} else {
  				onDragStart();
  			}
-@@ -48,7 +73,7 @@ export class WebviewWindowDragMonitor extends Disposable {
+ 		}));
  
  		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_OVER, (event) => {
- 			if (event.shiftKey) {
+-			if (event.shiftKey) {
 -				onDragEnd();
++			if (event.shiftKey || takesDrag?.(event)) {
 +				restore();
  			} else {
  				onDragStart();
@@ -4748,6 +4754,42 @@ index 155f0803c1d..6b1c06e94e8 100644
  			setIgnoreMenuShortcuts: async () => { },
  			findInFrame: async (...args) => { calls.push({ command: 'findInFrame', args }); },
  			stopFindInFrame: async (...args) => { calls.push({ command: 'stopFindInFrame', args }); },
+diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+index eca8d8a2966..66655e43275 100644
+--- a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
++++ b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+@@ -15,9 +15,12 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { IStorageService } from '../../../../platform/storage/common/storage.js';
+ import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+ import { IThemeService } from '../../../../platform/theme/common/themeService.js';
++import { registerInputDropTarget } from '../../../browser/dnd.js';
+ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
++import { libraryChatIdentity } from '../../../browser/parts/editor/libraryChatIdentity.js';
+ import { IEditorOpenContext, IEditorPaneSelection } from '../../../common/editor.js';
+ import { EditorInput } from '../../../common/editor/editorInput.js';
++import { carriesImageFile, isOver } from '../../webview/browser/libraryImageDrop.js';
+ import { IOverlayWebview } from '../../webview/browser/webview.js';
+ import { WebviewWindowDragMonitor } from '../../webview/browser/webviewWindowDragMonitor.js';
+ import { WebviewInput } from './webviewEditorInput.js';
+@@ -202,7 +205,17 @@ export class WebviewEditor extends EditorPane {
+ 			containsGroup: (group) => this.group.id === group.id
+ 		}));
+ 
+-		this._webviewVisibleDisposables.add(new WebviewWindowDragMonitor(this.window, () => this.webview));
++		// A Library chat attaches images dropped on it; it takes them before the editor area opens them.
++		const pane = this._element?.parentElement; // the element the webview is laid over
++		const takesDrag = (event: DragEvent) => !!pane && isOver(pane, event) && carriesImageFile(event) && input.providerId === 'library.conversation' && libraryChatIdentity(input).isChat;
++		if (pane) {
++			this._webviewVisibleDisposables.add(registerInputDropTarget(pane, {
++				accepts: takesDrag,
++				// The overlay that would show this goes away over the chat, which outlines its message box instead.
++				getHint: () => nls.localize('libraryChat.attachImage', "Drag here to attach")
++			}));
++		}
++		this._webviewVisibleDisposables.add(new WebviewWindowDragMonitor(this.window, () => this.webview, takesDrag));
+ 
+ 		this.setWebviewAnchorElement(input.webview);
+ 		this._webviewVisibleDisposables.add(this.trackFocus(input.webview));
 diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
 index d5fb7a6f2c4..417b9fd4cb0 100644
 --- a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts

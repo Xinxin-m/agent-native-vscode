@@ -31,6 +31,7 @@
 .chat-steer{height:31px;padding:0 10px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:calc(var(--radius)*1.5);font:inherit;font-size:12px;cursor:pointer;flex-shrink:0}
 .chat-steer:disabled{color:var(--muted);cursor:default}
 .chat-composer{max-height:100vh;transition:max-height 120ms ease}
+.chat-composer.is-drop-target{outline:2px solid var(--accent);outline-offset:-1px}
 .chat-composer-area.is-folded .chat-composer{max-height:0;overflow:hidden;padding-top:0;padding-bottom:0;border-width:0}
 .chat-composer-folded{display:block;width:100%;text-align:left;font:inherit;font-size:12px;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:calc(var(--radius)*2);padding:7px 12px;cursor:text}
 @media (prefers-reduced-motion:reduce){.chat-composer{transition:none}}
