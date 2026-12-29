@@ -35,10 +35,11 @@ from pathlib import Path
 # 3: node, model_main, models, usage, usage_days (dashboard v2).
 # 10: resume (context size, cache TTL, last model and effort for the resume line).
 import auth_failure
+import steps
 
 # 11: preserve published Codex reasoning summaries when replaying transcript history.
 # 12: retain the first meaningful task for a chat that begins with setup or a greeting.
-META_V = 13
+META_V = 14
 LINEAGE_FIELDS = ('agent_id', 'parent_agent_id', 'parent_session_id', 'parent_key',
                   'root_key', 'root_session_id', 'is_child', 'agent_label',
                   'agent_path', 'spawned_children', 'lineage_source',
@@ -302,6 +303,7 @@ def _int(v):
 def parse_claude(path):
     from task_capture import Capture
     capture = Capture()
+    recorder = steps.Recorder()
     turns, files, title = [], {}, ""
     cwd = branch = ""
     ts_first = ts_last = ""
@@ -393,6 +395,12 @@ def parse_claude(path):
             continue
         # A message she sends while a turn runs is recorded as a queued_command attachment.
         queued = d.get("attachment") if t == "attachment" else None
+        # Claude Code reports the end of background work in one of three record types.
+        notice = d.get("content") if t == "queue-operation" else queued.get("prompt") if isinstance(queued, dict) else content if t == "user" else None
+        notice = text_blocks(notice) if notice else ""
+        if "<task-notification>" in notice and (t == "queue-operation" or notice.lstrip().startswith("<task-notification>")
+                                                or ((queued or d).get("origin") or {}).get("kind") == "task-notification"):
+            recorder.notify(notice, tsv)
         if isinstance(queued, dict) and queued.get("type") == "queued_command" \
                 and queued.get("commandMode", "prompt") == "prompt" \
                 and (queued.get("origin") or {}).get("kind", "human") == "human":
@@ -405,6 +413,9 @@ def parse_claude(path):
         if t == "user":
             msg = d.get("message") or {}
             content = msg.get("content")
+            for b in content if isinstance(content, list) and not d.get("parentToolUseId") else []:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    recorder.result(b, result, tsv)
             # skip pure tool_result lines
             if isinstance(content, list) and all(
                 isinstance(b, dict) and b.get("type") != "text" for b in content
@@ -416,6 +427,7 @@ def parse_claude(path):
             if not txt:
                 continue
             turns.append({"role": "user", "text": txt, "ts": tsv or ""})
+            recorder.prompt()
             status = "working"
             attention_required = False
         elif t == "assistant":
@@ -439,6 +451,10 @@ def parse_claude(path):
                 if d.get("isApiErrorMessage") or is_error_answer(txt):
                     turn["error"] = True
                 turns.append(turn)
+            # After the text: a step belongs below the words that led to it.
+            for b in content if isinstance(content, list) and not d.get("parentToolUseId") else []:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    recorder.call(b, tsv, turns)
             if msg.get("stop_reason") in ("end_turn", "stop_sequence"):
                 status = "complete"
             elif content:
@@ -466,6 +482,7 @@ def parse_claude(path):
             label=inp.get('description') or result.get('description') or '',
             agent_type=inp.get('subagent_type') or '', model=result.get('resolvedModel') or inp.get('model') or ''))
     extra.update(summarize_usage(list(usage_by_msg.values())))
+    extra.update(recorder.finish(status))
     if resume:
         extra['resume'] = resume
     chat = finish("claude", sid, path, cwd, branch, title, turns, files,
@@ -759,6 +776,9 @@ def merge_consecutive(turns):
         # A message sent while the agent worked is its own turn, never part of the one before.
         if out and out[-1]["role"] == t["role"] and out[-1].get("channel") == t.get("channel") and not t.get("steer"):
             out[-1]["text"] = (out[-1]["text"] + "\n\n" + t["text"]).strip()
+            if t.get("steps"):
+                shift = steps.units(out[-1]["text"]) - steps.units(t["text"])
+                out[-1].setdefault("steps", []).extend({**step, "at": step["at"] + shift} for step in t["steps"])
             # a merged turn is only an error turn if every part was one, so a
             # real answer followed by a 529 retry still counts as an answer
             if t.get("ts") and not t.get("error"):

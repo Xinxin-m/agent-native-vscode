@@ -11,12 +11,14 @@ export function sameMessage(a:{requestId?:string;text?:string},b:{requestId?:str
 export const isReceipt=(event:any,s:{requestId?:string;text?:string})=>event.event==='steered'&&sameMessage({requestId:event.data?.request_id,text:event.data?.message},s);
 // Drops each message found in the transcript, one-to-one in order: a user turn with the same
 // text stamped no earlier than the send. Without a send time, the run's start bounds it.
-export function unrecorded<T extends {text:string;sentAt?:string;claudeRunPrompt?:boolean}>(turns:any[],messages:T[],runStart:number):T[]{
+export function unrecorded<T extends {text:string;sentAt?:string;claudeRunPrompt?:boolean}>(turns:any[],messages:T[],runStart:number,merged=false):T[]{
  const used=new Set<number>();
  return messages.filter(m=>{
   const text=normalized(m.text),sent=Date.parse(m.sentAt||''),from=Number.isFinite(sent)?sent-SLACK:runStart-1000;
   const i=turns.findIndex((t,j)=>!used.has(j)&&t.role==='user'&&(normalized(t.text)===text||(m.claudeRunPrompt&&normalized(compactFollowup(t.text))===text))&&!(Date.parse(t.ts)<from));
-  if(i<0)return true;used.add(i);return false;
+  if(i>=0){used.add(i);return false}
+  // A message sent after one that was stopped before any reply is recorded as the end of the same turn.
+  return !(merged&&text&&turns.some(t=>t.role==='user'&&String(t.text||'').trimEnd().endsWith('\n\n'+m.text.trim())&&!(Date.parse(t.ts)<from)));
  });
 }
 // One request per draft: a second Enter or click while it is in flight is ignored, and a retry

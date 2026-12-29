@@ -5,7 +5,7 @@ export class ApiError extends Error {
 // none of them: its /api/state rows lack `failed`, and an unknown route answers 404 with an HTML page (the extension
 // bridge marks it code not_json). Such a route is not requested and its feature hides; after a 404 it is tried again
 // after 2 min, then 4, 8, up to 10 min.
-export const OPTIONAL_ROUTES=['/api/notifications','/api/notifications/act','/api/seen','/api/refresh','/api/live/stop_idle','/api/project_workspace','/api/placements','/api/accounts/picker','/api/accounts/login/cancel','/api/accounts/rename','/api/accounts/logout'];
+export const OPTIONAL_ROUTES=['/api/notifications','/api/notifications/act','/api/steps','/api/seen','/api/refresh','/api/live/stop_idle','/api/project_workspace','/api/placements','/api/accounts/picker','/api/accounts/login/cancel','/api/accounts/rename','/api/accounts/logout'];
 const missing=new Map<string,{until:number;wait:number}>();
 let olderServer=false,known:()=>void=()=>{};
 const serverKnown=new Promise<void>(resolve=>{known=resolve;setTimeout(resolve,15000);});
