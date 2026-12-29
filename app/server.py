@@ -1139,6 +1139,14 @@ class Handler(BaseHTTPRequestHandler):
                     cfg["sidebar_list"] = body["sidebar_list"]
                 if body.get("agent_questions") in ("defer", "ask"):
                     cfg["agent_questions"] = body["agent_questions"]
+                defaults = body.get("default_permissions")
+                if isinstance(defaults, dict):
+                    from broker import PERMISSIONS
+                    if any(name not in PERMISSIONS or not isinstance(value, str) or value and value not in PERMISSIONS[name]
+                           for name, value in defaults.items()):
+                        raise ValueError("default_permissions needs a known choice for claude or codex")
+                    old = cfg.get("default_permissions") if isinstance(cfg.get("default_permissions"), dict) else {}
+                    cfg["default_permissions"] = {k: v for k, v in {**old, **defaults}.items() if v}
                 compact = body.get("auto_compact")
                 if isinstance(compact, dict):
                     if not (isinstance(compact.get("enabled", True), bool) and

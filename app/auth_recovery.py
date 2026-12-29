@@ -141,9 +141,14 @@ def recover(obj,body):
         shared_from=account
     local_meta=dict(meta,account_id=selected)
     index={key:local_meta} if key and meta.get('id') else {}
+    # A chat without a run keeps its choice in the client, which sends it.
+    choice=(run or {}).get('permissions_choice') or body.get('permissions') or ''
+    if choice not in broker.PERMISSIONS[provider]:choice=''
+    if target!=provider:choice=broker.PERMISSIONS_HANDOFF.get(choice,'')
     payload={'key':key if index else '', 'message':message,'provider':target,
              'model':(run or {}).get('model','') if action!='handoff' else '',
              'effort':(run or {}).get('effort','') if action!='handoff' else '',
+             'permissions':choice,
              'account':selected if action!='handoff' else body.get('account_id',''),
              'host_id':meta.get('host_id') or meta.get('node') or 'mac',
              'new':{'cwd':meta.get('cwd'),'tool':target},'handoff':action=='handoff',

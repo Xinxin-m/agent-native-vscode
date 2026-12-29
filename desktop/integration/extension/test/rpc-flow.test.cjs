@@ -67,6 +67,8 @@ test('a chat pane receives only its own chat and unchanged when nothing it shows
  const pane=flow.scopeState(state,['a']);assert.deepEqual(pane.chats,[{key:'a',title:'A'}]);assert.deepEqual(pane.views,{a:{last:'t'}});assert.equal(pane.projects,undefined);
  assert.equal(flow.scopeState({...state,revision:'r2',chats:[state.chats[0],{key:'b',title:'B2'}]},['a'],pane.revision).unchanged,true);
  assert.notEqual(flow.scopeState({...state,chats:[{key:'a',title:'A2'}]},['a'],pane.revision).unchanged,true);
+ const settings=flow.scopeState({...state,config:{default_permissions:{claude:'auto'},data_dir:'/private'}},['a'],pane.revision);
+ assert.deepEqual(settings.config,{default_permissions:{claude:'auto'},workspace_rules:undefined},'the permission menu shows the default from Settings');assert.notEqual(settings.unchanged,true);
 });
 
 test('state deltas merge rows and metadata, recover an invalid base without losing the prior list',async()=>{

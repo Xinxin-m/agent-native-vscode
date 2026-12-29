@@ -50,6 +50,20 @@ CAPABILITIES = {
                'protocol': 'claude-stream', 'native_resume': True, 'handoff': True, 'compact': True, 'remote_control': True,
                'limitations': ['A message sent during a turn is read at the next tool step, or after the reply when no tool step remains. Session-wide permission amendments and external elicitation dialogs are not yet exposed.']},
 }
+# What a chat's permission choice means to its provider. A chat without one keeps the
+# provider's own mode, and the approval switch in Settings answers its requests.
+PERMISSIONS = {
+    # Claude permission modes. Library itself answers every request under 'full'.
+    'claude': {'ask': 'default', 'edits': 'acceptEdits', 'auto': 'auto', 'plan': 'plan', 'full': 'default'},
+    # Codex permission profile, approval policy and reviewer: the choices of its own /permissions menu.
+    'codex': {'ask': (':workspace', 'on-request', 'user'), 'auto': (':workspace', 'on-request', 'auto_review'),
+              'full': (':danger-full-access', 'never', 'user'), 'read': (':read-only', 'on-request', 'user')},
+}
+# What a chat's own choice becomes when it continues with the other provider: never looser. Full access is
+# not carried over; the other provider's default applies.
+PERMISSIONS_HANDOFF = {'ask': 'ask', 'edits': 'ask', 'auto': 'auto', 'plan': 'read', 'read': 'plan'}
+for _provider, _choices in PERMISSIONS.items():
+    CAPABILITIES[_provider]['permissions'] = list(_choices)
 # After a turn, background work and this grace period keep the provider alive
 # so a quick follow-up reaches the same process. Never an elapsed-time kill.
 IDLE_GRACE = 10
@@ -706,6 +720,11 @@ def prepare_run(body, index, chat_loader, evidence_loader=None, clean_handoff=Fa
             'model': str(body.get('model') or ''), 'effort': str(body.get('effort') or ''),
             'account_id': account, 'attachments': list(body.get('attachments') or []),
             'request_id': str(body.get('request_id') or '')[:200], 'handoff': handoff}
+    permissions = str(body.get('permissions') or '')
+    if permissions:
+        if permissions not in PERMISSIONS[provider]:
+            raise ValueError('unknown permissions for ' + provider)
+        spec['permissions'] = permissions
     spec['conversation_key'] = (meta or {}).get('conversation_key') or str(body.get('conversation_key') or key)
     if handoff and body.get('through_turn') is not None:
         spec['conversation_key'] = ''  # An explicit fork owns a new conversation.
@@ -900,6 +919,8 @@ class Broker:
                 return
             self.store.muted.discard(rid)
             self.store.emit(rid, 'reattached', {'offset': ctrl['proc'].offset})
+            if 'claude_info' in ctrl and not ctrl.get('initialized') and ctrl['proc'].poll() is None:
+                self._claude_start_permissions(run, ctrl)
             qkey = run.get('conversation_key') or run.get('key')
             seen = ctrl.pop('replayed_texts', set())
             for item in self._queue_items(qkey) if qkey else []:
@@ -1031,7 +1052,7 @@ class Broker:
             try:
                 launch = self._launch(spec)  # validation before a run can be accepted
             except host_connector.AmbiguousSessionAccount as error:
-                return self._account_choice_run(spec, error)
+                return self._account_choice_run(dict(spec, **self._start_permissions(spec)), error)
             self._reject_live_resume(spec, launch)
             if launch.get('host_label'):
                 spec['host_label'] = launch['host_label']
@@ -1045,6 +1066,7 @@ class Broker:
                 spec['account_pool'] = launch['account_pool']
             spec['cwd'] = launch.get('execution_cwd') or spec['cwd']
             spec['host_id'] = launch.get('host_id') or spec['host_id']
+            spec.update(self._start_permissions(spec))
             self._check_recovery(spec)
             identity = '|'.join(str(spec.get(k) or '') for k in ('host_id', 'provider', 'session_id'))
             if not spec.get('session_id'):
@@ -1217,6 +1239,9 @@ class Broker:
             ctrl = self.active.get(rid)
         if body.get('action') == 'answer' and (not ctrl or run['status'] in TERMINAL):
             raise RequestResolved(str(body.get('request_id') or ''))
+        if body.get('action') == 'permissions' and (not ctrl or run['status'] in TERMINAL):
+            value = self._permission_value(run, body)  # nothing runs: the chat's next message carries it, from any client
+            return {'ok': True, 'run': self.store.update(rid, permissions_choice=value, permissions=run.get('permissions') or '')}
         if not ctrl and body.get('action') == 'interrupt' and run.get('recovery_blocked'):
             return self._stop_orphan(run)
         if not ctrl or run['status'] in TERMINAL:
@@ -1256,6 +1281,8 @@ class Broker:
             self.store.update(rid, remote_control={'status': 'disconnecting'})
             self._send(ctrl, {'type': 'control_request', 'request_id': 'remote-off',
                              'request': {'subtype': 'remote_control', 'enabled': False}})
+        elif action == 'permissions':
+            self._change_permissions(rid, run, ctrl, self._permission_value(run, body))
         elif action == 'message':
             if run.get('operation') != 'remote_control' or ctrl['protocol'] != 'claude-stream':
                 raise ValueError('Messages require a persistent Claude session')
@@ -1732,6 +1759,8 @@ class Broker:
                                                 tokens=sum(int(u.get(k) or 0) for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')))
                     if run['provider'] == 'claude' and ev.get('type') == 'system' and ev.get('model'):
                         self.store.update(rid, effective_model=ev['model'], permission_mode=ev.get('permissionMode'))
+                    if run['provider'] == 'claude' and ev.get('type') == 'system' and ev.get('permissionMode'):
+                        self._claude_mode(rid, run, ctrl, ev['permissionMode'])
                     parser = stream._parse_codex if run['provider'] == 'codex' else stream._parse_claude
                     if run['provider'] == 'claude' and ev.get('type') == 'result':
                         st.error = None  # each turn reports its own outcome
@@ -2010,10 +2039,14 @@ class Broker:
             result = ev.get('result') or {}
             allowed = {row.get('id') for row in result.get('data') or []
                        if isinstance(row, dict) and row.get('allowed') is True}
+            ctrl['codex_profiles'] = allowed
+            chosen = self._permissions(run, ctrl)
             profile = next((name for name in (':danger-full-access', ':workspace', ':read-only')
                             if name in allowed), None)
             params = {'cwd': run['cwd']}
-            if profile:
+            if chosen:
+                params.update(self._codex_permissions(ctrl, chosen))
+            elif profile:
                 params['permissions'] = profile
             if run.get('model'):
                 params['model'] = run['model']
@@ -2064,6 +2097,8 @@ class Broker:
             if ctrl.get('goal_revision', 0) == revision:
                 self._codex_goal(rid, ctrl, goal)
             self._codex_begin(run, ctrl, st.sid)
+        elif str(ev.get('id') or '').startswith('permissions-') and 'method' not in ev:
+            self._codex_permissions_answer(rid, ctrl, ev)
         elif 'error' in ev and 'id' in ev:
             pending = ctrl.setdefault('pending_rpc', {}).pop(str(ev['id']), {})
             message = (ev['error'] or {}).get('message') or 'app-server request failed'
@@ -2120,7 +2155,7 @@ class Broker:
                     self._send(ctrl, {'id': ev['id'], 'result': {'decision': 'decline'}})
                     self.store.emit(rid, 'approval_routed', {'request_id': request, 'method': method, 'provider': 'codex',
                                                              'summary': answer[1][:200]})
-                elif kind == 'approval' and acceptable and policy['auto_approve_tools'] and answer and answer[0] == 'allow':
+                elif kind == 'approval' and acceptable and self._approves(run, ctrl, policy, request) and answer and answer[0] == 'allow':
                     self._send(ctrl, {'id': ev['id'], 'result': {'decision': 'accept'}})
                     self.store.emit(rid, 'approval_auto_accepted', {'request_id': request, 'method': method, 'provider': 'codex',
                                                                     'summary': self._summary(params.get('command') or params.get('reason') or params)})
@@ -2482,6 +2517,191 @@ class Broker:
             self.store.update(rid, status='running', message=text, text='')
             self.store.emit(rid, 'remote_turn_start', {'message': text, 'source': 'claude'})
 
+    # ------------------------------------------------------------ permissions
+    # A run records `permissions`, the rules in force, and `permissions_choice`, what the user chose for
+    # the chat ('' follows Settings). They differ while a model has no Auto, for example.
+    def _start_permissions(self, spec):
+        """The rules a new run starts with. A client that sends no choice gets the chat's earlier one."""
+        choice = spec.get('permissions_choice', spec.get('permissions'))
+        if choice is None and spec.get('key'):
+            choice = next((r.get('permissions_choice') for r in self.store.list(key=spec['key'])
+                           if r.get('key') == spec['key'] and r.get('provider') == spec['provider']), '')
+        default = self.policy(spec['cwd'])['permissions'].get(spec['provider'])
+        rules = spec.get('permissions') or choice or default or ''
+        return {'permissions': rules, 'permissions_choice': choice or '', 'permissions_start': rules}
+
+    @staticmethod
+    def _permissions(run, ctrl):
+        """The rules in force now; the control record follows changes made while the run is active."""
+        return ctrl['permissions'] if 'permissions' in ctrl else run.get('permissions') or ''
+
+    def _journaled(self, run, ctrl, name):
+        """While a restart replays a provider's output: the requests this journal event names, else nothing."""
+        if not ctrl.get('replaying'):
+            return ()
+        if 'journaled' not in ctrl:
+            ctrl['journaled'] = {}
+            for event in self.store.events(run['id']):
+                if event['event'] in ('approval_auto_accepted', 'request_resolved'):
+                    ctrl['journaled'].setdefault(event['event'], set()).add(str(event['data'].get('request_id')))
+        return ctrl['journaled'].get(name, ())
+
+    def _approves(self, run, ctrl, policy, request):
+        """Whether Library answers an approval request itself. A chat's rules win over the switch in Settings."""
+        if ctrl.get('replaying'):  # as it was decided then
+            return request in self._journaled(run, ctrl, 'approval_auto_accepted')
+        rules = self._permissions(run, ctrl)
+        return rules == 'full' if rules else policy['auto_approve_tools']
+
+    def _set_permissions(self, rid, ctrl, value, message='', **record):
+        ctrl['permissions'] = value
+        run = self.store.update(rid, permissions=value, **record)
+        self.store.emit(rid, 'permissions', {'permissions': value, 'permissions_choice': run.get('permissions_choice') or '',
+                                             'message': message})
+
+    @staticmethod
+    def _permission_value(run, body):
+        value = str(body.get('value') or '')
+        if value not in PERMISSIONS[run['provider']]:
+            raise ValueError('unknown permissions for ' + run['provider'])
+        return value
+
+    def _change_permissions(self, rid, run, ctrl, value):
+        if ctrl.get('replaying'):
+            raise ValueError('Library is still catching up after a restart. Try again in a moment.')
+        record = {'permissions_choice': value}
+        if ctrl['protocol'] == 'claude-stream':
+            if not ctrl.get('initialized'):
+                raise ValueError('Claude is still starting. Try again in a moment.')
+            self._claude_permissions(ctrl, value)
+        else:
+            if not ctrl.get('begun'):
+                raise ValueError('Codex is still starting. Try again in a moment.')
+            if run.get('permissions_previous'):
+                raise ValueError('Codex is still applying the last choice. Try again in a moment.')
+            self._send(ctrl, {'id': 'permissions-' + uuid.uuid4().hex, 'method': 'thread/settings/update',
+                              'params': dict(self._codex_permissions(ctrl, value), threadId=run['session_id'])})
+            record['permissions_previous'] = {'permissions': self._permissions(run, ctrl),
+                                              'permissions_choice': run.get('permissions_choice') or ''}
+        self._set_permissions(rid, ctrl, value, **record)
+
+    @staticmethod
+    def _codex_permissions(ctrl, value):
+        profile, policy, reviewer = PERMISSIONS['codex'][value]
+        if profile not in ctrl.get('codex_profiles', ()):
+            raise ValueError('Codex does not allow this permission choice here. Choose another one, or update Codex.')
+        return {'permissions': profile, 'approvalPolicy': policy, 'approvalsReviewer': reviewer}
+
+    def _codex_permissions_answer(self, rid, ctrl, ev):
+        previous = self.store.get(rid).get('permissions_previous')
+        if ctrl.get('replaying') or not previous:
+            return
+        if 'error' in ev:
+            message = 'Permissions did not change: ' + str((ev['error'] or {}).get('message') or 'Codex refused')
+            self._set_permissions(rid, ctrl, previous['permissions'], message, permissions_previous=None,
+                                  permissions_choice=previous['permissions_choice'])
+        else:
+            self.store.update(rid, permissions_previous=None)
+
+    def _claude_permissions(self, ctrl, value, request=''):
+        request = request or 'permissions-' + uuid.uuid4().hex
+        ctrl.setdefault('permission_requests', {})[request] = value
+        self._send(ctrl, {'type': 'control_request', 'request_id': request,
+                         'request': {'subtype': 'set_permission_mode', 'mode': PERMISSIONS['claude'].get(value, 'default')}})
+
+    def _claude_start_permissions(self, run, ctrl):
+        """Set the rules before the first message. Counted ids stay recognizable when a restart replays the answers."""
+        ctrl['permission_tries'] = ctrl.get('permission_tries', 0) + 1
+        self._claude_permissions(ctrl, self._permissions(run, ctrl), f"permissions-start-{ctrl['permission_tries']}")
+
+    def _claude_permissions_answer(self, rid, run, ctrl, request, response):
+        value = ctrl.get('permission_requests', {}).pop(request, None)
+        start = request.startswith('permissions-start-')
+        if start and ctrl.get('initialized'):
+            return
+        if response.get('subtype') == 'success':
+            if start:
+                self._claude_begin(rid, run, ctrl)
+            return
+        if ctrl.get('replaying'):
+            if start:
+                ctrl['permission_tries'] = max(ctrl.get('permission_tries', 0), int(request.rsplit('-', 1)[1]))
+            return  # handled before the restart; an unfinished start asks again once the replay ends
+        error = str(response.get('error') or 'Claude did not accept this permission choice')
+        if start and 'not known yet' in error and ctrl['permission_tries'] < 20:  # Claude is still finding out about Auto
+            timer = threading.Timer(.5, self._retry_start_permissions, (rid, run, ctrl))
+            timer.daemon = True
+            timer.start()
+            return
+        rules = self._permissions(run, ctrl)
+        if value and rules != value:
+            return  # a newer choice is on its way
+        if not value and not start:
+            self._claude_permissions(ctrl, rules)  # sent before a restart, so ask again
+            return
+        if rules == 'ask' or (start and rules == 'plan'):
+            raise ValueError(error)  # never go on under looser rules than chosen
+        self._set_permissions(rid, ctrl, 'ask', 'Claude asks you now: ' + error.split(': ', 1)[-1])
+        if start:
+            self._claude_start_permissions(run, ctrl)
+        else:
+            self._claude_permissions(ctrl, 'ask')
+
+    def _retry_start_permissions(self, rid, run, ctrl):
+        with ctrl['control_lock']:
+            if self.active.get(rid) is not ctrl or ctrl.get('stop') or ctrl.get('initialized'):
+                return
+            try:
+                self._claude_start_permissions(run, ctrl)
+            except (ValueError, OSError):
+                pass  # the process ended; its own exit is reported
+
+    def _after_plan(self, run, ctrl):
+        """The rules that follow once the plan now shown is approved."""
+        rules = self._permissions(run, ctrl)
+        if rules != 'plan':
+            return rules  # Claude planned on its own
+        default = self.policy(run.get('cwd'))['permissions'].get('claude', '')
+        return 'ask' if default == 'plan' else default
+
+    def _claude_mode(self, rid, run, ctrl, mode):
+        """Follow a mode change Claude reports itself, without ever going on under looser rules than chosen."""
+        with ctrl.setdefault('control_lock', threading.RLock()):
+            rules, modes = self._permissions(run, ctrl), PERMISSIONS['claude']
+            if (not rules or ctrl.get('replaying') or not ctrl.get('initialized')
+                    or ctrl.get('permission_requests')):
+                return
+            if mode == modes[rules]:
+                ctrl.pop('claude_planning', None)
+            elif rules == 'plan':
+                # The plan was approved: the chat goes on under its default. Without one that is the mode Claude
+                # started in, not a looser one it had from an earlier choice.
+                after = self._after_plan(run, ctrl)
+                self._set_permissions(rid, ctrl, after, permissions_choice='')
+                if mode != (modes[after] if after else ctrl.get('claude_info', {}).get('current_permission_mode') or 'default'):
+                    self._claude_permissions(ctrl, after)
+            elif mode == 'plan':
+                ctrl['claude_planning'] = True  # on its own; the user's rules hold before and after
+            elif mode == 'default' and not ctrl.pop('claude_planning', False):
+                self._set_permissions(rid, ctrl, 'ask')  # Claude turned Auto off
+            else:
+                self._claude_permissions(ctrl, rules)
+
+    def _claude_begin(self, rid, run, ctrl):
+        """Send the first message, or connect Remote Control, once Claude is ready."""
+        ctrl['initialized'] = True
+        if run.get('operation') == 'remote_control':
+            if ctrl['claude_info'].get('remote_control_available') is False:
+                raise ValueError('Remote Control is unavailable for this Claude account')
+            # The login Claude itself reports, which can differ from the account picked in the composer.
+            login = ctrl['claude_info'].get('account') or {}
+            identity = {'account_id': run.get('account_id') or '', 'email': str(login.get('email') or '')}
+            self.store.update(rid, remote_control={'status': 'connecting'}, remote_identity=identity)
+            self._send(ctrl, {'type': 'control_request', 'request_id': 'remote-on',
+                             'request': {'subtype': 'remote_control', 'enabled': True}})
+        else:
+            self._send(ctrl, self._claude_input(run))
+
     def _claude_control_locked(self, rid, run, ctrl, ev):
         """Claude SDK stdio control messages, verified against SDK 0.3.284.
 
@@ -2495,18 +2715,13 @@ class Broker:
             if request == 'initialize':
                 if response.get('subtype') != 'success':
                     raise ValueError(response.get('error') or 'Claude initialization failed')
-                ctrl['initialized'] = True
-                if run.get('operation') == 'remote_control':
-                    if (response.get('response') or {}).get('remote_control_available') is False:
-                        raise ValueError('Remote Control is unavailable for this Claude account')
-                    # The login Claude itself reports, which can differ from the account picked in the composer.
-                    login = (response.get('response') or {}).get('account') or {}
-                    identity = {'account_id': run.get('account_id') or '', 'email': str(login.get('email') or '')}
-                    self.store.update(rid, remote_control={'status': 'connecting'}, remote_identity=identity)
-                    self._send(ctrl, {'type': 'control_request', 'request_id': 'remote-on',
-                                     'request': {'subtype': 'remote_control', 'enabled': True}})
+                ctrl['claude_info'] = response.get('response') or {}
+                if run.get('permissions_start'):  # the first message waits until Claude confirms the rules
+                    self._claude_start_permissions(run, ctrl)
                 else:
-                    self._send(ctrl, self._claude_input(run))
+                    self._claude_begin(rid, run, ctrl)
+            elif str(request).startswith('permissions-'):
+                self._claude_permissions_answer(rid, run, ctrl, request, response)
             elif request in ('remote-on', 'remote-off'):
                 if response.get('subtype') != 'success':
                     error = response.get('error') or 'Claude Remote Control failed'
@@ -2551,6 +2766,8 @@ class Broker:
         request = ev.get('request') or {}
         request_id = str(ev.get('request_id'))
         if request.get('subtype') == 'can_use_tool':
+            if request_id in self._journaled(run, ctrl, 'request_resolved'):
+                return True  # answered before the server restarted
             tool_name = request.get('tool_name')
             kind = 'question' if tool_name == 'AskUserQuestion' else 'approval'
             policy = self.policy(run.get('cwd'))
@@ -2566,7 +2783,7 @@ class Broker:
                 self.store.emit(rid, 'approval_routed', {'request_id': request_id, 'name': tool_name, 'provider': 'claude',
                                                          'summary': self._summary(request.get('input'))})
                 return True
-            if kind == 'approval' and tool_name and policy['auto_approve_tools'] and answer and answer[0] == 'allow':
+            if kind == 'approval' and tool_name and self._approves(run, ctrl, policy, request_id) and answer and answer[0] == 'allow':
                 self._send(ctrl, {'type': 'control_response', 'response': {
                     'subtype': 'success', 'request_id': ev['request_id'],
                     'response': {'behavior': 'allow', 'updatedInput': request.get('input') or {}}}})
@@ -2585,6 +2802,8 @@ class Broker:
                            availableDecisions=['accept', 'decline', 'cancel'], human_required=True)
             if kind == 'question':
                 payload['questions'] = questions
+            if tool_name == 'ExitPlanMode':
+                payload['continues_with'] = self._after_plan(run, ctrl)
             self.store.emit(rid, kind, payload)
             self._human_required(rid, run, request_id, kind, 'questions_set_to_ask' if kind == 'question' else 'auto_approve_off',
                                  tool_name, questions)
@@ -2607,10 +2826,16 @@ class Broker:
                   'auto_compact': compact.get('enabled', True) is not False,
                   'auto_compact_threshold': float(compact.get('threshold') or 0.5),
                   'auto_compact_idle_minutes': float(compact.get('idle_minutes') or 0)}
+        defaults = cfg.get('default_permissions') if isinstance(cfg.get('default_permissions'), dict) else {}
+        result['permissions'] = {name: value for name, value in defaults.items()
+                                 if isinstance(value, str) and value in PERMISSIONS.get(name, ())}
         cwd, best = str(cwd or ''), -1
+        inside = lambda path: bool(path) and (cwd == path or cwd.startswith(path + '/'))
         for rule in cfg.get('workspace_rules') or []:
             path = str((rule or {}).get('path') or '').rstrip('/')
-            if path and (cwd == path or cwd.startswith(path + '/')) and len(path) > best:
+            if inside(path) and isinstance(rule.get('auto_approve_tools'), bool):
+                result['permissions'] = {}  # the folder's own approval rule wins over the default choice
+            if inside(path) and len(path) > best:
                 best = len(path)
                 for name in ('auto_approve_tools', 'auto_compact'):
                     if isinstance(rule.get(name), bool):
@@ -3272,6 +3497,6 @@ ROUTES = {
     ('POST', '/api/run/control'): control_run,
     ('POST', '/api/attachments'): upload,
     ('GET', '/api/attachment'): attachment_content,
-    ('GET', '/api/capabilities'): lambda req, query, body: {'ok': True, 'providers': CAPABILITIES, 'settings': ['auto_approve_tools', 'attention_sound', 'agent_questions', 'auto_compact']},
+    ('GET', '/api/capabilities'): lambda req, query, body: {'ok': True, 'providers': CAPABILITIES, 'settings': ['auto_approve_tools', 'default_permissions', 'attention_sound', 'agent_questions', 'auto_compact']},
 }
 BACKGROUND = [(lambda: instance().idle_compactions(), 60)]

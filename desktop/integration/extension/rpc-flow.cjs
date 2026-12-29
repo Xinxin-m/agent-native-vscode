@@ -74,12 +74,12 @@ function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
  };
 }
 // What one webview receives of the chat list. A chat pane (keys given) gets only
-// its own chat rows, their read marks and the model options; other views get
+// its own chat rows, their read marks, the model options and the permission settings; other views get
 // the whole list. A view that already holds this revision gets {unchanged}.
 function scopeState(state,keys,since){
  if(!Array.isArray(keys))return since&&since===state.revision?{unchanged:true,revision:state.revision}:state;
  const wanted=new Set(keys.filter(k=>typeof k==='string'&&k));
- const scoped={chats:(state.chats||[]).filter(c=>wanted.has(c.key)),views:Object.fromEntries(Object.entries(state.views||{}).filter(([k])=>wanted.has(k))),compose_options:state.compose_options};
+ const scoped={chats:(state.chats||[]).filter(c=>wanted.has(c.key)),views:Object.fromEntries(Object.entries(state.views||{}).filter(([k])=>wanted.has(k))),compose_options:state.compose_options,config:{default_permissions:state.config?.default_permissions,workspace_rules:state.config?.workspace_rules}};
  const revision='chat:'+require('node:crypto').createHash('sha1').update(JSON.stringify(scoped)).digest('hex').slice(0,16);
  return since===revision?{unchanged:true,revision}:{...scoped,revision};
 }
