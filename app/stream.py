@@ -185,8 +185,8 @@ def _already_has(turns, message, reply):
     return False
 
 
-def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_asst):
-    turns = [{"role": "user", "text": message, "ts": t_user},
+def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_asst, attachments=None):
+    turns = [{"role": "user", "text": message, "ts": t_user, **({"attachments": attachments} if attachments else {})},
              {"role": "assistant", "text": reply, "ts": t_asst}]
     with LOCK:
         os.makedirs(CHATS, exist_ok=True)

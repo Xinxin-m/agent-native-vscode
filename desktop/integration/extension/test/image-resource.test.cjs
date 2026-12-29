@@ -7,6 +7,7 @@ test('native images preserve bytes and reject non-image or non-allowlisted route
  try{
   assert.equal(await imageResource(base,'/api/attachment?id=good'),'data:image/png;base64,iVBORw==');
   assert.equal(await imageResource(base,'/api/files/content?file_id=good'),'data:image/png;base64,iVBORw==');
+  assert.equal(await imageResource(base,'/api/chat/image?key=claude-x&id=good&n=0'),'data:image/png;base64,iVBORw==');
   await assert.rejects(imageResource(base,'/api/attachment?id=bad'),/unavailable/);
   await assert.rejects(imageResource(base,'/api/accounts'),/Unsupported image route/);
   await assert.rejects(imageResource(base,'//example.test/api/attachment'),/Unsupported image route/);

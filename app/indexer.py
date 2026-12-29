@@ -35,10 +35,11 @@ from pathlib import Path
 # 3: node, model_main, models, usage, usage_days (dashboard v2).
 # 10: resume (context size, cache TTL, last model and effort for the resume line).
 import auth_failure
+import chat_images
 
 # 11: preserve published Codex reasoning summaries when replaying transcript history.
 # 12: retain the first meaningful task for a chat that begins with setup or a greeting.
-META_V = 13
+META_V = 14
 LINEAGE_FIELDS = ('agent_id', 'parent_agent_id', 'parent_session_id', 'parent_key',
                   'root_key', 'root_session_id', 'is_child', 'agent_label',
                   'agent_path', 'spawned_children', 'lineage_source',
@@ -303,6 +304,7 @@ def parse_claude(path):
     from task_capture import Capture
     capture = Capture()
     turns, files, title = [], {}, ""
+    seen_images = {}
     cwd = branch = ""
     ts_first = ts_last = ""
     status = "complete"
@@ -397,25 +399,29 @@ def parse_claude(path):
                 and queued.get("commandMode", "prompt") == "prompt" \
                 and (queued.get("origin") or {}).get("kind", "human") == "human":
             txt = clean_user_text(text_blocks(queued.get("prompt")))
-            if txt:
-                turns.append({"role": "user", "text": txt, "ts": tsv or "", "steer": True})
+            images = chat_images.references(d, seen_images)
+            if txt or images:
+                turns.append({"role": "user", "text": txt, "ts": tsv or "", "steer": True,
+                              **({"attachments": images} if images else {})})
                 status = "working"
                 attention_required = False
             continue
         if t == "user":
             msg = d.get("message") or {}
             content = msg.get("content")
+            if d.get("isMeta") or d.get("isCompactSummary"):
+                continue
+            images = chat_images.references(d, seen_images)
             # skip pure tool_result lines
-            if isinstance(content, list) and all(
+            if not images and isinstance(content, list) and all(
                 isinstance(b, dict) and b.get("type") != "text" for b in content
             ):
                 continue
-            if d.get("isMeta") or d.get("isCompactSummary"):
-                continue
             txt = clean_user_text(text_blocks(content))
-            if not txt:
+            if not txt and not images:
                 continue
-            turns.append({"role": "user", "text": txt, "ts": tsv or ""})
+            turns.append({"role": "user", "text": txt, "ts": tsv or "",
+                          **({"attachments": images} if images else {})})
             status = "working"
             attention_required = False
         elif t == "assistant":
@@ -533,6 +539,7 @@ def parse_codex_file(path):
         fh = open(path, errors="ignore")
     except OSError:
         return None
+    seen_images = {}
     raw_items = []  # (kind, role, text, ts) fallback from response_item
     for line in fh:
         line = line.strip()
@@ -610,9 +617,13 @@ def parse_codex_file(path):
             status = "complete"
         elif t == "event_msg" and pt == "user_message":
             msg = (p.get("message") or "").strip()
-            if msg and not msg.startswith(CODEX_SKIP_PREFIX):
+            # The message item with the image data comes just before this event.
+            images = next((item[5] for item in reversed(raw_items) if item[0] == "user"), []) \
+                if p.get("images") or p.get("local_images") else []
+            if (msg or images) and not msg.startswith(CODEX_SKIP_PREFIX):
                 saw_event_user = True
-                turns.append({"role": "user", "text": msg, "ts": tsv or ""})
+                turns.append({"role": "user", "text": msg, "ts": tsv or "",
+                              **({"attachments": images} if images else {})})
                 status = "working"
                 attention_required = False
         elif t == "event_msg" and pt == "agent_message":
@@ -632,13 +643,15 @@ def parse_codex_file(path):
         elif t == "response_item" and pt == "message":
             role = p.get("role")
             txt = ""
+            images = chat_images.references(d, seen_images)
             for b in p.get("content") or []:
-                if isinstance(b, dict) and b.get("type") in ("input_text", "output_text"):
+                if isinstance(b, dict) and b.get("type") in ("input_text", "output_text") \
+                        and not (images and chat_images.CODEX_IMAGE_TAG.fullmatch(b.get("text", ""))):
                     txt += b.get("text", "")
             txt = txt.strip()
-            if role in ("user", "assistant") and txt and not txt.startswith(CODEX_SKIP_PREFIX):
+            if role in ("user", "assistant") and (txt or images) and not txt.startswith(CODEX_SKIP_PREFIX):
                 turn_id = (p.get("internal_chat_message_metadata_passthrough") or {}).get("turn_id")
-                raw_items.append((role, txt, tsv or "", p.get("channel") or p.get("phase"), turn_id))
+                raw_items.append((role, txt, tsv or "", p.get("channel") or p.get("phase"), turn_id, images))
         elif t == "response_item" and pt in ("function_call", "custom_tool_call"):
             name = str(p.get("name") or "").lower()
             if name in ("request_user_input", "askuserquestion"):
@@ -663,10 +676,10 @@ def parse_codex_file(path):
         # A live session can have a user event before its first agent event.
         # Preserve available event roles and fall back only for the missing role.
         user_turn_ids = set()
-        for r, tx, ts, channel, turn_id in raw_items:
+        for r, tx, ts, channel, turn_id, images in raw_items:
             if (r == 'user' and saw_event_user) or (r == 'assistant' and saw_event_agent):
                 continue
-            turn = {"role": r, "text": tx, "ts": ts}
+            turn = {"role": r, "text": tx, "ts": ts, **({"attachments": images} if images else {})}
             if channel:
                 turn["channel"] = channel
             # A second user message in the same native turn is a steer.
@@ -731,7 +744,8 @@ def parse_codex_group(sid, paths, thread_names):
                 usage_events.append(event)
         cwd = cwd or p_cwd
         for t in p_turns:
-            if turns and turns[-1]["role"] == t["role"] and turns[-1]["text"] == t["text"]:
+            if turns and turns[-1]["role"] == t["role"] and turns[-1]["text"] == t["text"] \
+                    and turns[-1].get("attachments") == t.get("attachments"):
                 continue  # continuation files sometimes replay the last exchange
             turns.append(t)
         for fp, c in p_files.items():
@@ -759,6 +773,8 @@ def merge_consecutive(turns):
         # A message sent while the agent worked is its own turn, never part of the one before.
         if out and out[-1]["role"] == t["role"] and out[-1].get("channel") == t.get("channel") and not t.get("steer"):
             out[-1]["text"] = (out[-1]["text"] + "\n\n" + t["text"]).strip()
+            if t.get("attachments"):
+                out[-1]["attachments"] = [*(out[-1].get("attachments") or []), *t["attachments"]]
             # a merged turn is only an error turn if every part was one, so a
             # real answer followed by a 529 retry still counts as an answer
             if t.get("ts") and not t.get("error"):
@@ -827,7 +843,7 @@ def meta_of(chat, source_signature=None):
     from enrich import deterministic_title
     task = next((title for t in chat["turns"] if t["role"] == "user" and
                  not t.get("internal_handoff_seed") and (title := deterministic_title(t["text"]))), "")
-    first_user = next((t["text"] for t in chat["turns"] if t["role"] == "user"), "")
+    first_user = next((t["text"] for t in chat["turns"] if t["role"] == "user" and t["text"]), "")
     return {
         "key": chat["key"], "source": chat["source"], "id": chat["id"],
         "file": chat["file"], "files_all": chat["files_all"],

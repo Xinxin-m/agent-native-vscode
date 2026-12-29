@@ -281,6 +281,18 @@ time.sleep(3)
         self.assertEqual(self.store.get(rid)['status'], 'completed', self.store.get(rid).get('error'))
 
 
+class QueueFileTests(Base):
+    def test_a_queued_message_names_its_files_for_clients_that_did_not_send_it(self):
+        rid, ctrl = self.start(CLAUDE, "send({'type':'assistant','session_id':'s','message':{'content':[]}})\nwait()\nsend({'type':'result','session_id':'s','result':'first'})\nfor line in sys.stdin: pass\n")
+        shot = self.store.attach('Shot.png', 'image/png', 'iVBORw==')
+        item = self.enqueue('', attachments=[shot['id']])['item']
+        self.assertEqual(item['files'], [{'id': shot['id'], 'name': 'Shot.png', 'mime': 'image/png'}])
+        self.assertEqual(self.controller.queue_view('chat-1')['items'][0]['files'], item['files'])
+        edited = self.controller.queue_action({'action': 'edit', 'key': 'chat-1', 'item_id': item['id'], 'message': 'no file', 'attachments': []})
+        self.assertEqual(edited['queue']['items'][0]['files'], [])
+        self.go.touch()
+
+
 class DecisionTests(Base):
     def claude(self, rid, ctrl, request_id, tool, data):
         self.controller._claude_control(rid, self.store.get(rid), ctrl, {'type': 'control_request', 'request_id': request_id,

@@ -2803,6 +2803,10 @@ class Broker:
     def _queue_path(self, qkey):
         return self.store.root / 'queues' / (hashlib.sha256(qkey.encode()).hexdigest()[:40] + '.json')
 
+    def _queue_files(self, attachments):
+        """What a client needs to show a queued message's files, also after a reload."""
+        return [{k: item[k] for k in ('id', 'name', 'mime')} for item in map(self.store.attachment, attachments)]
+
     def _queue_items(self, qkey):
         return stream._jload(str(self._queue_path(qkey)), {}).get('items') or []
 
@@ -2926,11 +2930,10 @@ class Broker:
                         raise QueueError('no_active_run', 'No agent is running in this conversation. Send the message normally; your draft is kept.')
                     text = str(body.get('message') or '').strip()
                     attachments = [str(a) for a in body.get('attachments') or []]
-                    for aid in attachments:
-                        self.store.attachment(aid)
+                    files = self._queue_files(attachments)
                     if not text and not attachments:
                         raise ValueError('empty message')
-                    item = {'id': 'q_' + uuid.uuid4().hex, 'key': key, 'text': text, 'attachments': attachments,
+                    item = {'id': 'q_' + uuid.uuid4().hex, 'key': key, 'text': text, 'attachments': attachments, 'files': files,
                             'state': 'queued', 'version': 1, 'created_at': now(), 'updated_at': now(),
                             'client_id': str(body.get('client_id') or '')[:200], 'request_id': request_id,
                             'run_id': None, 'error': None}
@@ -2950,7 +2953,7 @@ class Broker:
                         attachments = [str(a) for a in body['attachments']] if isinstance(body.get('attachments'), list) else item.get('attachments') or []
                         if not text and not attachments:
                             raise ValueError('empty message')
-                        item.update(text=text, attachments=attachments, state='queued', error=None)
+                        item.update(text=text, attachments=attachments, files=self._queue_files(attachments), state='queued', error=None)
                     elif action == 'cancel':
                         item['state'] = 'cancelled'
                     elif action == 'move':
@@ -2984,7 +2987,8 @@ class Broker:
         else:
             path = stream._codex_rollout(launch.get('env') or {}, st.sid)
         stream._persist(run['key'], run['provider'], st.sid, run['cwd'], path,
-                        run['message'], run['text'], not bool(run.get('original_key')), run['created_at'], now())
+                        run['message'], run['text'], not bool(run.get('original_key')), run['created_at'], now(),
+                        [{k: a[k] for k in ('id', 'name', 'mime', 'path') if k in a} for a in run.get('attachment_records') or []])
         native_chat = None
         if run['provider'] == 'claude' and (run.get('quota_failover') or run.get('quota_failover_from')) and path and Path(path).is_file():
             import indexer

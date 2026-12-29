@@ -1,7 +1,7 @@
 import {useEffect,useState,type ImgHTMLAttributes} from 'react';
 export async function imageSource(path:string):Promise<string>{
  const rpc=(window as any).libraryRpc;
- return rpc&&/^\/api\/(attachment|files\/content)\?/.test(path)?rpc('imageResource',{path}):path;
+ return rpc&&/^\/api\/(attachment|files\/content|chat\/image)\?/.test(path)?rpc('imageResource',{path}):path;
 }
 export function ResourceImage({src,alt,...props}:ImgHTMLAttributes<HTMLImageElement>){
  const [resolved,setResolved]=useState<string>(),[error,setError]=useState(false);
