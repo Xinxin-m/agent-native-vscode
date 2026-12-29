@@ -42,7 +42,7 @@ export function submittedMessages(turns:any[],sent:any[],run:any,events:any[]=[]
  // broker records only the follow-up prompt.
  const claudeRunPrompt=run?.provider==='claude';
  if(run?.message&&!run?.quota_failover_from&&!['compact','remote_control'].includes(run.operation)&&!messages.some(s=>s.operation!=='steer'&&normalized(claudeRunPrompt?compactFollowup(s.text):s.text)===normalized(run.message)))messages.unshift({text:run.message,runId:run.id,ts:run.created_at,claudeRunPrompt});
- return unrecorded(turns,messages,Date.parse(run?.created_at||''));
+ return unrecorded(turns,messages,Date.parse(run?.created_at||''),claudeRunPrompt);
 }
 export function nativeRunError(error:any){
  const raw=typeof error==='string'?error:JSON.stringify(error);

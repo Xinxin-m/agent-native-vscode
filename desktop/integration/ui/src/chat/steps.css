@@ -1,0 +1,42 @@
+.chat-steps{margin:10px 0;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.chat-turn .chat-steps:first-child{margin-top:2px}
+.chat-step>button{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.chat-step>button:hover,.chat-step>button[aria-expanded=true]{color:var(--ink)}
+.chat-step>button>svg{flex:none;opacity:.6;transition:transform .12s}
+.chat-step>button[aria-expanded=true]>svg{transform:rotate(90deg)}
+.chat-step-label{min-width:0;overflow-wrap:anywhere}
+.chat-step-label small{margin-left:7px;font-size:11px;opacity:.75;font-variant-numeric:tabular-nums}
+.chat-step-label em{font-style:normal;color:var(--danger,#b5473a)}
+/* The running step: light passes over the words, as in the Claude app. */
+.chat-step.is-running>button>.chat-step-label{color:transparent;background:linear-gradient(90deg,var(--muted) 35%,var(--ink) 50%,var(--muted) 65%) 0 0/250% 100%;background-clip:text;-webkit-background-clip:text;animation:chat-step-sweep 2s linear infinite}
+@keyframes chat-step-sweep{from{background-position:125% 0}to{background-position:-25% 0}}
+@media(prefers-reduced-motion:reduce){.chat-step.is-running>button>.chat-step-label{animation:none;color:var(--ink);background:none}}
+.chat-step-body{margin:3px 0 6px 2px;padding-left:12px;border-left:1px solid var(--line)}
+.chat-step-detail pre{max-height:260px;margin:4px 0;padding:8px 10px;overflow:auto;border-radius:6px;background:var(--rail);color:var(--ink);font-size:11.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-step-detail pre.is-error{border-left:2px solid var(--danger,#b5473a)}
+.chat-step-note{margin:4px 0;font-size:11.5px}
+.chat-step-thought{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.chat-turn.is-continued .chat-role{display:none}
+.chat-turn+.chat-steps{margin-top:-18px;margin-bottom:28px}
+.chat-plan{max-width:560px;margin:4px 0 16px;padding:11px 14px 10px;border:1px solid var(--line);border-radius:10px;font-size:12.5px;line-height:1.45}
+.chat-plan header{display:flex;justify-content:space-between;margin-bottom:7px;color:var(--ink);font-weight:550}
+.chat-plan header small{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
+.chat-plan ol{margin:0;padding:0;list-style:none}
+.chat-plan li{position:relative;display:flex;gap:9px;padding:3px 0;color:var(--muted)}
+.chat-plan li>i{box-sizing:border-box;display:grid;place-items:center;flex:none;width:15px;height:15px;margin-top:1.5px;border:1.5px solid color-mix(in srgb,var(--muted) 55%,transparent);border-radius:50%}
+.chat-plan li.is-completed>i{border-color:var(--accent);background:var(--accent);color:var(--paper)}
+.chat-plan li.is-in_progress{color:var(--ink);font-weight:500}
+.chat-plan li.is-in_progress>i{border-color:var(--accent)}
+.chat-plan li.is-in_progress>i::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);animation:chat-plan-pulse 1.4s ease-in-out infinite}
+@keyframes chat-plan-pulse{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.chat-plan li.is-in_progress>i::after{animation:none}}
+.chat-plan-more button{padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:11.5px;cursor:pointer}
+.chat-plan-more button:hover{color:var(--ink)}
+.chat-plan .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.chat-background{margin:0 0 10px;padding:0;list-style:none;color:var(--muted);font-size:12px;line-height:1.45}
+.chat-background li{display:flex;align-items:baseline;gap:9px;padding:2px 0 2px 2px}
+.chat-background li>div{min-width:0;overflow-wrap:anywhere}
+.chat-background small{display:block;font-size:11px;opacity:.85}
+.chat-background time{flex:none;font-size:11px;font-variant-numeric:tabular-nums}
+.chat-background-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent);animation:chat-plan-pulse 1.4s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.chat-background-dot{animation:none}}

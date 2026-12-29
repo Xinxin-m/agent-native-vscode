@@ -1,0 +1,151 @@
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {describe,expect,it} from 'vitest';
+import {backgroundLabel,chatRows,claudeStatus,currentFrom,groupLabel,mergeLive,openSteps,runningLabel,savedTurn,turnParts,unrecordedThinking,withLiveTurns,type Step} from './steps';
+import {BackgroundList,PlanCard,StepGroup} from './StepViews';
+
+const step=(id:string,name:string,at=0,more={}):Step=>({id,name,label:'Did '+id,ts:'2026-12-01T10:00:00Z',end:'2026-12-01T10:00:05Z',at,...more});
+const none=new Set<string>();
+describe('steps between messages',()=>{
+ it('places each step where it happened and never cuts a message',()=>{
+  const turn={role:'assistant',text:'First.\n\nSecond.',steps:[step('a','Bash',6),step('b','Read',6),step('c','Bash',15)]};
+  expect(turnParts(turn).map(p=>'text' in p?p.text:p.items.length)).toEqual(['First.',2,'Second.',1]);
+  expect(turnParts({text:'Plain'})).toEqual([{text:'Plain'}]);
+  expect(turnParts({text:'',steps:[step('a','Bash')]})).toHaveLength(1);
+ });
+ it('folds reasoning into the steps around it',()=>{
+  const turns=[{role:'user',text:'Go'},{role:'assistant',channel:'analysis',text:'Hmm',steps:[step('a','Bash',3)]},{role:'assistant',text:'Done.'},{role:'assistant',channel:'analysis',text:'Well'},{role:'assistant',text:'More.'}];
+  const folded=chatRows(turns,'collapsed');
+  expect(folded.map(r=>r.turn.text)).toEqual(['Go','Done.','More.']);
+  expect(folded[0].parts[1]).toEqual({items:[{thought:'Hmm'},{step:turns[1].steps![0]}]});
+  expect(folded.map(r=>Boolean(r.continued))).toEqual([false,false,true]);
+  expect(chatRows(turns,'hidden')[0].parts[1]).toEqual({items:[{step:turns[1].steps![0]}]});
+  expect(chatRows(turns,'hidden')[1].parts).toEqual([{text:'Done.'}]);
+  expect(chatRows(turns,'expanded')).toHaveLength(5);
+  expect(turns[1].steps).toHaveLength(1);
+ });
+ it('shows the live transcript whole and never mixes the archive into it',()=>{
+  const saved=[{role:'user',text:'u1'},{role:'assistant',text:'Done.'}],turns=[{role:'user',text:'u1'},{role:'assistant',text:'Looking.'},{role:'user',text:'u2'},{role:'assistant',text:'x'}];
+  expect(withLiveTurns(saved,{supported:true,turns})).toBe(turns);
+  expect(withLiveTurns(saved,{supported:false})).toBe(saved);
+  expect(withLiveTurns(saved,{supported:true,turns:[]})).toBe(saved);
+  expect(currentFrom([...turns,{role:'user',text:'also',steer:true}])).toBe(2);
+  const next=mergeLive({supported:true,turns},{supported:true,from:2,turns:[{text:'u2'},{text:'xy'},{text:'z'}]});
+  expect(next.turns!.map(t=>t.text)).toEqual(['u1','Looking.','u2','xy','z']);
+  expect(mergeLive({supported:true,turns},{supported:true,from:0,turns:[{text:'new'}]}).turns).toHaveLength(1);
+ });
+ const at=(m:number,sec=0)=>`2026-12-01T10:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}Z`;
+ const user=(text:string,m:number,more={})=>({role:'user',text,ts:at(m),...more}),reply=(text:string,m:number,more={})=>({role:'assistant',text,ts:at(m),...more});
+ it('finds the archive number of a turn for forks and edits',()=>{
+  const saved=[user('Go',0),reply('Done.',1),user('Go',2),reply('Done.',3)];
+  const turns=[user('Go',0),reply('Looking.',0),reply('Hm',0,{channel:'analysis'}),reply('Ran it.\n\nDone.',1),user('Go',2),reply('Done.',3),user('New',4)];
+  expect(turns.map(t=>savedTurn(saved,turns,t))).toEqual([0,-1,-1,1,2,3,-1]);
+  expect(savedTurn(saved,saved,saved[2])).toBe(2);
+ });
+ it('never takes an older turn with the same words for one the archive does not hold',()=>{
+  const saved=[user('Plan',0),reply('Ready.',1),user('continue',2),reply('Done.',3)];
+  const turns=[...saved.map(t=>({...t})),user('Beds',4),reply('Drawn.',5),user('continue',6),reply('Checked.\n\nDone.',7)];
+  expect(turns.map(t=>savedTurn(saved,turns,t))).toEqual([0,1,2,3,-1,-1,-1,-1]);
+  const quick=[...saved.map(t=>({...t})),{...user('continue',2),ts:at(2,40)},reply('Done.',3)];
+  expect(quick.map(t=>savedTurn(saved,quick,t))).toEqual([0,1,2,3,-1,-1]);
+ });
+ it('does not take an older reply of the same request for the newest one',()=>{
+  const saved=[user('Go',0),reply('Done.',1)],steer=user('And beds',2,{steer:true}),hm=reply('Hm',2,{channel:'analysis'});
+  for(const [turns,want] of [
+   [[user('Go',0),reply('Done.',1),steer,reply('Done.',6)],[0,1,-1,-1]],
+   [[user('Go',0),reply('Done.',1),hm,reply('Done.',6)],[0,1,-1,-1]],
+   [[user('Go',0),reply('Done.\n\nAlso fixed X.\n\nDone.',6)],[0,-1]],
+   [[user('Go',0),reply('Done.',1),steer,reply('Fixed X. Done.',6)],[0,1,-1,-1]],
+  ] as any)expect(turns.map((t:any)=>savedTurn(saved,turns,t))).toEqual(want);
+ });
+ it('knows a message the archive keeps as the agent got it',()=>{
+  const saved=[user('Continue work handed off from codex session x.\n<context>\nold\n</context>\n\nCurrent user request:\nMake it shorter',0),reply('Ok.',1),user('Read it\n\nAttached local files (read these paths using file tools):\na.pdf: /tmp/a.pdf\n\nOnly page 2',2)];
+  const turns=[user('Make it shorter',0),reply('Ok.',1),user('Read it\n\nOnly page 2',2)];
+  expect(turns.map(t=>savedTurn(saved,turns,t))).toEqual([0,1,2]);
+ });
+ it('counts only steps of this request and this process as open',()=>{
+  const open=(id:string,ts:string)=>({...step(id,'Bash'),ts,end:undefined});
+  const turns=[{role:'user',text:'a',steps:[open('old','2026-12-01T09:00:00Z')]},{role:'user',text:'b',steps:[open('cut','2026-12-01T09:30:00Z'),open('now','2026-12-01T10:00:00Z')]}];
+  expect(openSteps(turns).map(s=>s.id)).toEqual(['cut','now']);
+  expect(openSteps(turns,Date.parse('2026-12-01T09:59:00Z')).map(s=>s.id)).toEqual(['now']);
+ });
+ it('sums up a group in the words of the Claude app',()=>{
+  expect(groupLabel([step('a','Bash'),step('b','Bash'),step('c','Read')])).toBe('Ran 2 commands, read a file');
+  expect(groupLabel([step('a','Edit',0,{error:true}),step('b','mcp__Claude_Browser__find')],1)).toBe('Made an edit, used the browser · 1 failed · 1 still running');
+  expect(runningLabel([{name:'Read'},{name:'Agent'},{name:'Agent'}])?.label).toBe('Running 2 subagents');
+  expect(backgroundLabel([{id:'1',kind:'command',label:''},{id:'2',kind:'agent',label:''},{id:'3',kind:'agent',label:''}])).toBe('1 background command, 2 subagents running');
+ });
+});
+describe('Claude status line',()=>{
+ const event=(seq:number,name:string,data:any)=>({seq,event:name,data,ts:`2026-12-01T10:00:0${seq}Z`}) as any;
+ const call=event(2,'tool',{id:'t1',name:'Bash',input:{}});
+ it('names the step of a Library run and times it',()=>{
+  expect(claudeStatus({phase:'Running command',running:true,events:[event(1,'start',{}),call]})).toEqual({label:'Running a command',since:Date.parse(call.ts)});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[call,event(3,'tool_result',{tool_use_id:'t1'})]})).toEqual({label:'Thinking',since:Date.parse('2026-12-01T10:00:03Z')});
+  expect(claudeStatus({phase:'Responding',running:true,events:[]})?.label).toBe('Writing');
+ });
+ it('leaves waiting, stalled and failed runs to Library',()=>{
+  for(const phase of ['Waiting for you','Stalled','Failed','Stopped','Queued','Compacting','Stopping'])expect(claudeStatus({phase,running:true,events:[call]})).toBeUndefined();
+ });
+ it('ignores the steps of subagents',()=>{
+  expect(claudeStatus({phase:'Running command',running:true,events:[event(1,'tool',{id:'a',name:'Agent'}),event(2,'tool',{id:'b',name:'Bash',parent_tool_use_id:'a'})]})?.label).toBe('Running a subagent');
+ });
+ it('is finished once Claude reports the end of the turn',()=>{
+  const result=event(3,'provider_event',{event:{type:'result',subtype:'success'}});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[event(1,'delta',{}),result]})).toEqual({label:'Finished',ended:true});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[event(1,'delta',{}),result],live:{supported:true,background:[{id:'b',kind:'command',label:'Building'}]}})?.label).toBe('1 background command running');
+  expect(claudeStatus({phase:'Thinking',running:true,events:[event(1,'delta',{}),result,event(4,'steered',{})]})?.label).toBe('Thinking');
+  expect(claudeStatus({phase:'Thinking',running:true,events:[event(3,'provider_event',{event:{type:'result',subtype:'error_during_execution'}})]})?.label).toBe('Thinking');
+ });
+ it('says what Claude does after background work woke it, timed from then',()=>{
+  const provider=(seq:number,type:string,more={})=>event(seq,'provider_event',{event:{type,...more}});
+  const live={supported:true,background:[{id:'b',kind:'command',label:'Serving'}]},before=[event(1,'tool_result',{tool_use_id:'x'}),provider(2,'result',{subtype:'success'})];
+  const status=(events:any[])=>claudeStatus({phase:'Background task running',running:true,events,live});
+  expect(status(before)?.label).toBe('1 background command running');
+  expect(status([...before,provider(3,'assistant',{parent_tool_use_id:'a'})])?.label).toBe('1 background command running');
+  expect(status([...before,provider(4,'stream_event')])).toEqual({label:'Thinking',since:Date.parse('2026-12-01T10:00:04Z')});
+  expect(status([...before,provider(4,'stream_event'),event(5,'tool',{id:'n',name:'Bash'})])?.label).toBe('Running a command');
+ });
+ it('keeps a failure in sight while background work goes on, and marks waiting as not working',()=>{
+  const live={supported:true,working:false,background:[{id:'b',kind:'command',label:'Serving'}]};
+  for(const phase of ['Failed','Stopped'])expect(claudeStatus({phase,running:false,events:[],live})).toBeUndefined();
+  expect(claudeStatus({phase:'Idle',running:false,events:[],live})?.background).toBe(true);
+  expect(claudeStatus({phase:'Failed',running:false,events:[],live:{...live,working:true,turns:[]}})?.label).toBe('Thinking');
+ });
+ it('reads a chat run elsewhere from its transcript, and says nothing when it is idle',()=>{
+  const turns=[{role:'assistant',text:'x',ts:'2026-12-01T10:00:01Z',steps:[{...step('a','Bash'),end:undefined}]}];
+  expect(claudeStatus({phase:'Idle',running:false,events:[],live:{supported:true,working:false,waiting:true,turns,background:[{id:'b',kind:'command',label:''}]}})).toBeUndefined();
+  expect(claudeStatus({phase:'Idle',running:false,events:[],live:{supported:true,working:true,busy_since:Date.parse('2026-12-01T11:00:00Z'),turns:[{role:'assistant',text:'x',ts:'2026-12-01T10:00:01Z'}]}})).toEqual({label:'Thinking',since:Date.parse('2026-12-01T11:00:00Z')});
+  expect(claudeStatus({phase:'Finished',running:false,events:[],live:{supported:true,working:true,turns}})?.label).toBe('Running a command');
+  expect(claudeStatus({phase:'Finished',running:false,events:[],live:{supported:true,working:false,turns}})).toBeUndefined();
+  expect(claudeStatus({phase:'Idle',running:false,events:[],live:{supported:true,working:false,background:[{id:'b',kind:'command',label:'Building'}]}})?.label).toBe('1 background command running');
+ });
+ it('does not repeat reasoning the transcript already shows',()=>{
+  expect(unrecordedThinking([{channel:'analysis',text:'One  two'}],'One two\n\nThree')).toBe('Three');
+  expect(unrecordedThinking([],'One')).toBe('One');
+ });
+});
+describe('drawing',()=>{
+ it('shows running wording only while it runs, and a failure',()=>{
+  const open={...step('a','Bash'),doing:'Doing a',end:undefined};
+  const draw=(items:any[],mode:any='',background=none,all=false)=>renderToStaticMarkup(<StepGroup items={items} mode={mode} background={background} open={all}/>);
+  expect(draw([{step:open}],'running')).toMatch(/is-running.*Doing a/);
+  expect(draw([{step:open}],'waiting')).toMatch(/Doing a.*waiting for you/);
+  expect(draw([{step:open}],'waiting')).not.toMatch(/is-running/);
+  expect(draw([{step:open}])).toMatch(/Doing a.*not finished/);
+  expect(draw([{step:open},{step:step('b','Read')}])).toMatch(/Ran a command, read a file · 1 not finished/);
+  expect(draw([{step:step('a','Bash')}],'',new Set(['a']))).toMatch(/is-running/);
+  expect(draw([{thought:'Hm'},{step:{...step('a','Bash'),doing:'Doing a'}}],'',new Set(['a']))).toMatch(/is-running.*Doing a/);
+  expect(draw([{step:step('a','Bash',0,{error:true})}])).toMatch(/failed.*5s/);
+  expect(draw([{step:step('a','Bash')},{step:step('b','Read')}],'',none,true)).toMatch(/Ran a command, read a file.*Did a.*Did b/);
+ });
+ it('draws the task list, folding a long finished start',()=>{
+  const plan=Array.from({length:9},(_,i)=>({content:'Task '+i,status:i<5?'completed':i===5?'in_progress':'pending'})) as any;
+  const html=renderToStaticMarkup(<PlanCard plan={plan} working/>);
+  expect(html).toMatch(/5 of 9/);expect(html).toMatch(/Show 4 earlier steps/);expect(html).not.toMatch(/Task 3/);expect(html).toMatch(/In progress/);
+  expect(renderToStaticMarkup(<PlanCard plan={plan.slice(4,7)} working={false}/>)).toMatch(/Stopped/);
+ });
+ it('lists background work with its progress',()=>{
+  expect(renderToStaticMarkup(<BackgroundList rows={[{id:'w',kind:'workflow',label:'Review the plan',agents:{done:1,total:3,running:['soil','sun']}}]}/>)).toMatch(/Review the plan.*1 of 3 agents done · running soil, sun/);
+ });
+});

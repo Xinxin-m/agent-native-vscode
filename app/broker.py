@@ -2458,7 +2458,9 @@ class Broker:
                             self._observe_document(run, path)
                     elif block['type'] == 'tool_result':
                         self._observe_document(run, paths.pop(block.get('tool_use_id'), None))
-                    self.store.emit(rid, 'tool' if block['type'] == 'tool_use' else 'tool_result', block)
+                    parent = ev.get('parent_tool_use_id')
+                    self.store.emit(rid, 'tool' if block['type'] == 'tool_use' else 'tool_result',
+                                    dict(block, parent_tool_use_id=parent) if parent else block)
 
     def _claude_control(self, rid, run, ctrl, ev):
         with ctrl.setdefault('control_lock', threading.RLock()):
