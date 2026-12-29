@@ -1,8 +1,8 @@
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe,expect,it} from 'vitest';
-import {backgroundLabel,chatRows,claudeStatus,currentFrom,groupLabel,mergeLive,openSteps,runningLabel,savedTurn,turnParts,unrecordedThinking,withLiveTurns,type Step} from './steps';
-import {BackgroundList,PlanCard,StepGroup} from './StepViews';
+import {agentsByPhase,backgroundLabel,chatRows,claudeStatus,currentFrom,groupLabel,mergeLive,openSteps,runningLabel,savedTurn,splitWorkflows,turnParts,unrecordedThinking,withLiveTurns,type Step} from './steps';
+import {BackgroundList,PlanCard,StepGroup,WorkflowCard} from './StepViews';
 
 const step=(id:string,name:string,at=0,more={}):Step=>({id,name,label:'Did '+id,ts:'2026-12-01T10:00:00Z',end:'2026-12-01T10:00:05Z',at,...more});
 const none=new Set<string>();
@@ -147,5 +147,30 @@ describe('drawing',()=>{
  });
  it('lists background work with its progress',()=>{
   expect(renderToStaticMarkup(<BackgroundList rows={[{id:'w',kind:'workflow',label:'Review the plan',agents:{done:1,total:3,running:['soil','sun']}}]}/>)).toMatch(/Review the plan.*1 of 3 agents done · running soil, sun/);
+ });
+ const card=(state:any,agents:any[],more={})=>renderToStaticMarkup(<WorkflowCard workflow={{name:'review-plan',state,agents,since:new Date(Date.now()-91000).toISOString(),...more}}/>);
+ it('draws a workflow as a card with a square per agent',()=>{
+  const agents=[{label:'review:soil',phase:'Review',state:'done',ms:61000},{label:'review:sun',phase:'Review',state:'running',since:Date.now()-5000}];
+  const html=card('running',agents);
+  expect(html).toMatch(/review-plan.*Workflow.*2 agents.*1m 31s/);
+  expect(html.match(/<i class="is-[a-z]+"/g)).toEqual(['<i class="is-done"','<i class="is-running"','<i class="is-more"']);
+  expect(html).toMatch(/aria-label="1 of 2 agents done, 1 running"/);
+  const done=card('done',[agents[0]],{ms:62000});
+  expect(done).toMatch(/1 agent<.*1m 2s/);expect(done).not.toMatch(/is-more/);
+  expect(card('stopped',[{...agents[1],state:'stopped'}],{ms:1000})).toMatch(/Stopped/);
+  expect(card('running',[])).toMatch(/0 agents.*Waiting for agents to start/);
+ });
+ it('takes a workflow out of its group of steps and keeps the order',()=>{
+  const items=[{step:step('a','Bash')},{step:step('w','Workflow')},{thought:'Hm'},{step:step('b','Read')}],workflow={name:'x',state:'done',agents:[]} as any;
+  expect(splitWorkflows(items,{w:workflow}).map(p=>'workflow' in p?p.id:p.items.length)).toEqual([1,'w',2]);
+  expect(splitWorkflows(items)).toEqual([{items}]);
+  expect(agentsByPhase([{label:'a',phase:'One',state:'done'},{label:'b',phase:'Two',state:'done'},{label:'c',phase:'One',state:'done'}]).map(p=>[p.title,p.agents.map(a=>a.label).join('')])).toEqual([['One','ac'],['Two','b']]);
+ });
+ it('keeps finished cards when only moving ones are sent',()=>{
+  const held={supported:true,turns:[{text:'a'}],workflows:{a:{name:'a',state:'done',agents:[]},b:{name:'b',state:'running',agents:[]}}} as any;
+  const next=mergeLive(held,{supported:true,workflows:{b:{name:'b',state:'done',agents:[]}}} as any);
+  expect([next.turns,next.workflows!.a.state,next.workflows!.b.state]).toEqual([held.turns,'done','done']);
+  expect(Object.keys(mergeLive(held,{supported:true,from:0,turns:[],workflows:{}}).workflows!)).toEqual([]);
+  expect(mergeLive({...held,waiting:true,background:[{id:'b',kind:'workflow',label:''}]},{supported:false})).toEqual({supported:false});
  });
 });

@@ -49,9 +49,9 @@ import {groupToolEvents,activityEvents,sessionStatus} from './toolEvents';
 import {liveSegments,mergeCodexMessages,runView} from './runView';
 import {fetchQueue,queueAction,queueFromEvents,pendingItems,queueSupported,queueLabel,withSending,withoutItem,type Queue,type QueueItem} from './runQueue';
 import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
-import {chatRows,claudeStatus,unrecordedThinking,currentFrom,savedTurn,withLiveTurns,type Item} from './steps';
+import {chatRows,claudeStatus,unrecordedThinking,currentFrom,savedTurn,splitWorkflows,withLiveTurns,type Item} from './steps';
 import {useLiveSteps} from './useLiveSteps';
-import {BackgroundList,PlanCard,StepGroup} from './StepViews';
+import {BackgroundList,PlanCard,StepGroup,WorkflowCard} from './StepViews';
 import {firstLine,isPrompt,stickyPromptIndex,userPrompts} from './userPrompts';
 import {draftRequests,sentLabel} from './pendingMessages';
 import {openDecisions,decisionLine,type Decision} from './openDecisions';
@@ -100,7 +100,7 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const awaiting=pending.length>0||activity.awaiting;
  // Claude chats show each step and what still runs; Codex keeps the grouped tool calls.
  const stepped=Boolean(nativeKey?.startsWith('claude-'))&&!state.forkSourceKey,claudeRun=active&&run.run.provider==='claude';
- const live=useLiveSteps({chat:nativeKey,enabled:stepped&&resource.meta?.panelVisible!==false,running:claudeRun,runSince:run.run.created_at,nudge:run.events.filter(e=>['tool','tool_result','done'].includes(e.event)).at(-1)?.seq||0});
+ const live=useLiveSteps({chat:nativeKey,enabled:stepped,visible:resource.meta?.panelVisible!==false,running:claudeRun,runSince:run.run.created_at,nudge:run.events.filter(e=>['tool','tool_result','done'].includes(e.event)).at(-1)?.seq||0});
  // Steps already sit between the messages, so the grouped list below them would only repeat them.
  const stepsShown=stepped&&live?.supported===true;
  const summary=summarizeActivity(run.run,run.events,awaiting,Date.now());
@@ -200,7 +200,7 @@ export function Conversation({resource,embedded}:{resource:Resource;embedded?:{l
  const waitingForYou=statusLabel==='Waiting for you',working=line?!line.ended&&!line.background:claudeRun&&!waitingForYou&&!/^(Finished|Compacted|Failed|Stopped|Queued|Remote Control connected)$/.test(phase);
  const requestFrom=currentFrom(turns),begun=live?.started||0,backgroundSteps=new Set<string>((live?.background||[]).map(row=>row.tool_id||''));
  // Only the current request can have a step in progress; one cut off with an earlier process stays unfinished.
- const stepGroup=(items:Item[],turn:any,key:number)=>{const present=Math.max(0,turns.indexOf(turn))>=requestFrom&&!items.some(item=>'step' in item&&!item.step.end&&Date.parse(item.step.ts||'')<begun-5000);return <StepGroup key={key} items={items} chat={nativeKey} mode={!present?'':waitingForYou?'waiting':working?'running':''} background={backgroundSteps} open={wb.preferences.toolOutput==='expanded'}/>};
+ const stepGroup=(items:Item[],turn:any,key:number)=>{const present=Math.max(0,turns.indexOf(turn))>=requestFrom&&!items.some(item=>'step' in item&&!item.step.end&&Date.parse(item.step.ts||'')<begun-5000);return <Fragment key={key}>{splitWorkflows(items,live?.workflows).map((piece,i)=>'workflow' in piece?<WorkflowCard key={piece.id} workflow={piece.workflow}/>:<StepGroup key={i} items={piece.items} chat={nativeKey} mode={!present?'':waitingForYou?'waiting':working?'running':''} background={backgroundSteps} open={wb.preferences.toolOutput==='expanded'}/>)}</Fragment>};
  const prompts=userPrompts(readable,shown),promptOrdinal=new Map(readable.filter(isPrompt).map((t:any,i:number)=>[t,i])),stuckPrompt=prompts[stuck];
  const sentPrompt=(s:any)=><article className="chat-turn is-user" key={'sent'+shown.indexOf(s)} data-user-prompt={promptOrdinal.size+shown.indexOf(s)}><div className="chat-message-body"><div className="chat-role">You{(s.sentAt||s.ts)&&<time>{new Date(s.sentAt||s.ts).toLocaleString()}</time>}</div>{s.delivery&&s.delivery!==sentLabel(run.run.provider)&&<small role="status">{s.delivery}{s.resend&&<> · <button type="button" className="chat-link-button" onClick={()=>resend(s)}>Resend</button> · <button type="button" className="chat-link-button" onClick={()=>dismissSent(s)}>Dismiss</button></>}{waitingSteers.includes(s)&&<> · <button type="button" className="chat-link-button" onClick={()=>void checkDelivery()}>Check delivery</button></>}</small>}<Markdown searchQuery={search||resource.meta?.searchQuery} text={s.text} host_id={state.host_id} cwd={state.cwd}/></div>{actions(s.text,'user')}</article>;
  // The first line of the last prompt above the top of the view sticks there; hidden while that prompt is still visible at the top.

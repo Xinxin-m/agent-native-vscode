@@ -2,7 +2,7 @@ import {useEffect,useState,type ReactNode} from 'react';
 import {Check,ChevronRight} from 'lucide-react';
 import {api,query} from '../api/client';
 import {formatElapsed} from './activityPhase';
-import {groupLabel,type Background,type Item,type PlanRow,type Step} from './steps';
+import {agentsByPhase,groupLabel,type AgentState,type Background,type Item,type Workflow,type PlanRow,type Step} from './steps';
 import './steps.css';
 
 type Detail={input?:string;result?:string|null;error?:string|boolean};
@@ -57,10 +57,25 @@ export function PlanCard({plan,working}:{plan:PlanRow[];working:boolean}){
  </ol></section>;
 }
 
+const useNow=(active:boolean)=>{const [now,setNow]=useState(Date.now());useEffect(()=>{if(!active)return;setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[active]);return now};
+const agentStates:Record<AgentState,string>={running:'Running',queued:'Queued',done:'Done',failed:'Failed',stopped:'Stopped'};
+/** One workflow: name, number of agents, time, and a square per agent. It opens to the agents under their phases. */
+export function WorkflowCard({workflow}:{workflow:Workflow}){
+ const [open,setOpen]=useState(false),{agents,state}=workflow,running=state==='running',now=useNow(running),since=Date.parse(workflow.since||'');
+ const time=running?Number.isFinite(since)?formatElapsed(now-since):'':workflow.ms!==undefined?formatElapsed(workflow.ms):'';
+ const count=(wanted:AgentState)=>agents.filter(agent=>agent.state===wanted).length,parts=[`${count('done')} of ${agents.length} ${agents.length===1?'agent':'agents'} done`,...(['running','failed','stopped','queued'] as const).filter(count).map(s=>`${count(s)} ${agentStates[s].toLowerCase()}`)];
+ const phases=agentsByPhase(agents),took=(agent:Workflow['agents'][number])=>agent.ms!==undefined?formatElapsed(agent.ms):running&&agent.since&&now>=agent.since?formatElapsed(now-agent.since):'';
+ return <section className={'chat-workflow is-'+state} aria-label={'Workflow '+workflow.name}>
+  <button type="button" aria-expanded={open} onClick={()=>setOpen(v=>!v)}><span className="chat-workflow-name">{workflow.name}</span><ChevronRight size={15} aria-hidden="true"/>
+   <span className="chat-workflow-meta"><span>Workflow</span><span>{agents.length} {agents.length===1?'agent':'agents'}</span>{time&&<span>{time}</span>}{['failed','stopped'].includes(state)&&<span>{agentStates[state]}</span>}</span>
+   <span className="chat-workflow-cells" role="img" aria-label={agents.length?parts.join(', '):running?'Waiting for agents to start':'No agents ran'}>{agents.map((agent,i)=><i key={i} className={'is-'+agent.state} title={agent.label+' · '+agentStates[agent.state]}/>)}{running&&<i className="is-more" title="More agents may appear"/>}</span></button>
+  {open&&<div className="chat-workflow-agents">{!agents.length&&<p>{running?'Waiting for agents to start':'No agents ran'}</p>}{phases.map((phase,i)=><div key={i}>{phase.title&&<h4>{phase.title}</h4>}<ul>{phase.agents.map((agent,j)=><li key={j}><i className={'is-'+agent.state} aria-hidden="true"/><span>{agent.label}</span><small>{agentStates[agent.state]}{took(agent)&&' · '+took(agent)}</small></li>)}</ul></div>)}</div>}
+ </section>;
+}
+
 /** Commands, subagents and workflows that keep running after their step returned. */
 export function BackgroundList({rows}:{rows:Background[]}){
- const [now,setNow]=useState(Date.now());
- useEffect(()=>{setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
+ const now=useNow(true);
  return <ul className="chat-background" aria-label="Running in the background">{rows.map(row=>{const since=Date.parse(row.since||''),agents=row.agents;
   return <li key={row.id}><span className="chat-background-dot" aria-hidden="true"/><div><span>{row.label}</span>{agents&&<small>{agents.done} of {agents.total} agents done{agents.running.length>0&&' · running '+agents.running.slice(0,4).join(', ')+(agents.running.length>4?` +${agents.running.length-4}`:'')}</small>}</div>{Number.isFinite(since)&&now>=since&&<time>{formatElapsed(now-since)}</time>}</li>})}</ul>;
 }

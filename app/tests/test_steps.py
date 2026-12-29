@@ -253,13 +253,168 @@ class BackgroundTests(Transcript):
         self.assertEqual(steps.background(chat, {'startedAt': (began + 3600) * 1000}, None), [])
         self.assertEqual(len(steps.background(chat, None, '2026-12-01T10:00:00.000Z')), 4)
 
-    def test_workflow_progress(self):
-        folder = self.path.with_suffix('') / 'subagents/workflows/wf_abcd-1'
-        folder.mkdir(parents=True)
-        rows = [{'type': 'started', 'key': k, 'label': 'review:' + k} for k in 'xyz'] + [{'type': 'result', 'key': 'x'}]
-        (folder / 'journal.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows) + '{"type":"sta')
-        self.assertEqual(steps.workflow_agents(str(self.path), 'wf_abcd-1'), {'done': 1, 'total': 3, 'running': ['review:y', 'review:z']})
-        self.assertIsNone(steps.workflow_agents(str(self.path), '../../wf_x'))
+
+class WorkflowTests(Transcript):
+    RUN = 'wf_abcd-1'
+
+    def setUp(self):
+        super().setUp()
+        patch.object(steps, '_born', return_value=0).start()  # Made-up files are all made now.
+
+    def launch(self, call='w', task='w1', **more):
+        self.call(call, 'Workflow', script="description: 'Review the plan'", **more)
+        self.result(call, detail={'status': 'async_launched', 'taskId': task, 'runId': self.RUN, 'workflowName': 'review-plan'})
+
+    def agent(self, name, start, end=None, phase='Review', last=None, error=False):
+        """start and end count seconds as the made-up clock does; last: when a stopped one was last heard."""
+        folder = self.path.with_suffix('') / 'subagents/workflows' / self.RUN
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / 'journal.jsonl').open('a') as handle:
+            handle.write(json.dumps({'type': 'started', 'key': name, 'agentId': name, 'label': 'review:' + name, 'phase': phase}) + '\n')
+            if end:
+                handle.write(json.dumps({'type': 'result', 'key': name, 'agentId': name, 'result': 'private'}) + '\n')
+        file = folder / f'agent-{name}.jsonl'
+        file.write_text(json.dumps({'type': 'user', 'timestamp': f'2026-12-01T10:00:{start:06.3f}Z'}) + '\n'
+                        + (json.dumps({'type': 'assistant', 'isApiErrorMessage': True}) + '\n' if error else ''))
+        at = steps._epoch('2026-12-01T10:00:00') + (end or last or start)
+        os.utime(file, (at, at))
+
+    def report(self, task='w1', status='completed', agents=(), ms=9000):
+        folder = self.path.with_suffix('') / 'workflows'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{self.RUN}.json').write_text(json.dumps({'taskId': task, 'status': status, 'durationMs': ms, 'result': 'private', 'workflowProgress': [
+            {'type': 'workflow_phase', 'title': 'Review'}, *({'type': 'workflow_agent', 'phaseTitle': 'Review', **a} for a in agents)]}))
+
+    def notice(self, task='w1', status='completed'):
+        self.put('queue-operation', f'<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>')
+
+    def cards(self, running=('toolu_w',)):
+        return steps.workflows(self.chat(), set(running))
+
+    def test_running_agents_come_from_the_journal(self):
+        self.ask('Go')
+        self.launch()
+        self.assertEqual(self.cards()['toolu_w'], {'name': 'review-plan', 'since': '2026-12-01T10:00:03.000Z', 'state': 'running', 'agents': []})
+        self.agent('soil', 4, 9)
+        self.agent('sun', 5)
+        card = self.cards()['toolu_w']
+        self.assertEqual(card['agents'], [{'label': 'review:soil', 'phase': 'Review', 'state': 'done', 'ms': 5000},
+                                          {'label': 'review:sun', 'phase': 'Review', 'state': 'running', 'since': (steps._epoch('2026-12-01T10:00:05')) * 1000}])
+        self.assertNotIn('private', json.dumps(card))
+        self.assertEqual([a['state'] for a in self.cards(running=())['toolu_w']['agents']], ['done', 'stopped'], 'the process is gone')
+
+    def test_the_report_has_the_last_word(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4)
+        self.report(agents=[{'label': 'a', 'state': 'done', 'startedAt': 1, 'durationMs': 1500, 'resultPreview': 'private'}, {'label': 'b', 'state': 'error', 'startedAt': 1},
+                            {'label': 'c', 'state': 'progress', 'startedAt': 1}, {'label': 'd', 'queuedAt': 1}])
+        card = self.cards()['toolu_w']
+        self.assertEqual((card['state'], card['ms'], [a['state'] for a in card['agents']], card['agents'][0]['ms']), ('done', 9000, ['done', 'failed', 'stopped', 'stopped'], 1500))
+        self.assertNotIn('private', json.dumps(card))
+        self.report(status='killed')
+        self.assertEqual(self.cards()['toolu_w']['state'], 'stopped')
+        for broken in ('', '[]', '{"taskId": "w1", "workflowProgress": [1, null]}'):
+            (self.path.with_suffix('') / 'workflows' / f'{self.RUN}.json').write_text(broken)
+            self.assertIn(self.cards()['toolu_w']['state'], ('running', 'stopped'))
+
+    def test_a_resumed_run_leaves_the_first_card_alone(self):
+        self.ask('Go')
+        self.launch()                                  # seconds 2 and 3
+        self.agent('soil', 4, 6)
+        self.agent('sun', 5)
+        self.clock = 9
+        self.notice(status='killed')                   # second 10
+        self.clock = 19
+        self.launch('again', 'w2', resumeFromRunId=self.RUN)
+        self.agent('rain', 25)
+        first, second = (self.cards(running=('toolu_again',))[k] for k in ('toolu_w', 'toolu_again'))
+        self.assertEqual((first['state'], first['ms'], [(a['label'], a['state']) for a in first['agents']]),
+                         ('stopped', 7000, [('review:soil', 'done'), ('review:sun', 'stopped')]))
+        self.assertEqual((second['state'], [(a['label'], a['state']) for a in second['agents']]),
+                         ('running', [('review:soil', 'done'), ('review:rain', 'running')]))
+        self.report(task='w2', agents=[{'label': 'new', 'state': 'done', 'startedAt': 1}])
+        first, second = (self.cards(running=())[k] for k in ('toolu_w', 'toolu_again'))
+        self.assertEqual((first['agents'][0]['label'], second['agents'][0]['label']), ('review:soil', 'new'))
+
+    def test_launches_a_moment_apart_keep_their_own_agents(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4, 5)
+        self.agent('sun', 5, last=9.9)
+        self.clock = 9
+        self.notice(status='killed')                    # second 10
+        self.launch('again', 'w2', resumeFromRunId=self.RUN)  # called in second 11
+        self.agent('rain', 11.5)
+        found = {k: [(a['label'], a['state']) for a in c['agents']] for k, c in self.cards(running=('toolu_again',)).items()}
+        self.assertEqual(found, {'toolu_w': [('review:soil', 'done'), ('review:sun', 'stopped')],
+                                 'toolu_again': [('review:soil', 'done'), ('review:rain', 'running')]})
+
+    def test_a_run_cut_off_with_its_process_does_not_take_the_next_one_s_agents(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4, 5)
+        self.agent('sun', 5)
+        self.clock = 29
+        self.launch('again', 'w2', resumeFromRunId=self.RUN)
+        self.agent('rain', 35, 36)
+        self.agent('wind', 37)
+        first, second = (self.cards(running=('toolu_again',))[k] for k in ('toolu_w', 'toolu_again'))
+        self.assertEqual([a['label'] for a in first['agents']], ['review:soil', 'review:sun'])
+        self.assertEqual([a['label'] for a in second['agents']], ['review:soil', 'review:rain', 'review:wind'])
+        self.assertEqual((first['state'], first['ms']), ('stopped', 27000))
+
+    def test_an_agent_that_gave_up_reads_as_failed_before_the_run_ends(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4, last=8, error=True)
+        self.agent('sun', 4)
+        self.assertEqual([(a['state'], a.get('ms')) for a in self.cards()['toolu_w']['agents']], [('failed', 4000), ('running', None)])
+
+    def test_an_agent_whose_file_opens_with_older_records_counts(self):
+        self.ask('Go')
+        self.clock = 9
+        self.launch()
+        self.agent('soil', 12)
+        file = self.path.with_suffix('') / 'subagents/workflows' / self.RUN / 'agent-soil.jsonl'
+        file.write_text('{"type": "attachment", "timestamp": "2026-12-01T09:00:00.000Z"}\n{"type": "assistant", "timestamp": "2026-12-01T10:00:13.000Z"}\n')
+        self.assertEqual([(a['label'], a['since'] - steps._ms('2026-12-01T10:00:00')) for a in self.cards()['toolu_w']['agents']], [('review:soil', 13000)])
+        with patch.object(steps, '_born', return_value=steps._ms('2026-12-01T10:00:12.500Z')):
+            steps._files.clear()
+            self.assertEqual(self.cards()['toolu_w']['agents'][0]['since'], steps._ms('2026-12-01T10:00:12.500Z'))
+
+    def test_waiting_for_permission_is_not_running_time(self):
+        self.ask('Go')
+        self.call('w', 'Workflow', script='x')
+        self.clock = 40
+        self.result('w', detail={'status': 'async_launched', 'taskId': 'w1', 'runId': self.RUN, 'workflowName': 'x'})
+        self.assertEqual(self.cards()['toolu_w']['since'], '2026-12-01T10:00:41.000Z')
+
+    def test_polls_send_only_what_can_still_change(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4, 9)
+        first = steps.steps({'key': KEY})
+        self.assertEqual(first['workflows']['toolu_w']['state'], 'stopped')
+        self.assertIn('toolu_w', steps.steps({'key': KEY, 'revision': first['revision'], 'have': '0'})['workflows'], 'no end is recorded')
+        self.notice()
+        ended = steps.steps({'key': KEY, 'revision': first['revision'], 'have': '0'})
+        self.assertEqual(ended['workflows']['toolu_w']['state'], 'done')
+        self.assertEqual(steps.steps({'key': KEY, 'revision': ended['revision'], 'have': '0'})['workflows'], {})
+
+    def test_background_line_counts_the_agents(self):
+        self.ask('Go')
+        self.launch()
+        self.agent('soil', 4, 9)
+        self.agent('sun', 5)
+        shown = steps.steps({'key': KEY, 'run_since': '2026-12-01T10:00:00.000Z'})
+        self.assertEqual(shown['background'][0]['agents'], {'done': 1, 'total': 2, 'running': ['review:sun']})
+
+    def test_run_ids_cannot_leave_the_chat_folder(self):
+        for run in ('../../x', 'wf_../../../x', '', None):
+            self.assertEqual(steps._workflow_folder(str(self.path), run), '')
+        inside = str(self.path.with_suffix('') / 'subagents/agent-a1.jsonl')
+        self.assertEqual(steps._workflow_folder(inside, self.RUN), str(self.path.with_suffix('')))
 
 
 class RouteTests(Transcript):

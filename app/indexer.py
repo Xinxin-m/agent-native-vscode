@@ -400,7 +400,7 @@ def parse_claude(path):
         notice = text_blocks(notice) if notice else ""
         if "<task-notification>" in notice and (t == "queue-operation" or notice.lstrip().startswith("<task-notification>")
                                                 or ((queued or d).get("origin") or {}).get("kind") == "task-notification"):
-            recorder.notify(notice)
+            recorder.notify(notice, tsv)
         if isinstance(queued, dict) and queued.get("type") == "queued_command" \
                 and queued.get("commandMode", "prompt") == "prompt" \
                 and (queued.get("origin") or {}).get("kind", "human") == "human":

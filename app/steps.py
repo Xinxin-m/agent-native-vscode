@@ -231,6 +231,8 @@ class Recorder:
                 row['label'] = clip(data.get('description')) or re.sub(r'^\S+ (a )?\w+:? ?', '', row['label']) or name
             if detail.get('runId'):
                 row['run_id'] = str(detail['runId'])
+                if step and name == 'Workflow':
+                    step['workflow'] = {'run': row['run_id'], 'task': row['id'], 'name': clip(detail.get('workflowName') or 'workflow', 100)}
             self.background[row['id']] = row
             if row['kind'] == 'agent':
                 self.agents[row['id']] = row['label']
@@ -243,20 +245,23 @@ class Recorder:
             self.agents_done.add(str(detail['agentId']))
             self.agents.setdefault(str(detail['agentId']), (step or {}).get('label') or 'Subagent')
         if name in ('TaskStop', 'KillShell') and not block.get('is_error'):
-            self._end(str(data.get('task_id') or data.get('shell_id') or ''), '')
+            self._end(str(data.get('task_id') or data.get('shell_id') or ''), '', 'killed', at)
 
-    def notify(self, text):
+    def notify(self, text, at=''):
         for body in NOTICE.findall(text):
             # The same notice is recorded when it is queued and again when it is delivered; by then
             # its agent may have been resumed. A monitor's event has no status: it is still running.
             if _tag('status', body) and body not in self.notices:
                 self.notices.add(body)
-                self._end(_tag('task-id', body), _tag('tool-use-id', body))
+                self._end(_tag('task-id', body), _tag('tool-use-id', body), _tag('status', body), at)
 
-    def _end(self, task_id, call_id):
+    def _end(self, task_id, call_id, status='', at=''):
         self.agents_done.add(task_id)
         for key in [k for k, row in self.background.items() if k == task_id or call_id and row['tool_id'] == call_id]:
-            del self.background[key]
+            row = self.background.pop(key)
+            step = self.calls.get(row['tool_id'], (None,))[0]
+            if step and step.get('workflow'):
+                step['workflow'].update(status=status, end=at or '')
 
     # ---- task list
     def _set_plan(self, items, kind):
@@ -490,26 +495,159 @@ def process(session):
     return next((row for row in found if row.get('status') == 'busy'), found[0] if found else None)
 
 
-def workflow_agents(path, run_id):
-    """How far a workflow is: its journal has a line when an agent starts and one when it returns."""
-    if not re.fullmatch(r'wf_[0-9a-zA-Z-]{4,60}', run_id or ''):
-        return None
-    started, ended = {}, set()
+RUN = re.compile(r'wf_[0-9a-zA-Z-]{4,60}')
+AGENT_STATES = {'done': 'done', 'error': 'failed', 'start': 'running', 'progress': 'running'}
+_files = {}  # (path, reader) -> (stat, what was read from it), for files that rarely or never change
+
+
+def _kept(path, reader):
+    """reader(path), run again only when the file changed. None when there is no such file."""
     try:
-        with open(os.path.join(path[:-6], 'subagents', 'workflows', run_id, 'journal.jsonl'), errors='ignore') as handle:
-            for line in handle:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if row.get('type') == 'started':
-                    started[row.get('key') or row.get('agentId')] = clip(row.get('label') or 'agent', 80)
-                elif row.get('type') in ('result', 'error', 'failed'):
-                    ended.add(row.get('key') or row.get('agentId'))
+        found = os.stat(path)
     except OSError:
         return None
-    return {'done': len(ended & set(started)), 'total': len(started),
-            'running': [name for key, name in started.items() if key not in ended][:12]}
+    stat = (found.st_mtime_ns, found.st_size)
+    held = _files.get((path, reader))
+    if not held or held[0] != stat:
+        if len(_files) > 2000:
+            _files.clear()
+        held = _files[(path, reader)] = (stat, reader(path))
+    return held[1]
+
+
+def _workflow_folder(path, run_id):
+    """Where a run keeps its agents, under the main chat's folder also when a subagent started it."""
+    folder = os.path.dirname(os.path.dirname(path)) if os.path.basename(os.path.dirname(path)) == 'subagents' else path[:-6]
+    return folder if RUN.fullmatch(run_id or '') else ''
+
+
+def _journal(path):
+    """[agent id, label, phase, returned] in starting order. A run in progress has a line per start and per return."""
+    agents = {}
+    with open(path, errors='ignore') as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            agent = str(row.get('agentId') or '')
+            if row.get('type') == 'started' and agent:
+                agents[agent] = [agent, clip(row.get('label') or 'agent', 80), clip(row.get('phase'), 60), False]
+            elif row.get('type') == 'result' and agent in agents:
+                agents[agent][3] = True
+    return list(agents.values())
+
+
+def _born(path):
+    """When a file was made, in milliseconds, or 0 where the system does not keep that."""
+    return int(getattr(os.stat(path), 'st_birthtime', 0) * 1000)
+
+
+def _first_moment(path):
+    """When an agent began. Its first records can be copies of older ones, so their times say nothing."""
+    born = _born(path)
+    if born:
+        return born
+    first = 0
+    with open(path, errors='ignore') as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            first = first or _ms(row.get('timestamp'))
+            if row.get('type') == 'assistant':
+                return _ms(row.get('timestamp')) or first
+    return first
+
+
+def _gave_up(path):
+    """Whether an agent's last words are an API error. Nothing else records a failed agent before its run ends."""
+    with open(path, 'rb') as handle:
+        handle.seek(max(0, os.path.getsize(path) - 65536))
+        lines = handle.read().decode('utf-8', 'ignore').split('\n')
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('type') in ('assistant', 'user'):
+            return bool(row.get('isApiErrorMessage'))
+    return False
+
+
+def _report(path):
+    """The file a run leaves when it ends, however it ended."""
+    data = _load(path, None)
+    if not isinstance(data, dict):
+        return None
+    agents = []
+    for row in data.get('workflowProgress') or []:
+        if not isinstance(row, dict) or row.get('type') != 'workflow_agent':
+            continue
+        state = AGENT_STATES.get(row.get('state'), 'queued') if row.get('startedAt') or row.get('state') == 'done' else 'queued'
+        state = 'stopped' if state in ('running', 'queued') else state  # Nothing runs once the run ended.
+        shown = {'label': clip(row.get('label') or 'agent', 80), 'phase': clip(row.get('phaseTitle'), 60), 'state': state}
+        if isinstance(row.get('durationMs'), (int, float)):
+            shown['ms'] = int(row['durationMs'])
+        agents.append(shown)
+    return {'task': str(data.get('taskId') or ''), 'status': str(data.get('status') or ''), 'agents': agents,
+            'ms': int(data['durationMs']) if isinstance(data.get('durationMs'), (int, float)) else None}
+
+
+def workflow_card(path, step, running, later=0):
+    """What a chat shows of one workflow: its name, how it stands, its time, and each agent's state.
+    later: when the same run was launched again, in milliseconds."""
+    run = step['workflow']
+    folder = _workflow_folder(path, run.get('run'))
+    if not folder:
+        return None
+    # The result of the call marks the launch: before it the call may have waited for permission.
+    called, launched, ended = _ms(step.get('ts')), step.get('end') or step.get('ts') or '', _ms(run.get('end')) or later
+    card = {'name': run.get('name') or 'workflow', 'since': launched}
+    report = _kept(os.path.join(folder, 'workflows', run['run'] + '.json'), _report)
+    # A resumed run keeps its id and overwrites the file, so the file belongs to the launch whose task it names.
+    if report and report['task'] == run.get('task'):
+        state = {'completed': 'done', 'failed': 'failed'}.get(report['status'], 'stopped')
+        return {**card, 'state': state, 'agents': report['agents'], **({'ms': report['ms']} if report['ms'] is not None else {})}
+    here, agents = os.path.join(folder, 'subagents', 'workflows', run['run']), []
+    for agent, label_, phase, returned in _kept(os.path.join(here, 'journal.jsonl'), _journal) or []:
+        file = os.path.join(here, f'agent-{agent}.jsonl') if re.fullmatch(r'[0-9a-zA-Z_-]{1,80}', agent) else ''
+        try:
+            last = int(os.stat(file).st_mtime * 1000)
+        except OSError:
+            last = 0
+        first = _kept(file, _first_moment) or 0
+        # An agent belongs to the launch it started in. A resumed run also takes over the ones that had returned.
+        if later and first >= later or first and first < called and not (returned and last < called):
+            continue
+        done = returned and not (later and last >= later)
+        failed = not done and _kept(file, _gave_up) and (not running or time.time() * 1000 - last > 30000)
+        shown = {'label': label_, 'phase': phase, 'state': 'done' if done else 'failed' if failed else 'running' if running else 'stopped'}
+        if first and shown['state'] == 'running':
+            shown['since'] = first
+        elif first and last >= first:
+            shown['ms'] = last - first
+        agents.append(shown)
+    state = 'running' if running else {'completed': 'done', 'failed': 'failed'}.get(run.get('status'), 'stopped')
+    return {**card, 'state': state, 'agents': agents, **({'ms': ended - _ms(launched)} if ended and launched and not running else {})}
+
+
+def workflows(chat, running, recent=None):
+    """Cards by tool-use id. running: the calls whose workflow still runs. recent: leave out runs that ended
+    before then, which the caller already has."""
+    launches = [step for turn in chat['turns'] for step in turn.get('steps') or [] if step.get('workflow')]
+    out, later = {}, {}
+    for step in reversed(launches):
+        run = step['workflow'].get('run')
+        again, later[run] = later.get(run, 0), _ms(step.get('ts'))
+        ended = _epoch(step['workflow'].get('end'))
+        if recent and ended and ended < recent and step['id'] not in running:
+            continue
+        card = workflow_card(chat['file'], step, step['id'] in running, again)
+        if card:
+            out[step['id']] = card
+    return out
 
 
 def _epoch(value):
@@ -518,6 +656,11 @@ def _epoch(value):
         return calendar.timegm(time.strptime(str(value)[:19], '%Y-%m-%dT%H:%M:%S'))
     except ValueError:
         return 0
+
+
+def _ms(value):
+    fraction = re.match(r'[^.]*\.(\d{1,3})', str(value or ''))
+    return _epoch(value) * 1000 + int(fraction[1].ljust(3, '0')) if fraction else _epoch(value) * 1000
 
 
 def _since(row, run_since):
@@ -535,9 +678,6 @@ def background(chat, row, run_since):
         if since and _epoch(task['since']) < since - 5:
             continue
         shown = {k: task[k] for k in ('id', 'kind', 'label', 'since', 'tool_id')}
-        agents = workflow_agents(chat['file'], task.get('run_id')) if task.get('run_id') else None
-        if agents and agents['total']:
-            shown['agents'] = agents
         out.append(shown)
     return out
 
@@ -581,7 +721,16 @@ def steps(params):
     out = {'ok': True, 'supported': True, 'revision': revision, 'alive': bool(row), 'working': working, 'waiting': waiting,
            'started': int(_since(row, run_since) * 1000), 'background': background(chat, row, run_since),
            'busy_since': (row or {}).get('statusUpdatedAt') if working and not agent else None}
+    running = {task['tool_id'] for task in out['background'] if task['kind'] == 'workflow'}
     known = params.get('revision') or ''
+    # The transcript says nothing while a workflow's agents come and go, so its cards are read every time.
+    cards = workflows(chat, running, time.time() - 60 if known == revision else None)
+    for task in out['background']:
+        agents = (cards.get(task['tool_id']) or {}).get('agents')
+        if agents:
+            task['agents'] = {'done': sum(a['state'] == 'done' for a in agents), 'total': len(agents),
+                              'running': [a['label'] for a in agents if a['state'] == 'running'][:12]}
+    out['workflows'] = cards
     if known == revision:
         return {**out, 'unchanged': True}
     first, before = 0, known.split(':')

@@ -8,7 +8,10 @@ export type Part={text:string}|{items:Item[]};
 export type Row={turn:any;parts:Part[];continued?:boolean};
 export type PlanRow={content:string;status:'pending'|'in_progress'|'completed'};
 export type Background={id:string;tool_id?:string;kind:string;label:string;since?:string;agents?:{done:number;total:number;running:string[]}};
-export type LiveSteps={supported:boolean;revision?:string;alive?:boolean;working?:boolean;waiting?:boolean;started?:number;busy_since?:number|null;from?:number;turns?:any[];plan?:PlanRow[];background?:Background[]};
+export type AgentState='running'|'queued'|'done'|'failed'|'stopped';
+export type WorkflowAgent={label:string;phase?:string;state:AgentState;since?:number;ms?:number};
+export type Workflow={name:string;state:AgentState;since?:string;ms?:number;agents:WorkflowAgent[]};
+export type LiveSteps={workflows?:Record<string,Workflow>;supported:boolean;revision?:string;alive?:boolean;working?:boolean;waiting?:boolean;started?:number;busy_since?:number|null;from?:number;turns?:any[];plan?:PlanRow[];background?:Background[]};
 
 const time=(value?:string)=>{const n=Date.parse(value||'');return Number.isFinite(n)?n:undefined};
 const finite=(n:number)=>Number.isFinite(n)?n:undefined;
@@ -87,9 +90,26 @@ export function chatRows(turns:any[],thinking:string):Row[]{
  }
  return rows;
 }
+/** A workflow has a card of its own between the steps before and after it. */
+export function splitWorkflows(items:Item[],workflows?:Record<string,Workflow>):({items:Item[]}|{workflow:Workflow;id:string})[]{
+ const out:({items:Item[]}|{workflow:Workflow;id:string})[]=[];
+ for(const item of items){
+  const id='step' in item?item.step.id:'',workflow=workflows?.[id],last=out.at(-1);
+  if(workflow)out.push({workflow,id});else if(last&&'items' in last)last.items.push(item);else out.push({items:[item]});
+ }
+ return out;
+}
+/** Agents under their phases, in the order the phases began. */
+export function agentsByPhase(agents:WorkflowAgent[]){
+ const phases=new Map<string,WorkflowAgent[]>();
+ for(const agent of agents)phases.set(agent.phase||'',[...(phases.get(agent.phase||'')||[]),agent]);
+ return [...phases].map(([title,agents])=>({title,agents}));
+}
 /** The transcript read live is the whole chat. The archive's copy, which can be older or shorter, is never mixed into it. */
 export function withLiveTurns(saved:any[],live?:LiveSteps){return live?.supported&&live.turns?.length?live.turns:saved}
 export function mergeLive(held:LiveSteps|undefined,value:LiveSteps):LiveSteps{
+ // Between changes of the transcript only workflows that still move are sent.
+ if(value.supported&&!value.turns)return {...held,...value,workflows:{...held?.workflows,...value.workflows}};
  return value.from&&held?.turns?{...value,turns:[...held.turns.slice(0,value.from),...(value.turns||[])]}:value;
 }
 /** Where the current request starts. Nothing before it changes any more. */
