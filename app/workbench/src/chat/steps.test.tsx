@@ -1,28 +1,32 @@
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe,expect,it} from 'vitest';
-import {agentsByPhase,backgroundLabel,chatRows,claudeStatus,currentFrom,groupLabel,mergeLive,openSteps,runningLabel,savedTurn,splitWorkflows,turnParts,unrecordedThinking,withLiveTurns,type Step} from './steps';
-import {BackgroundList,PlanCard,StepGroup,WorkflowCard} from './StepViews';
+import {agentsByPhase,backgroundLabel,chatRows,claudeStatus,composing,currentFrom,groupLabel,mergeLive,openSteps,runningLabel,savedTurn,splitWorkflows,turnParts,unrecordedThinking,withLiveTurns,type Step} from './steps';
+import {ActivitySummary} from './ActivitySummary';
+import {BackgroundList,PlanCard,StepGroup,StepNote,WorkflowCard} from './StepViews';
 
 const step=(id:string,name:string,at=0,more={}):Step=>({id,name,label:'Did '+id,ts:'2026-12-01T10:00:00Z',end:'2026-12-01T10:00:05Z',at,...more});
 const none=new Set<string>();
 describe('steps between messages',()=>{
  it('places each step where it happened and never cuts a message',()=>{
   const turn={role:'assistant',text:'First.\n\nSecond.',steps:[step('a','Bash',6),step('b','Read',6),step('c','Bash',15)]};
-  expect(turnParts(turn).map(p=>'text' in p?p.text:p.items.length)).toEqual(['First.',2,'Second.',1]);
+  expect(turnParts(turn).map((p:any)=>p.text??p.items.length)).toEqual(['First.',2,'Second.',1]);
   expect(turnParts({text:'Plain'})).toEqual([{text:'Plain'}]);
   expect(turnParts({text:'',steps:[step('a','Bash')]})).toHaveLength(1);
  });
- it('folds reasoning into the steps around it',()=>{
-  const turns=[{role:'user',text:'Go'},{role:'assistant',channel:'analysis',text:'Hmm',steps:[step('a','Bash',3)]},{role:'assistant',text:'Done.'},{role:'assistant',channel:'analysis',text:'Well'},{role:'assistant',text:'More.'}];
+ it('shows short notes between the steps, and folds long reasoning into them',()=>{
+  const long='Hmm '.repeat(200).trim();
+  const turns=[{role:'user',text:'Go'},{role:'assistant',channel:'analysis',text:long,steps:[step('a','Bash',long.length)]},{role:'assistant',channel:'analysis',text:'The tests pass, now the build.',steps:[step('b','Bash',30)]},{role:'assistant',text:'Done.'},{role:'assistant',channel:'analysis',text:'Well'},{role:'assistant',text:'More.'}];
   const folded=chatRows(turns,'collapsed');
   expect(folded.map(r=>r.turn.text)).toEqual(['Go','Done.','More.']);
-  expect(folded[0].parts[1]).toEqual({items:[{thought:'Hmm'},{step:turns[1].steps![0]}]});
+  expect(folded[0].parts.slice(1)).toEqual([{items:[{thought:long},{step:turns[1].steps![0]}]},{note:'The tests pass, now the build.'},{items:[{step:turns[2].steps![0]}]}]);
+  expect(folded[1].parts).toEqual([{text:'Done.'},{note:'Well'}]);
   expect(folded.map(r=>Boolean(r.continued))).toEqual([false,false,true]);
-  expect(chatRows(turns,'hidden')[0].parts[1]).toEqual({items:[{step:turns[1].steps![0]}]});
+  expect(chatRows(turns,'hidden')[0].parts.slice(1)).toEqual([{items:[{step:turns[1].steps![0]},{step:turns[2].steps![0]}]}]);
   expect(chatRows(turns,'hidden')[1].parts).toEqual([{text:'Done.'}]);
-  expect(chatRows(turns,'expanded')).toHaveLength(5);
+  expect(chatRows(turns,'expanded')).toHaveLength(6);
   expect(turns[1].steps).toHaveLength(1);
+  expect(chatRows([{role:'assistant',channel:'analysis',text:'First'},{role:'assistant',channel:'analysis',text:'Second'}],'collapsed')[0].parts).toEqual([{note:'First'},{note:'Second'}]);
  });
  it('shows the live transcript whole and never mixes the archive into it',()=>{
   const saved=[{role:'user',text:'u1'},{role:'assistant',text:'Done.'}],turns=[{role:'user',text:'u1'},{role:'assistant',text:'Looking.'},{role:'user',text:'u2'},{role:'assistant',text:'x'}];
@@ -80,9 +84,50 @@ describe('Claude status line',()=>{
  const event=(seq:number,name:string,data:any)=>({seq,event:name,data,ts:`2026-12-01T10:00:0${seq}Z`}) as any;
  const call=event(2,'tool',{id:'t1',name:'Bash',input:{}});
  it('names the step of a Library run and times it',()=>{
-  expect(claudeStatus({phase:'Running command',running:true,events:[event(1,'start',{}),call]})).toEqual({label:'Running a command',since:Date.parse(call.ts)});
+  expect(claudeStatus({phase:'Running command',running:true,events:[event(1,'start',{}),call]})).toEqual({label:'Running a command',since:Date.parse(call.ts),detail:undefined});
   expect(claudeStatus({phase:'Thinking',running:true,events:[call,event(3,'tool_result',{tool_use_id:'t1'})]})).toEqual({label:'Thinking',since:Date.parse('2026-12-01T10:00:03Z')});
   expect(claudeStatus({phase:'Responding',running:true,events:[]})?.label).toBe('Writing');
+ });
+ it('names the one running step in the words Claude gave it',()=>{
+  const named=event(2,'tool',{id:'t1',name:'Bash',input:{description:'Check  the build'}}),turns=[{role:'user',text:'a',steps:[{...step('t1','Bash'),doing:'Checking the build',end:undefined}]}];
+  expect(claudeStatus({phase:'Running command',running:true,events:[named],live:{supported:true,turns}})).toMatchObject({label:'Running a command',detail:'Checking the build'});
+  expect(claudeStatus({phase:'Running command',running:true,events:[named]})?.detail).toBe('Check the build');
+  expect(claudeStatus({phase:'Running command',running:true,events:[named,event(3,'tool',{id:'t2',name:'Bash',input:{}})]})).toMatchObject({label:'Running 2 commands',detail:undefined});
+  expect(claudeStatus({phase:'Idle',running:false,events:[],live:{supported:true,working:true,turns}})?.detail).toBe('Checking the build');
+  expect(claudeStatus({phase:'Running tool',running:true,events:[event(2,'tool',{id:'p',name:'mcp__library_code__update_plan',input:{advance:true}})]})?.label).toBe('Thinking');
+ });
+ it('says what Claude is writing before a step starts, and what it thinks',()=>{
+  const stream=(seq:number,body:any,more={})=>event(seq,'provider_event',{event:{type:'stream_event',event:body,...more}});
+  const start=(seq:number,block:any,more={})=>stream(seq,{type:'content_block_start',index:0,content_block:block},more),part=(seq:number)=>stream(seq,{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'x'}});
+  const says=(...events:any[])=>claudeStatus({phase:'Thinking',running:true,events:[event(1,'start',{}),...events]});
+  expect(says(start(2,{type:'tool_use',name:'Bash'}),part(3),part(4))).toEqual({label:'Writing a command',since:Date.parse('2026-12-01T10:00:02Z')});
+  expect(says(start(2,{type:'tool_use',name:'Write'}))?.label).toBe('Writing a file');
+  const plan={id:'p',name:'mcp__library_code__update_plan',input:{advance:true}},second=stream(4,{type:'content_block_start',index:1,content_block:{type:'tool_use',name:'Bash'}});
+  expect(says(start(2,{type:'tool_use',name:plan.name}),stream(3,{type:'content_block_stop',index:0}),second,event(5,'tool',plan),event(6,'tool_result',{tool_use_id:'p'}))).toEqual({label:'Writing a command',since:Date.parse(second.ts)});
+  expect(says(second,stream(5,{type:'content_block_stop',index:1}),stream(6,{type:'message_stop'}))?.label).toBe('Thinking');
+  expect(says(start(2,{type:'tool_use',name:'mcp__x__y'}))?.label).toBe('Preparing the next step');
+  expect(says(start(2,{type:'tool_use',name:'Bash'}),stream(3,{type:'content_block_stop',index:0}))?.label).toBe('Thinking');
+  expect(says(start(2,{type:'tool_use',name:'Bash'}),part(3),event(4,'tool',{id:'t',name:'Bash',input:{}}))?.label).toBe('Running a command');
+  expect(says(start(2,{type:'tool_use',name:'Bash'},{parent_tool_use_id:'a'}))?.label).toBe('Thinking');
+  const thought=(text:string)=>stream(3,{type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:text}});
+  expect(says(start(2,{type:'thinking',thinking:''}),thought('Tests pass. '),thought('Now the build.'))).toMatchObject({label:'Thinking',detail:'Tests pass. Now the build.'});
+  expect(says(start(2,{type:'thinking',thinking:''}))?.detail).toBeUndefined();
+  expect(composing([start(2,{type:'thinking',thinking:''}),thought('x'.repeat(700))])?.detail).toBeUndefined();
+  expect(composing([start(2,{type:'thinking',thinking:''}),thought('Short start.\n\n'+'More. '.repeat(120))])?.detail).toBeUndefined();
+  expect(claudeStatus({phase:'Thinking',running:true,notes:false,events:[start(2,{type:'thinking',thinking:''}),thought('Private.')]})).toEqual({label:'Thinking',since:Date.parse('2026-12-01T10:00:02Z'),detail:undefined});
+  expect(composing([])).toBeUndefined();
+ });
+ it('stays true in a very long run, of which only the newest events are kept',()=>{
+  const provider=(seq:number,body:any,more={})=>event(seq,'provider_event',{event:{type:'stream_event',event:body,...more}}),piece=provider(5,{type:'content_block_delta',index:1,delta:{type:'input_json_delta',partial_json:'x'}});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[piece]})).toEqual({label:'Preparing the next step',detail:undefined});
+  const live={supported:true,turns:[{role:'user',text:'a',steps:[{...step('sub','Agent'),doing:'Reviewing the plan',end:undefined}]}]},child=provider(5,{type:'content_block_delta',index:0},{parent_tool_use_id:'sub'});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[child],live})).toMatchObject({label:'Running a subagent',detail:'Reviewing the plan'});
+  expect(claudeStatus({phase:'Thinking',running:true,events:[child,event(6,'tool_result',{tool_use_id:'sub'})],live})?.label).toBe('Thinking');
+ });
+ it('says when the service does not answer',()=>{
+  const retry=event(3,'provider_event',{event:{type:'system',subtype:'api_retry',attempt:3,max_retries:10}}),status=(events:any[])=>claudeStatus({phase:'Thinking',running:true,events:[event(1,'start',{}),...events]});
+  expect(status([retry])).toEqual({label:'Claude is not answering, retrying (3 of 10)',since:Date.parse(retry.ts)});
+  expect(status([retry,event(4,'provider_event',{event:{type:'stream_event',event:{type:'message_start'}}})])?.label).toBe('Thinking');
  });
  it('leaves waiting, stalled and failed runs to Library',()=>{
   for(const phase of ['Waiting for you','Stalled','Failed','Stopped','Queued','Compacting','Stopping'])expect(claudeStatus({phase,running:true,events:[call]})).toBeUndefined();
@@ -145,6 +190,11 @@ describe('drawing',()=>{
   expect(html).toMatch(/5 of 9/);expect(html).toMatch(/Show 4 earlier steps/);expect(html).not.toMatch(/Task 3/);expect(html).toMatch(/In progress/);
   expect(renderToStaticMarkup(<PlanCard plan={plan.slice(4,7)} working={false}/>)).toMatch(/Stopped/);
  });
+ it('shows the detail on screen and lets a screen reader hear the phase only',()=>{
+  expect(renderToStaticMarkup(<ActivitySummary phase="Running a command" detail="Checking the build" active startedAt={Date.now()}/>)).toMatch(/role="status".*activity-summary-heard">Running a command<\/span><\/div><span class="activity-summary-detail" aria-hidden="true">Checking the build/);
+  expect(renderToStaticMarkup(<ActivitySummary phase="Finished" active={false} elapsed="3s"/>)).not.toMatch(/activity-summary-(heard|detail)/);
+ });
+ it('draws a note as plain text',()=>{expect(renderToStaticMarkup(<StepNote text="Now the **build**"/>)).toBe('<p class="chat-note">Now the **build**</p>')});
  it('lists background work with its progress',()=>{
   expect(renderToStaticMarkup(<BackgroundList rows={[{id:'w',kind:'workflow',label:'Review the plan',agents:{done:1,total:3,running:['soil','sun']}}]}/>)).toMatch(/Review the plan.*1 of 3 agents done · running soil, sun/);
  });

@@ -73,9 +73,12 @@ export function WorkflowCard({workflow}:{workflow:Workflow}){
  </section>;
 }
 
+/** A short note Claude left between its steps. */
+export function StepNote({text}:{text:string}){return <p className="chat-note">{text}</p>}
+
 /** Commands, subagents and workflows that keep running after their step returned. */
 export function BackgroundList({rows}:{rows:Background[]}){
  const now=useNow(true);
  return <ul className="chat-background" aria-label="Running in the background">{rows.map(row=>{const since=Date.parse(row.since||''),agents=row.agents;
-  return <li key={row.id}><span className="chat-background-dot" aria-hidden="true"/><div><span>{row.label}</span>{agents&&<small>{agents.done} of {agents.total} agents done{agents.running.length>0&&' · running '+agents.running.slice(0,4).join(', ')+(agents.running.length>4?` +${agents.running.length-4}`:'')}</small>}</div>{Number.isFinite(since)&&now>=since&&<time>{formatElapsed(now-since)}</time>}</li>})}</ul>;
+  return <li key={row.id}><span className="chat-background-dot" aria-hidden="true"/><div><span>{row.label}</span>{agents&&<small>{agents.done} of {agents.total} {agents.total===1?'agent':'agents'} done{agents.running.length>0&&' · running '+agents.running.slice(0,4).join(', ')+(agents.running.length>4?` +${agents.running.length-4}`:'')}</small>}</div>{Number.isFinite(since)&&now>=since&&<time>{formatElapsed(now-since)}</time>}</li>})}</ul>;
 }

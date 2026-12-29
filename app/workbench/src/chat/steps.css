@@ -68,3 +68,5 @@
 .chat-workflow-agents li{display:flex;align-items:center;gap:9px;padding:3px 0}
 .chat-workflow-agents li>span{flex:1;min-width:0;color:var(--ink);overflow-wrap:anywhere}
 .chat-workflow-agents li>small{flex:none;font-size:11.5px;font-variant-numeric:tabular-nums}
+.chat-note{margin:10px 0;color:var(--muted);font-size:13px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
+.chat-turn+.chat-note{margin-top:-18px;margin-bottom:18px}

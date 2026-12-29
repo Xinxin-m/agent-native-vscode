@@ -13,10 +13,13 @@ import subprocess
 import threading
 import time
 
+import plan_tool
+
 LABEL_MAX = 140
 DETAIL_MAX = 20000
 # Shown as the task list or handled by the chat itself, never as a step.
-PLAN_TOOLS = {'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'mcp__ccd_turn__update_plan'}
+PLAN_LISTS = {'mcp__ccd_turn__update_plan', plan_tool.TOOL}  # The Claude app's list, and Library's for its own chats.
+PLAN_TOOLS = {'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'} | PLAN_LISTS
 HIDDEN = PLAN_TOOLS | {'mcp__ccd_turn__wrap_up', 'mcp__ccd_session__mark_chapter', 'MarkChapter', 'StructuredOutput'}
 
 IRREGULAR = {
@@ -191,6 +194,7 @@ class Recorder:
         self.notices = set()
         self.plan = []
         self.plan_kind = ''
+        self.shelved = []     # the list of the request before, in case the user only says to go on
         self.tasks = {}
 
     # ---- steps
@@ -208,7 +212,7 @@ class Recorder:
         self.calls[call_id] = (step, name, data)
         if name == 'TodoWrite':
             self._set_plan(data.get('todos'), 'todos')
-        elif name == 'mcp__ccd_turn__update_plan':
+        elif name in PLAN_LISTS:
             self._turn_plan(data)
 
     def result(self, block, detail, at):
@@ -268,15 +272,19 @@ class Recorder:
         items = _json(items)
         if not isinstance(items, list):
             return
-        self.plan_kind = kind
-        self.plan = [{'content': clip(item.get('content') or item.get('subject'), 300),
-                      'status': PLAN_STATES.get(item.get('status'), 'pending')}
-                     for item in items if isinstance(item, dict) and (item.get('content') or item.get('subject'))][:100]
+        rows = [{'content': clip(item.get('content') or item.get('subject'), 300), 'status': PLAN_STATES.get(item.get('status'), 'pending')}
+                for item in items if isinstance(item, dict)]
+        rows = [row for row in rows if row['content']][:100]
+        if items and not rows or kind == 'turn' and not rows:
+            return  # Nothing readable: the tool refuses such a call too.
+        self.plan, self.plan_kind, self.shelved = rows, kind, []
 
     def _turn_plan(self, data):
-        """The Claude app's list: a whole list, 'advance' to the next step, or 1-based step numbers."""
+        """A list that is sent whole once and then moved along: a whole list, 'advance' to the next step, or 1-based step numbers."""
         if data.get('items') is not None:
             return self._set_plan(data['items'], 'turn')
+        if not self.plan and self.shelved:
+            self.plan, self.plan_kind, self.shelved = self.shelved, 'turn', []
         rows = self.plan if self.plan_kind == 'turn' else []
 
         def mark(number, status):
@@ -317,6 +325,8 @@ class Recorder:
 
     def prompt(self):
         """A new message from the user: the app's list belongs to one request; a finished list is done with."""
+        if self.plan_kind == 'turn':
+            self.shelved = self.plan
         if self.plan_kind == 'turn' or all(row['status'] == 'completed' for row in self.plan):
             self.plan, self.plan_kind, self.tasks = [], '', {}
 
