@@ -1,3 +1,4 @@
+import {startCapture} from '../usage/start';
 import {getDocument,GlobalWorkerOptions,type PDFPageProxy} from 'pdfjs-dist';
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 import './document.css';
@@ -10,6 +11,7 @@ const pages:PDFPageProxy[]=await Promise.all(Array.from({length:pdf.numPages},(_
 let mode:ViewMode=(()=>{try{const v=localStorage.getItem('pdf-view-mode');if(v==='single'||v==='spread'||v==='continuous')return v;}catch{}return 'continuous';})();
 declare function acquireVsCodeApi():{getState():any;setState(state:any):void;postMessage(message:any):void};
 const host=acquireVsCodeApi(),saved=host.getState();
+startCapture(events=>host.postMessage({type:'ui-events',events}),'pdf');
 document.getElementById('renew')!.onclick=()=>host.postMessage({type:'renew'});
 let current=Math.max(1,Math.min(pages.length,Number(saved?.current)||1)),zoom=Number(saved?.zoom)||0,scale=1,quietUntil=0;// zoom 0 = fit the pane width
 const step=()=>mode==='spread'?2:1,start=(n:number)=>mode==='spread'?n-((n-1)%2):n;

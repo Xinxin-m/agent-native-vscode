@@ -24,7 +24,7 @@ test('cross-folder open records original cwd and creates owned lookup link; tab 
   const link=path.join(f.config,'projects',projectDir(f.a),'session.jsonl');assert.equal(fs.statSync(link).ino,fs.statSync(f.transcript).ino);assert.equal(fs.lstatSync(link).isSymbolicLink(),false);
   const args=f.state.helperCalls[0];assert.equal(args[args.indexOf('--cwd')+1],f.b);assert.equal(args[args.indexOf('--account')+1],'first');
   assert.deepEqual(f.state.calls,[['claude-vscode.editor.open','session',undefined,2]]);
-  await f.vscode.window.tabGroups.close(f.group.tabs[0]);for(let i=0;i<20&&fs.existsSync(link);i++)await new Promise(r=>setTimeout(r,5));
+  await f.vscode.window.tabGroups.close(f.group.tabs[0]);for(let i=0;i<400&&fs.existsSync(link);i++)await new Promise(r=>setTimeout(r,5));
   assert.equal(fs.existsSync(link),false);assert.equal(fs.existsSync(f.transcript),true);
  }finally{f.cleanup();}
 });

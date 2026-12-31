@@ -1,4 +1,7 @@
 .file-tree .file-row{padding-top:5px;padding-bottom:5px;gap:5px;border-radius:calc(var(--radius)*.5)}
+.file-workspace-chips{display:flex;gap:4px;overflow-x:auto;padding:2px 0 7px;scrollbar-width:thin}
+.file-workspace-chips button{flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;border:1px solid transparent;border-radius:999px;color:var(--muted);font-size:11px}
+.file-workspace-chips button[aria-selected=true]{background:var(--panel);border-color:var(--line);color:var(--ink)}
 .file-tree .file-root{font-weight:500;margin-top:4px}
 .file-tree .file-row small{font-size:10px;color:var(--muted)}
 .file-row-spacer{width:13px;flex:none}

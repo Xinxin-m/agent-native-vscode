@@ -45,6 +45,7 @@ CODEX_LB_ARGS = [arg for key, value in (
     ('model_providers.codex-lb.wire_api', '"responses"'), ('model_providers.codex-lb.supports_websockets', 'true'),
     ('model_providers.codex-lb.requires_openai_auth', 'false')) for arg in ('-c', f'{key}={value}')]
 POOL_OF = {'claude': 'ccs', 'codex': 'codex-lb'}
+PRIORITY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'account_priority.json')
 
 _serving = {}  # pool -> account the previous poll saw serving; the first poll after a start only learns
 _codex_lb = {'opener': None}
@@ -64,7 +65,7 @@ def parse_ccs(raw):
                    for w in a.get('windows') or [] if w.get('used_percent') is not None]
         until = a.get('cooldown_until')
         needs_signin = True if a.get('needs_reauth') is True else False if a.get('quota_ok') is True else None
-        accounts[a['id']] = {'name': a.get('email') or a.get('nickname') or a['id'], 'state': a.get('state') or 'unavailable',
+        accounts[a['id']] = {'name': a.get('email') or a.get('nickname') or a['id'], 'email': a.get('email'), 'state': a.get('state') or 'unavailable',
                              'until': until / 1000 if until else None, 'windows': windows, 'needs_signin': needs_signin}
     order = [aid for aid in raw['order'] if aid in accounts]
     serving = next((aid for aid in order if accounts[aid]['state'] == 'available'), None)
@@ -88,6 +89,7 @@ def parse_codex_lb(accounts_payload, logs_payload):
                             'reset': notices._epoch(a.get('resetAt' + slot))})
         status = a.get('status')
         accounts[a['accountId']] = {'name': a.get('displayName') or a.get('email') or a['accountId'],
+                                    'email': a.get('email'), 'policy': a.get('routingPolicy'),
                                     'state': CODEX_LB_STATES.get(status, 'unavailable'),
                                     'until': None, 'windows': windows,
                                     'needs_signin': True if status == 'reauth_required' else False if status in CODEX_LB_STATES else None}
@@ -115,6 +117,56 @@ def _successor(snap, exclude, now):
 def _usage(account, window, now):
     text = f"{account['name']} is at {window['percent']:g}% of its {window['label']} limit"
     return text + (f" (resets {notices.reset_text(window['reset'], now)})" if window['reset'] else '')
+
+
+def read_priority(path=PRIORITY_FILE):
+    """Ordered tiers per pool from account_priority.json: {pool: [[email, ...], ...]}, best tier first."""
+    with open(path) as handle:
+        raw = json.load(handle)
+    tiers = {}
+    for pool, listed in raw.items():
+        if not isinstance(listed, list) or not all(isinstance(t, list) and t and all(isinstance(e, str) for e in t) for t in listed):
+            raise ValueError(f'{path}: {pool} must be a list of non-empty lists of emails')
+        tiers[pool] = [[e.casefold() for e in t] for t in listed]
+    return tiers
+
+
+def _weekly_reset(account, now):
+    """When the account's shared weekly quota ends; unknown or already past sorts last."""
+    return min((w['reset'] for w in account['windows'] if w['kind'] in ('seven_day', '7d') and w['reset'] and w['reset'] > now),
+               default=float('inf'))
+
+
+def rank(snap, tiers, threshold, now):
+    """Account ids in the order they should serve: usable accounts first (available, below the
+    threshold), then by tier (unlisted accounts last), then the weekly quota that ends soonest,
+    then the most remaining capacity. One model's own limit (weekly_scoped) does not make the
+    account unusable for the others; the proxy skips it for that model."""
+    def key(aid):
+        account = snap['accounts'][aid]
+        worst = _worst(dict(account, windows=[w for w in account['windows'] if not w['kind'].startswith('weekly_scoped')]), now)
+        usable = account['state'] == 'available' and (worst is None or worst['percent'] < threshold)
+        who = (account.get('email') or account['name']).casefold()
+        tier = next((i for i, t in enumerate(tiers) if who in t), len(tiers))
+        return (not usable, tier, _weekly_reset(account, now), worst['percent'] if worst else 0, aid), usable, tier
+    keyed = {aid: key(aid) for aid in snap['accounts']}
+    return sorted(keyed, key=lambda aid: keyed[aid][0]), keyed
+
+
+def plan(snap, tiers, threshold, now):
+    """What to change so the pool serves in tier order. Claude (CCS) takes a drain order. codex-lb takes a
+    routing policy per account: the best usable tier is burn_first, everything else preserve; with no
+    usable account all are normal. Empty when the pool already matches."""
+    if not tiers or not snap['accounts']:
+        return {}
+    order, keyed = rank(snap, tiers, threshold, now)
+    if snap['pool'] == 'ccs':
+        return {'order': order} if order != snap['order'] else {}
+    best = next((keyed[aid][2] for aid in order if keyed[aid][1]), None)
+    wanted = {aid: 'normal' if best is None else 'burn_first' if keyed[aid][1] and keyed[aid][2] == best else 'preserve'
+              for aid in order}
+    changed = {aid: p for aid, p in wanted.items() if p != snap['accounts'][aid].get('policy')}
+    return {'policies': changed} if changed else {}
 
 
 def events(snap, previous, threshold, now):
@@ -169,10 +221,10 @@ def _codex_lb_login():
     return opener
 
 
-def _codex_lb_json(path, body=None):
+def _codex_lb_json(path, body=None, method='POST'):
     url = CODEX_LB + path
     request = url if body is None else urllib.request.Request(
-        url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+        url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'}, method=method)
     for attempt in range(2):
         if _codex_lb['opener'] is None:
             _codex_lb['opener'] = _codex_lb_login()
@@ -187,6 +239,17 @@ def _codex_lb_json(path, body=None):
 
 def read_codex_lb():
     return parse_codex_lb(_codex_lb_json('/api/accounts'), _codex_lb_json('/api/request-logs?limit=1'))
+
+
+def apply_plan(snap, change):
+    if 'order' in change:
+        result = subprocess.run(['ccs', 'cliproxy', 'accounts', 'order', 'claude', '--set', ','.join(change['order'])],
+                                capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, PATH='/opt/homebrew/bin:' + os.environ.get('PATH', '')))
+        if result.returncode != 0:
+            raise ValueError('ccs drain order not set: ' + result.stderr.strip()[:200])
+    for aid, policy in change.get('policies', {}).items():
+        _codex_lb_json(f'/api/accounts/{aid}/routing-policy', {'routingPolicy': policy}, method='PUT')
 
 
 def _is_provider_url(url, hosts):
@@ -375,8 +438,9 @@ def route(launch, tool, catalog_path, enabled=True, session_id=None):
 
 
 # ---------------------------------------------------------------- loop
-def poll(path, threshold, now=None, readers=(read_ccs, read_codex_lb)):
-    """One pass over both pools. A pool that is down or answers malformed data is skipped with a log line."""
+def poll(path, threshold, now=None, readers=(read_ccs, read_codex_lb), priority=None, apply=apply_plan):
+    """One pass over both pools. A pool that is down or answers malformed data is skipped with a log line.
+    With `priority` (read_priority()), each pool is also steered to serve in tier order."""
     now = time.time() if now is None else now
     for read in readers:
         try:
@@ -384,6 +448,13 @@ def poll(path, threshold, now=None, readers=(read_ccs, read_codex_lb)):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"pools: {read.__name__}: {type(error).__name__}: {error}")
             continue
+        try:
+            change = plan(snap, (priority or {}).get(snap['pool']), threshold, now)
+            if change:
+                apply(snap, change)
+                print(f"pools: {snap['pool']}: priority applied {change}")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"pools: {snap['pool']}: priority not applied: {type(error).__name__}: {error}")
         for event in events(snap, _serving.get(snap['pool']), threshold, now):
             notices.announce(path, event['key'], event['kind'], event['message'], at=event['at'],
                              account_id=event['account_id'], now=now)
@@ -391,3 +462,12 @@ def poll(path, threshold, now=None, readers=(read_ccs, read_codex_lb)):
             notices.observe_pool_signin(path, snap['pool'], aid, account['name'], account.get('needs_signin'), now)
         if snap['serving']:
             _serving[snap['pool']] = snap['serving']
+
+
+if __name__ == '__main__':
+    tiers = read_priority()
+    for read in (read_ccs, read_codex_lb):
+        snap = read()
+        change = plan(snap, tiers.get(snap['pool']), 90, time.time())
+        apply_plan(snap, change)
+        print(snap['pool'], change or 'already in order')

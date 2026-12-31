@@ -8,7 +8,7 @@ function fixture({layout,active,tabs=[]}){
   if(args[0]==='vscode.getEditorLayout')return layout;
   if(args[0]==='workbench.action.newGroupRight'){const g={viewColumn:groups.length+1,tabs:[]};groups.push(g);tabGroups.activeTabGroup=g;}}}};
  const scope={api:async()=>({roots:[]}),fileOpens:require('../file-tab.cjs').serializeFileOpens(),revealFileTab:require('../file-tab.cjs').revealFileTab,preferenceWrites:{settled:Promise.resolve()},vscode,path,preferences:{maxAutoPanes:3,openDefault:'right'},...panes,fs:{stat:async()=>({isFile:()=>true})},filesTab:{},require:()=>({workspaceFor:async()=>{}})};
- const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn,fromColumn){'),end=source.indexOf('\n function connect(',start);
+ const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn,fromColumn,link){'),end=source.indexOf('\n function connect(',start);
  vm.runInNewContext(source.slice(start,end)+'\nthis.open=open;',scope);
  return {open:scope.open,calls,column:()=>calls.find(c=>['vscode.open','vscode.openWith'].includes(c[0])).at(-1).viewColumn,split:()=>calls.some(c=>c[0]==='workbench.action.newGroupRight')};
 }

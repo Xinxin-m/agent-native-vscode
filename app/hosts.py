@@ -18,7 +18,8 @@ A cluster is a remote_sources entry in data/config.json, for example
  "live_host":"cluster-compute","node_pattern":"node-\\d+","login_aliases":["cluster"]}:
 host is its data-transfer alias, live_host an allocated compute node whose
 hostname must match node_pattern, and login_aliases never execute. No scheduler
-polling, allocation creation, SSH key enrollment, network changes or background probes.
+polling, allocation creation, SSH key enrollment or network changes. A requested
+Slurm probe can refresh its compute-node route once after a transient SSH failure.
 """
 import json
 import os
@@ -182,6 +183,11 @@ def _ssh_probe_error(stderr, host):
         return 'The SC SSH route refused the connection. Retry to check the current allocation.' if host.get('kind') == 'slurm' else 'The execution host refused its SSH connection.'
     if 'timed out' in detail or 'operation timeout' in detail:
         return 'The SSH connection to the execution host timed out.'
+    if any(reason in detail for reason in ('connection reset', 'connection closed by', 'broken pipe')):
+        return 'The SSH connection to the execution host was reset.'
+    if any(reason in detail for reason in ('no route to host', 'network is unreachable', 'host is down',
+                                           'could not resolve hostname')):
+        return 'The execution host did not answer over the network.'
     if "can't open file" in detail and 'no such file or directory' in detail:
         return 'The Library connector is missing on the execution host.'
     return 'SSH connector unavailable. Check its installation, SSH alias and host key.'
@@ -194,14 +200,22 @@ def _probe_inventory(host, timeout):
     try:
         argv = host_connector.ssh_command(host, 'inventory')
         result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-        transient = ('connection refused', 'connection reset by peer', 'connection closed by remote host',
-                     'operation timed out', 'kex_exchange_identification: read: connection reset')
-        remaining = started + timeout - time.monotonic()
+        detail = (result.stderr or '').lower()
+        transient = ('timed out', 'operation timeout', 'connection refused', 'connection reset by peer',
+                     'connection closed by remote host', 'kex_exchange_identification: read: connection reset')
+        permanent = ('permission denied (', 'too many authentication failures', 'host key',
+                     'remote host identification has changed', 'no running slurm job named', 'pam_slurm_adopt')
         if (host.get('kind') == 'slurm' and result.returncode == 255 and
-                any(reason in (result.stderr or '').lower() for reason in transient) and remaining > 1):
-            time.sleep(.25)
-            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    timeout=max(.1, started + timeout - time.monotonic()))
+                any(reason in detail for reason in transient) and not any(reason in detail for reason in permanent)):
+            # Refresh the lookup once within the shared probe. Send waits for the
+            # verified result and can then dispatch its original draft normally.
+            remaining = started + timeout - time.monotonic()
+            if remaining > NODE_LOOKUP_TIMEOUT_S + 1:
+                refresh_node(host)
+            remaining = started + timeout - time.monotonic()
+            if remaining > 1:
+                result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                        timeout=remaining)
         if result.returncode:
             raise ValueError(_ssh_probe_error(result.stderr, host))
         if len(result.stdout) > 2_000_000:
@@ -285,6 +299,7 @@ def post_probe(req, query, body):
 
 
 NODE_LOOKUP = os.environ.get('LIBRARY_SLURM_NODE_LOOKUP', '')
+NODE_LOOKUP_TIMEOUT_S = 8
 
 
 def refresh_node(host):
@@ -292,8 +307,9 @@ def refresh_node(host):
     if host.get('kind') != 'slurm' or not NODE_LOOKUP or not os.access(NODE_LOOKUP, os.X_OK):
         return
     try:
-        subprocess.run([NODE_LOOKUP, '--refresh'], stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
-    except subprocess.TimeoutExpired:
+        subprocess.run([NODE_LOOKUP, '--refresh'], stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=NODE_LOOKUP_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
         pass  # the probe that follows reports the connection state
 
 

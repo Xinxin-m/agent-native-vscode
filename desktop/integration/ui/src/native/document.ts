@@ -1,3 +1,4 @@
+import {startCapture} from '../usage/start';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import {Markdown} from '@tiptap/markdown';
@@ -12,6 +13,7 @@ import './document.css';
 import {PINCH_JS} from './pinch';
 declare const acquireVsCodeApi:any;
 const host=acquireVsCodeApi(),boot=(window as any).__DOCUMENT_BOOT__;
+startCapture(events=>host.postMessage({type:'ui-events',events}),'document');
 let version=boot.version,editor:Editor,loading=false,inFlight=false,queued:any=null,latestDraft:any=null,saveRequested=false,frontmatter="",markdownBase="";
 const status=document.getElementById('status')!,content=document.getElementById('document')!;
 const toolbar=document.getElementById('toolbar')!;

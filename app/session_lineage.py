@@ -4,19 +4,23 @@ The tree is served from a snapshot of index/enrich/flags/projects that is
 rebuilt in the background when one of those files changes, so opening a tree
 never waits on parsing the 20+ MB index. Resume availability globs native
 session stores (thousands of directory reads), which under a busy server's GIL
-took over a minute per tree; it is checked off the request path and cached.
+took took over a minute per tree; it is checked off the request path and cached.
+Building one tree still makes thousands of small file checks (one per run
+journal), so each request starts a build, waits briefly for it, and otherwise
+answers with the tree it holds, marked `refreshing`.
 """
 import json
 import os
 import threading
+import time
 
 import agent_activity
+import json_cache
 from indexer import LINEAGE_FIELDS, resolve_lineage
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 INPUTS = (('index', {}), ('enrich', {}), ('chat_flags', {}), ('projects', {}))
 
-_FILES = {}  # name -> (stamp, parsed); read only by this module
 _SNAP = {}  # 'value': latest snapshot
 _BUILD = threading.Lock()
 _RESUME = {}  # (key, transcript signature, accounts stamp) -> availability
@@ -33,17 +37,15 @@ def _stamp(name):
 
 
 def _load(name, default):
-    stamp = _stamp(name)
-    hit = _FILES.get(name)
-    if hit and hit[0] == stamp:
-        return hit[1]
-    try:
-        with open(os.path.join(DATA, name + '.json')) as fh:
-            value = json.load(fh)
-    except (OSError, ValueError):
-        return default
-    _FILES[name] = (stamp, value)
-    return value
+    return json_cache.current(os.path.join(DATA, name + '.json'), default)
+
+
+TREE_WAIT = .05  # seconds a request waits for a new tree when it holds an older one
+TREE_STUCK = 10  # past this many seconds in one build, wait for it instead of serving the held tree
+MAX_TREES = 200
+_TREES = {}  # (DATA, key) -> last tree built
+_TREE_JOBS = {}  # (DATA, key) -> the build in progress
+_TREE_LOCK = threading.Lock()
 
 
 def effective_assignments(index, assignments):
@@ -84,8 +86,8 @@ def _rebuild(force=False):
         if snap and snap['stamps'] == stamps and not force:
             return snap
         index, enrich, flags, projects = (_load(name, default) for name, default in INPUTS)
-        # resolve_lineage edits the parsed index in place; this module owns that object.
-        index = resolve_lineage(index)
+        # resolve_lineage edits rows in place, and the parsed ones are shared.
+        index = resolve_lineage({key: dict(meta) for key, meta in index.items()})
         by_root = {}
         for key, meta in index.items():
             by_root.setdefault(meta.get('root_key') or key, []).append(key)
@@ -156,8 +158,47 @@ def node_state(node):
     return 'failed' if node.get('status') in ('failed', 'error') else 'finished'
 
 
+class _TreeJob:
+    def __init__(self, slot):
+        self.slot, self.done, self.value, self.error = slot, threading.Event(), None, None
+        self.started = time.monotonic()
+
+    def run(self):
+        try:
+            self.value = _build_tree(self.slot[1])
+        except Exception as exc:
+            self.error = exc
+        with _TREE_LOCK:
+            _TREES.pop(self.slot, None)
+            if self.error is None and 'error' not in self.value:
+                _TREES[self.slot] = self.value
+                while len(_TREES) > MAX_TREES:
+                    del _TREES[next(iter(_TREES))]
+            _TREE_JOBS.pop(self.slot, None)
+        self.done.set()
+
+
 def session_tree(req, query, body):
-    key = (query or {}).get('key') or ''
+    """The newest tree. When a build takes longer than TREE_WAIT, the held one with
+    `refreshing`: that build goes on and answers the next request. A failed build
+    drops the held tree, so an old one never hides an error, and a build stuck for
+    TREE_STUCK seconds is waited for, so an old one is never served for good."""
+    slot = (DATA, (query or {}).get('key') or '')
+    with _TREE_LOCK:
+        held, job = _TREES.get(slot), _TREE_JOBS.get(slot)
+        if job is None:
+            job = _TreeJob(slot)
+            threading.Thread(target=job.run, daemon=True).start()
+            _TREE_JOBS[slot] = job  # after start: a thread that cannot start leaves no job behind
+    fresh = held and time.monotonic() - job.started < TREE_STUCK
+    if not job.done.wait(TREE_WAIT if fresh else None):
+        return dict(held, refreshing=True)
+    if job.error:
+        raise job.error
+    return job.value
+
+
+def _build_tree(key):
     snap = _snapshot(key)
     index = snap['index']
     from broker import observed_subagents

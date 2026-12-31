@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {sharedRunPatch,submittedMessages,nativeRunError} from './sharedRuns';
+import {sharedRunPatch,submittedMessages,nativeRunError,placeSent} from './sharedRuns';
 import {createConversationStore} from '../state/conversations';
 describe('shared run following',()=>{
  it('adopts a new run after a terminal run while retaining unsent drafts and retries',()=>{
@@ -27,7 +27,23 @@ describe('shared run following',()=>{
   expect(submittedMessages([{role:'user',text:'hello',ts:'2026-11-15T09:00:02Z'}],sent,run)).toHaveLength(0);
  });
  it('explains native writer collisions while raw error remains available',()=>{
-  expect(nativeRunError('thread already has an active writer')).toContain('native Codex client');
+  expect(nativeRunError('thread already has an active writer')).toContain('Another Codex client');
   expect(nativeRunError('Something else')).toBe('Something else');
+ });
+});
+describe('a sent message Claude has not read yet',()=>{
+ const at=(minute:number)=>`2026-12-31T10:${String(minute).padStart(2,'0')}:00Z`;
+ const reply={role:'assistant',text:'Before.\n\nAfter.\n\nLast.',ts:at(20),parts:[{at:0,ts:at(2)},{at:9,ts:at(12)},{at:17,ts:at(20)}]};
+ const turns=[{role:'user',text:'Go',ts:at(0)},reply];
+ const shown=(rows:any[])=>rows.map(r=>r.sent?'P:'+r.sent.text:r.text);
+ it('sits above the replies recorded after she sent it, inside a joined reply too',()=>{
+  const {rows,waiting}=placeSent(turns,[{text:'B',operation:'steer',sentAt:at(5)},{text:'C',operation:'steer',sentAt:at(15)}]);
+  expect(shown(rows)).toEqual(['Go','Before.','P:B','After.','P:C','Last.']);
+  expect(waiting).toEqual([]);expect(rows[1].whole).toBe(reply);
+ });
+ it('waits below when nothing was recorded after it, or when it was not delivered',()=>{
+  const sent=[{text:'B',operation:'steer',sentAt:at(25)},{text:'C',operation:'steer',sentAt:at(5),resend:true},{text:'D',operation:'queue',sentAt:at(3),ts:at(25)}];
+  const {rows,waiting}=placeSent(turns,sent);
+  expect(rows).toEqual(turns);expect(waiting).toEqual(sent);
  });
 });

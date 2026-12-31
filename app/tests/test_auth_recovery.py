@@ -1,6 +1,6 @@
 import json,tempfile,unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 import auth_failure,auth_recovery,broker,host_connector,indexer
 
 class RecoveryTests(unittest.TestCase):
@@ -31,6 +31,71 @@ class RecoveryTests(unittest.TestCase):
   auth_recovery.recover(self.obj,{'id':self.run['id'],'action':'handoff','provider':'codex'});s=self.specs[-1]
   self.assertEqual(s['source_turn'],3);self.assertEqual(s['session_id'],'');self.assertEqual(s['provider'],'codex')
   self.assertIn('Earlier answer',s['prompt']);self.assertNotIn('TOOL_SECRET',s['prompt']);self.assertNotIn('weekly limit',s['prompt']);self.assertNotIn('Recorded tool',s['prompt']);self.assertEqual(s['context_omitted_chars'],0)
+ def native(self,*rows):
+  path=self.root/'s.jsonl';path.write_text(''.join(json.dumps(dict(r,sessionId='s',cwd=str(self.root)))+'\n' for r in rows));self.chat['file']=self.meta['file']=str(path)
+  self.index.write_text(json.dumps({self.key:self.meta}));(self.chats/(self.key+'.json')).write_text(json.dumps(self.chat))
+ def blocked(self,raw="API Error: 403 This conversation can\u2019t be continued in this organization. Sign in to the other organization where it was used.",answer=None):
+  rows=[{'type':'user','timestamp':'2026-12-30T09:00:00Z','message':{'role':'user','content':'Earlier request'}},{'type':'assistant','timestamp':'2026-12-30T09:01:00Z','message':{'role':'assistant','model':'claude-opus-5-6','content':[{'type':'text','text':'Earlier answer'}]}},
+   {'type':'user','timestamp':'2099-01-01T00:00:00Z','message':{'role':'user','content':'Please continue'}}]
+  if answer:rows.append({'type':'assistant','timestamp':'2099-01-01T00:00:01Z','message':{'role':'assistant','model':'claude-opus-5-6','content':[{'type':'text','text':answer}]}})
+  rows.append({'type':'assistant','timestamp':'2099-01-01T00:00:02Z','isApiErrorMessage':True,'message':{'role':'assistant','model':'<synthetic>','content':[{'type':'text','text':raw}]}})
+  self.native(*rows);self.obj.store.update(self.run['id'],error=raw,failure=auth_failure.classify('claude',raw,'claude-old'),account_pool={'pool':'ccs','status':'pooled'},model='opus',conversation_key=self.key)
+ def pool(self,state):
+  import pools
+  return patch.object(pools,'read_ccs',return_value={'accounts':{'old':{'state':'cooling'},'next':{'state':state,'needs_signin':False}}})
+ def move(self,state='available'):
+  import quota_failover
+  with self.pool(state):return quota_failover.continue_new_session(self.obj,self.run['id'],{'proc':Mock(poll=Mock(return_value=1))})
+ def test_prompt_refused_by_organization_is_sent_in_a_new_session_of_the_same_chat(self):
+  self.blocked();run=self.move();s=self.specs[-1]
+  self.assertEqual((s['message'],s['session_id'],s['conversation_key'],s['model'],s['provider']),('Please continue','',self.key,'opus','claude'))
+  self.assertIn('Earlier answer',s['prompt']);self.assertIn(self.chat['file'],s['prompt']);self.assertNotIn('organization',s['prompt'].split('</context>')[0].split('<context>')[1])
+  source=self.obj.store.get(self.run['id']);self.assertEqual((source['quota_failover']['status'],source['quota_failover']['successor_run_id']),('continued',run['id']))
+  chat={'id':'n','source':'claude','last_run_id':run['id'],'quota_failover_from':dict(s['quota_failover_from'],native_session_id='n'),'turns':[{'role':'user','text':s['prompt']}]}
+  indexer.mark_quota_handoff_seed(chat,dict(run,session_id='n',quota_failover_from=chat['quota_failover_from']))
+  self.assertEqual(chat['turns'],[{'role':'user','text':'Please continue'}])  # her own words, not the transferred context
+  self.move();self.assertEqual(len(self.specs),1)
+ def test_turn_cut_off_midway_continues_without_repeating_finished_work(self):
+  self.blocked("API Error: 503 This conversation's original Claude account is unavailable. Retry when its quota resets or its sign-in is restored.",'Half done')
+  path=Path(self.chat['file']);path.write_text(json.dumps({'type':'user','sessionId':'s','isCompactSummary':True,'timestamp':'2026-12-30T08:00:00Z','message':{'role':'user','content':'<system-reminder>internal</system-reminder>Summary of older work'}})+'\n'+path.read_text())
+  self.move();s=self.specs[-1];self.assertIn('Summary of older work',s['prompt'].split('</context>')[0]);self.assertIn('Do not repeat completed actions',s['message']);self.assertTrue(s['message'].endswith('Please continue'));self.assertIn('Half done',s['prompt']);self.assertEqual(s['quota_failover_from']['request'],'Please continue')
+  self.assertIn('<system-reminder>',s['prompt']);run=self.obj.store.list()[0];chat={'id':'n','source':'claude','last_run_id':run['id'],'quota_failover_from':dict(s['quota_failover_from'],native_session_id='n'),'turns':[{'role':'user','text':indexer.clean_user_text(s['prompt'])}]}
+  indexer.mark_quota_handoff_seed(chat,dict(run,session_id='n',quota_failover_from=chat['quota_failover_from']));self.assertEqual(chat['turns'][0]['text'],'Please continue')
+ def test_later_messages_and_attachments_keep_the_first_message_as_written(self):
+  import hashlib
+  self.blocked();run=self.move();sent=dict(self.specs[-1],attachment_records=[{'name':'a.pdf','path':'/a.pdf','mime':'application/pdf'}])
+  self.obj.store.update(run['id'],attachment_records=sent['attachment_records']);seed=self.obj.store.get(run['id']);ctrl={'lockfiles':[]};self.obj._bind(run['id'],seed,'n',ctrl)
+  for handle in ctrl['lockfiles']:self.addCleanup(handle.close)
+  seed=self.obj.store.get(run['id']);origin=seed['quota_failover_from'];self.assertEqual(origin['seed_run_id'],run['id'])
+  chat={'id':'n','source':'claude','last_run_id':'follow-up','quota_failover_from':origin,'turns':[{'role':'user','text':broker.Broker._input_text(sent)}]}
+  indexer.mark_quota_handoff_seed(chat,seed);self.assertEqual(chat['turns'][0]['text'],'Please continue')
+ def test_session_refused_before_it_was_indexed_still_continues(self):
+  import sessions_cli
+  self.blocked();path=self.chat['file'];self.index.write_text('{}');(self.chats/(self.key+'.json')).unlink()
+  with patch.object(sessions_cli,'find_transcript',return_value=(path,'mac')):self.assertTrue(self.move())
+  self.assertIn('Earlier answer',self.specs[-1]['prompt']);self.assertEqual(self.specs[-1]['message'],'Please continue')
+ def test_stop_during_the_account_check_starts_nothing(self):
+  import pools,quota_failover
+  self.blocked();rid=self.run['id'];ctrl={'proc':Mock(poll=Mock(return_value=1))};self.obj.active[rid]=ctrl;self.obj.store.update(rid,quota_failover={'status':'switching'})
+  def check():
+   self.obj._control(rid,{'action':'interrupt'});return {'accounts':{'next':{'state':'available'}}}
+  with patch.object(pools,'read_ccs',side_effect=check):self.assertIsNone(quota_failover.continue_new_session(self.obj,rid,ctrl))
+  self.assertFalse(self.specs);self.assertEqual(self.obj.store.get(rid)['quota_failover']['status'],'blocked')
+ def test_a_running_continuation_is_bound_to_its_chat_before_it_ends(self):
+  self.blocked();run=self.move();spec=self.specs[-1];home=self.root/'home';folder=home/'execution'/'runs'/run['id'];folder.mkdir(parents=True)
+  origin=dict(spec['quota_failover_from'],native_session_id='n',seed_run_id=run['id']);(folder/'run.json').write_text(json.dumps(dict(spec,id=run['id'],session_id='n',status='running',quota_failover_from=origin)))
+  chat={'id':'n','source':'claude','ts_first':'2026-12-31T00:00:00Z','turns':[{'role':'user','text':spec['prompt']}]}
+  with patch.object(indexer,'DATA',str(home)):indexer.bind_running_handoff(chat);indexer.mark_quota_handoff_seed(chat)
+  self.assertEqual((chat['conversation_key'],chat['last_run_id'],chat['turns'][0]['text']),(self.key,run['id'],'Please continue'))
+ def test_no_free_account_keeps_the_chat_and_offers_the_other_provider(self):
+  import quota_failover
+  self.blocked();self.assertIsNone(self.move('cooling'));self.assertFalse(self.specs)
+  run=self.obj.store.get(self.run['id']);self.assertEqual(run['quota_failover']['status'],'blocked');self.assertEqual(quota_failover.provider_switch(run,{})['to'],'codex')
+ def test_new_session_never_loops_and_ordinary_errors_never_move(self):
+  import quota_failover
+  self.blocked();self.obj.store.update(self.run['id'],new_session_attempts=2);self.assertIsNone(self.move())
+  self.obj.store.update(self.run['id'],new_session_attempts=0,failure=auth_failure.classify('claude','API Error: 500 overloaded'));self.assertIsNone(self.move())
+  self.blocked();self.assertFalse(quota_failover.new_session_eligible(self.obj.store.get(self.run['id']),{'stop':True}));self.assertFalse(self.specs)
  def test_login_uses_bound_account_normalizes_inline_flow(self):
   import accounts
   with patch.object(accounts,'start_login',return_value={'ok':True,'login_id':'login','authorization_url':'https://example.com/auth','code_required':True}) as start:

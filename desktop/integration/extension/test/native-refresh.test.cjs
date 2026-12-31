@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const ts=require('../../../vscode/node_modules/typescript');
 const file=path.join(__dirname,'../../ui/src/native/refresh.ts');let createNativeRefresh;
-if(fs.existsSync(file)){const box={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,box);createNativeRefresh=box.exports.createNativeRefresh}
+if(fs.existsSync(file)){const box={exports:{},setTimeout,clearTimeout};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,box);createNativeRefresh=box.exports.createNativeRefresh}
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};const tick=()=>new Promise(setImmediate);
 test('slow attention does not delay history or independent account updates',async()=>{
  assert.ok(createNativeRefresh,'Refresh controller exists');const attention=deferred(),updates=[];

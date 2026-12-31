@@ -1,4 +1,5 @@
-.cc-body:has(.cc-graph){display:flex;flex-direction:column;overflow:hidden;padding:0}
+.cc-body:has(.cc-graph){position:relative;display:flex;flex-direction:column;overflow:hidden;padding:0}
+.cc-body:has(.cc-graph)>.cc-thread-editor{position:absolute;inset:10px 10px auto;max-height:calc(100% - 20px);overflow:auto;z-index:4;margin:auto;box-shadow:0 4px 16px color-mix(in srgb,var(--ink) 12%,transparent)}
 .cc-body:has(.cc-graph)>.cc-work{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}
 .cc-body:has(.cc-graph)>.cc-work>.cc-graph{flex:1;width:100%;height:100%;min-width:0;min-height:0}
 .cc-graph{position:relative;overflow:hidden;color:var(--ink)}
@@ -6,31 +7,55 @@
 .cc-graph-viewport[data-dragging=true]{cursor:grabbing}
 .cc-graph-viewport:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .cc-graph-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
-.cc-graph-edges{position:absolute;inset:0;overflow:visible;pointer-events:none}
-.cc-graph-edges path{fill:none;stroke:color-mix(in srgb,var(--muted) 39%,var(--line));stroke-width:1.35;vector-effect:non-scaling-stroke}
-.cc-graph-edges path[data-current=true],.cc-graph-edges .is-current{stroke:var(--accent);stroke-width:1.8}
-.cc-graph-node{position:absolute;min-width:0;color:var(--ink)}
-.cc-graph-node-card{position:relative;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--panel);box-shadow:0 2px 8px color-mix(in srgb,var(--ink) 6%,transparent)}
-.cc-graph-node[data-kind=project]>.cc-graph-node-card{border-color:color-mix(in srgb,var(--accent) 35%,var(--line));background:var(--accent-soft)}
-.cc-graph-node-head{display:flex;flex-direction:column;justify-content:center;min-width:0;padding:9px 11px}
-.cc-graph-node[data-kind=project] .cc-graph-node-head{min-height:60px;padding:10px 12px}
-.cc-graph-node-title{display:block;min-width:0;flex:1;overflow-wrap:anywhere;font-size:13px;font-weight:600;line-height:1.4}
-.cc-graph-node[data-kind=project] .cc-graph-node-title{font-size:13px;font-weight:650;letter-spacing:-.01em}
-.cc-graph-node-meta{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;margin-top:3px;color:var(--muted);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
-.cc-graph-node[data-kind=project] .cc-graph-node-meta{font-size:10px}
-.cc-graph-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:5px;padding:1px 0;color:inherit}.cc-graph-toggle svg{flex:none;color:var(--muted)}
-.cc-graph-toggle:hover{background:var(--hover);color:var(--ink)}
-.cc-graph-node[data-kind=project] .cc-graph-toggle svg{color:var(--accent)}
-.cc-graph-node[data-current=true]>.cc-graph-node-card{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 13%,transparent),0 3px 10px color-mix(in srgb,var(--ink) 6%,transparent)}
-.cc-graph-node[data-kind=task]>.cc-graph-node-card{border-left:3px solid color-mix(in srgb,var(--muted) 45%,var(--line))}
-.cc-graph-node[data-kind=task][data-state=doing]>.cc-graph-node-card,.cc-graph-node[data-kind=task][data-state=running]>.cc-graph-node-card{border-left-color:var(--accent)}
-.cc-graph-node[data-kind=task][data-state=blocked]>.cc-graph-node-card{border-left-color:#bf822d}
-.cc-graph-node[data-kind=task] .cc-card{border:0;border-radius:0;background:transparent;box-shadow:none}
+.cc-graph-edges{position:absolute;inset:0;pointer-events:none}
+.cc-graph-edges path{fill:none;stroke:color-mix(in srgb,var(--muted) 38%,var(--line));stroke-width:1.2;vector-effect:non-scaling-stroke}
+.cc-graph-edges path[data-current=true]{stroke:var(--accent);stroke-width:1.8}
+.cc-graph-column{position:absolute;top:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent;touch-action:pan-y;overflow-anchor:none}
+.cc-graph-node{container-type:inline-size;position:absolute;left:6px;min-width:0;color:var(--ink);scroll-margin-block:6px}
+.cc-graph-node-card{position:relative;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.cc-graph-node:not([data-kind=project])>.cc-graph-node-card{border-left-width:5px}
+.cc-graph-node[data-current=true]>.cc-graph-node-card{outline:2px solid var(--accent);outline-offset:2px}
+.cc-graph-node-head{display:flex;align-items:center;min-width:0;padding-right:5px}
+.cc-graph-node-head[data-placement]::after{content:"";position:absolute;height:2px;left:0;right:0;background:var(--accent)}
+.cc-graph-node-head[data-placement=before]::after{top:-8px}
+.cc-graph-node-head[data-placement=after]::after{bottom:-8px}
+.cc-graph-toggle{display:flex;align-items:center;gap:6px;min-width:0;flex:1;min-height:46px;text-align:left;padding:9px 5px 9px 11px;color:inherit}
+.cc-graph-toggle:hover,.cc-graph-node .cc-card>button:hover{background:transparent;color:var(--accent)}
+.cc-graph-node button:focus-visible,.cc-graph-node summary:focus-visible{outline-offset:-2px}
+.cc-graph-copy{min-width:0;flex:1}
+.cc-graph-node-title,.cc-graph-node-meta{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;font-size:13px;font-weight:600;line-height:1.4}
+.cc-graph-node-meta{margin-top:3px;color:var(--muted);font-size:11px;font-weight:400;-webkit-line-clamp:2}
+.cc-graph-node[data-kind=project] .cc-graph-toggle{min-height:38px;padding-block:4px}
+.cc-graph-node[data-kind=project][data-empty=true]:not([data-current=true]) .cc-graph-node-title{color:var(--muted);font-weight:500}
+.cc-graph-node[data-kind=project][data-empty=true] .cc-graph-count{opacity:0}
+.cc-graph-node[data-kind=project] .cc-graph-node-title{font-weight:650;letter-spacing:-.01em;line-height:1.25}
+.cc-graph-count{position:relative;display:grid;place-items:center;min-width:14px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.cc-graph-count:has(svg){color:transparent}
+.cc-graph-count svg{position:absolute;color:var(--accent)}
+.cc-graph-node-head .cc-mini,.cc-graph-node-head summary{flex:none;width:23px;height:28px}
+.cc-graph-node:has(.cc-thread-menu[open]){z-index:2}
+.cc-graph-node .cc-thread-menu>div{min-width:max-content;max-height:var(--menu-height);overflow-y:auto}
+.cc-graph-node .cc-thread-menu>div button{white-space:nowrap}
+.cc-graph-node .cc-thread-menu[data-up=true]>div{bottom:100%;top:auto}
+.cc-graph-node[data-kind=task] .cc-card{border:0;border-radius:8px;background:transparent;box-shadow:none}
 .cc-graph-node[data-kind=task] .cc-card>button,.cc-graph-node[data-kind=task] .cc-card>div{padding:10px 9px;min-height:0}
-.cc-graph-node[data-kind=task] .cc-card-copy strong{font-size:12px;line-height:1.4}
-.cc-graph-node[data-kind=task] .cc-card-copy small,.cc-graph-node[data-kind=task] .cc-card-context{font-size:10px}
-.cc-graph-node[data-kind=more]>.cc-graph-node-card{border-style:dashed;background:color-mix(in srgb,var(--panel) 80%,var(--paper))}
-.cc-graph-more{width:100%;padding:9px 12px;color:var(--accent);font-size:12px;text-align:left}.cc-graph-more:hover{background:var(--hover)}
+.cc-graph-node[data-kind=task] .cc-card-copy strong{font-size:13px;line-height:1.4}
+.cc-graph-node[data-kind=task] .cc-card-copy small,.cc-graph-node[data-kind=task] .cc-card-context{font-size:11px}
+/* Task actions share the evidence row, so a card is only as tall as its text. */
+.cc-graph-node[data-kind=task] .cc-card{position:relative}
+.cc-graph-node[data-kind=task] .cc-card:has(.cc-task-actions):not(:has(.cc-card-evidence)){padding-bottom:26px}
+.cc-graph-node[data-kind=task] .cc-task-actions{position:absolute;right:6px;bottom:3px;margin:0;padding:0;gap:2px}
+.cc-graph-node[data-kind=task] .cc-task-actions button{width:26px;height:24px;min-width:0;min-height:0;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
+.cc-graph-node[data-kind=task] .cc-task-actions button:hover{background:var(--hover);color:var(--ink)}
+.cc-graph-node[data-kind=task] .cc-card:has(.cc-card-evidence[open]) .cc-task-actions{top:auto;bottom:auto;position:static;justify-content:flex-end}
+.cc-graph-node[data-kind=task] .cc-card-copy small{-webkit-line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+@container(max-width:196px){
+ .cc-graph-node-head{position:relative;padding:0}
+ .cc-graph-node-head .cc-graph-toggle{display:grid;grid-template-columns:auto 1fr;justify-items:start;padding:9px 10px;gap:7px}
+ .cc-graph-copy{grid-column:1/-1;width:100%}
+ .cc-graph-node-head .cc-mini,.cc-graph-node-head .cc-thread-menu{position:absolute;right:5px;bottom:2px}
+ .cc-graph-node-head .cc-mini:has(+.cc-thread-menu){right:30px}
+}
 .cc-graph-toolbar{position:absolute;z-index:2;left:50%;bottom:12px;display:flex;align-items:center;gap:4px;max-width:calc(100% - 20px);padding:4px;transform:translateX(-50%);border:1px solid var(--line);border-radius:9px;background:color-mix(in srgb,var(--panel) 94%,transparent);box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 13%,transparent);backdrop-filter:blur(9px)}
 .cc-graph-toolbar button{display:grid;place-items:center;min-width:30px;height:29px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:12px}
 .cc-graph-toolbar button:hover{background:var(--hover);color:var(--ink)}
@@ -40,6 +65,5 @@
  .cc-graph-toolbar{bottom:8px;gap:1px;padding:3px}
  .cc-graph-toolbar button{min-width:29px;height:29px;padding:0 6px}
  .cc-graph-scale{min-width:36px}
- .cc-graph-node-head{padding:8px 9px}
 }
 @media(prefers-reduced-motion:reduce){.cc-graph-world{will-change:auto}}

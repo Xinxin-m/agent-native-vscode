@@ -1,3 +1,4 @@
+import {parseFileLink} from '../open/links';
 import type {RunEvent} from '../state/runs';
 
 export type TaskStatus = 'doing' | 'todo' | 'done';
@@ -48,4 +49,23 @@ export function sessionFiles(indexed: unknown, events: RunEvent[], cwd: string):
   }
  }
  return Array.from(paths).sort((a,b) => a.localeCompare(b));
+}
+
+// Match the explicit path forms accepted by file_service.explicit_file_links.
+// Never infer a different directory from a similar filename.
+export function mentionedFiles(turns: {text?: string}[], live: string, cwd: string) {
+ const found = new Set<string>();
+ for (const {text} of [{text: live}, ...[...(turns || [])].reverse()]) {
+  if (!text) continue;
+  for (const match of text.matchAll(/\]\((<[^>\n]+>|(?:\\[()]|\([^()\n]*\)|[^()\n])+)\)|\x60+([^\x60\n]+)\x60+|(?<![\w:/])((?:~\/|\/)[^\s<>"'\x60]+)/g)) {
+   const [,link,code,bare] = match;
+   const value = (link || code || bare.replace(/[.,;:!?)}\]]+$/, '')).replace(/^<|>$/g,'').replace(/\\([()])/g,'$1');
+   if (bare && !value.includes('/',1)) continue;
+   if (code && !/^(?:\/|\.\.?\/|~\/|file:\/\/|(?:[\w.@-]+\/)*[\w.@-]+\.\w+(?::\d+(?::\d+)?)?(?:#.*)?$)/.test(value)) continue;
+   if (!cwd && !value.startsWith('/') && !value.startsWith('file:///')) continue;
+   const path = parseFileLink(value,cwd)?.path;
+   if (path && !path.includes('\0') && /\/[^/]+\.[\w-]+$/.test(path)) found.add(path);
+  }
+ }
+ return [...found];
 }

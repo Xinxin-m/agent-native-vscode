@@ -47,7 +47,13 @@ DESKTOP_LINEAGE_SOURCE = "claude_desktop_task"
 DESKTOP_LINEAGE_FIELDS = ("parent_key", "parent_session_id", "parent_agent_id",
                           "root_key", "is_child", "lineage_source")
 PROMPT_HEADER_SOURCE = "agent_prompt_header"
-_AGENT_HEADER = re.compile(r"\s*(?:(Claude|Codex):|\[(Claude)->Codex\]|\[(Codex)->Claude\])")
+_AGENT_HEADER = re.compile(r"\s*(?:(Claude|Codex):|\[(Claude|Codex)->(?:Claude|Codex)\])")
+_DELEGATION_HEADER = re.compile(
+    r'<(Claude|Codex) parent_session_id="([a-fA-F0-9-]{36})" target="(Claude|Codex)">'
+)
+_LEGACY_AGENT_HEADER = re.compile(
+    r"\s*\[From (Claude Code|Codex), on [^\]\n]+?'s behalf(?:[;,][^\]\n]*)?\]"
+)
 _HEADER_PARENT = re.compile(r"parent_session_id=([0-9A-Za-z][0-9A-Za-z_-]{7,})")
 _HEADER_PROVIDER = re.compile(r"parent_provider=(Claude|Codex)")
 EXECUTION_FIELDS = ('account_id', 'execution_host', 'host_id', 'conversation_key',
@@ -60,6 +66,28 @@ def preserve_execution_metadata(chat, previous):
         if key in previous:
             chat[key] = previous[key]
 
+def bind_running_handoff(chat):
+    """Give a chat that continues a refused session its run's identity while that run is still going;
+    the broker writes the same fields when the run ends."""
+    turns = chat.get('turns') or []
+    if (chat.get('source') != 'claude' or chat.get('quota_failover_from') or not turns or
+            not str(turns[0].get('text')).startswith('Continue work handed off from claude session ')):
+        return
+    since = auth_failure.instant(chat.get('ts_first')).timestamp()
+    for path in glob.glob(os.path.join(DATA, 'execution', 'runs', '*', 'run.json')):
+        try:
+            if os.stat(path).st_mtime < since:
+                continue
+            with open(path) as handle:
+                run = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if run.get('session_id') == chat['id'] and (run.get('quota_failover_from') or {}).get('seed_run_id') == run.get('id'):
+            chat.update({key: run[key] for key in EXECUTION_FIELDS if key in run},
+                        execution_host=run.get('host_id'), last_run_id=run['id'])
+            return
+
+
 def mark_quota_handoff_seed(chat, trusted_run=None):
     """Mark only the broker-identified seed for this exact native session."""
     provenance = chat.get('quota_failover_from') or {}
@@ -68,7 +96,8 @@ def mark_quota_handoff_seed(chat, trusted_run=None):
             turn.pop('internal_handoff_seed', None)
         return
     turns = chat.get('turns') or []
-    rid = chat.get('last_run_id') or ''
+    # Later runs of this session leave its first message as it is, so use the run that sent it.
+    rid = provenance.get('seed_run_id') or chat.get('last_run_id') or ''
     if trusted_run is None and re.fullmatch(r'[A-Za-z0-9_-]+', rid):
         try:
             with open(os.path.join(DATA, 'execution', 'runs', rid, 'run.json')) as handle:
@@ -84,9 +113,15 @@ def mark_quota_handoff_seed(chat, trusted_run=None):
             provenance.get('native_session_id') != chat.get('id') or not turns):
         return
     turn = turns[0]
+    # The transcript reader cleans the text, and attachment paths follow the prompt that was sent.
+    sent = clean_user_text(trusted_run.get('prompt') or '')
     if (turn.get('role') == 'user' and isinstance(turn.get('text'), str) and
-            hashlib.sha256(turn['text'].encode('utf-8')).hexdigest() == provenance.get('prompt_sha256')):
-        turn['internal_handoff_seed'] = True
+            (hashlib.sha256(turn['text'].encode('utf-8')).hexdigest() == provenance.get('prompt_sha256')
+             or sent and turn['text'].startswith(sent))):
+        if provenance.get('request'):
+            turn['text'] = provenance['request']  # the user's own words, without the transferred context
+        else:
+            turn['internal_handoff_seed'] = True
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -299,6 +334,22 @@ def _int(v):
 
 
 # ---------------------------------------------------------------- Claude parser
+def instant(at):
+    try:
+        return datetime.datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp() if at else 0
+    except (AttributeError, ValueError):
+        return 0
+
+
+def place_prompt(turns, prompt):
+    """Put a prompt above the replies that finished after it was sent. Returns its position."""
+    sent, at = instant(prompt.get('ts')), len(turns)
+    while sent and at and turns[at - 1]['role'] == 'assistant' and instant(turns[at - 1].get('ts')) > sent:
+        at -= 1
+    turns.insert(at, prompt)
+    return at
+
+
 def parse_claude(path):
     from task_capture import Capture
     capture = Capture()
@@ -398,7 +449,8 @@ def parse_claude(path):
                 and (queued.get("origin") or {}).get("kind", "human") == "human":
             txt = clean_user_text(text_blocks(queued.get("prompt")))
             if txt:
-                turns.append({"role": "user", "text": txt, "ts": tsv or "", "steer": True})
+                # Its row carries the send time but is written when Claude reads it, after later replies.
+                place_prompt(turns, {"role": "user", "text": txt, "ts": tsv or "", "steer": True})
                 status = "working"
                 attention_required = False
             continue
@@ -412,10 +464,13 @@ def parse_claude(path):
                 continue
             if d.get("isMeta") or d.get("isCompactSummary"):
                 continue
-            txt = clean_user_text(text_blocks(content))
+            raw = text_blocks(content)
+            txt = clean_user_text(raw)
             if not txt:
                 continue
             turns.append({"role": "user", "text": txt, "ts": tsv or ""})
+            if "<command-name>" in raw:
+                turns[-1]["command"] = True
             status = "working"
             attention_required = False
         elif t == "assistant":
@@ -756,8 +811,13 @@ def parse_codex_group(sid, paths, thread_names):
 def merge_consecutive(turns):
     out = []
     for t in turns:
-        # A message sent while the agent worked is its own turn, never part of the one before.
-        if out and out[-1]["role"] == t["role"] and out[-1].get("channel") == t.get("channel") and not t.get("steer"):
+        # A steer or a slash command is its own send, never part of the turn around it.
+        if out and out[-1]["role"] == t["role"] and out[-1].get("channel") == t.get("channel") \
+                and not (t.get("steer") or t.get("command") or out[-1].get("command")):
+            if t["role"] == "assistant":
+                # Where each joined reply starts, so a message sent between two of them can be shown there.
+                out[-1].setdefault("parts", [{"at": 0, "ts": out[-1].get("ts", "")}]).append(
+                    {"at": len(out[-1]["text"]) + 2, "ts": t.get("ts", "")})
             out[-1]["text"] = (out[-1]["text"] + "\n\n" + t["text"]).strip()
             # a merged turn is only an error turn if every part was one, so a
             # real answer followed by a 529 retry still counts as an answer
@@ -964,7 +1024,7 @@ def reconcile_desktop_lineage(index, desktop_parents):
                           is_child=True, lineage_source=DESKTOP_LINEAGE_SOURCE)
 
 
-def reconcile_agent_prompt_lineage(index):
+def reconcile_agent_prompt_lineage(index, verified_parents=None):
     """Recognize agent-created sessions from the first prompt's provenance prefix.
     With a known parent in the index it nests under it; otherwise it is still a child
     (hidden from top-level lists) with no parent edge. Native lineage is never overwritten."""
@@ -972,23 +1032,33 @@ def reconcile_agent_prompt_lineage(index):
         if meta.get("lineage_source") == PROMPT_HEADER_SOURCE:
             for field in DESKTOP_LINEAGE_FIELDS:
                 meta.pop(field, None)
-    try:
-        with open(os.path.join(DATA, "visible_agent_sessions.json")) as handle:
-            visible = set(json.load(handle))
-    except FileNotFoundError:
-        visible = set()
+    verified_parents = verified_parents if isinstance(verified_parents, dict) else {}
     for key, meta in index.items():
-        header = meta.get("first_prompt") or ""
+        header = (meta.get("first_prompt") or "").lstrip().split("\n", 1)[0]
         match = _AGENT_HEADER.match(header)
-        if key in visible or not match or any(meta.get(f) for f in ("is_child", "parent_key", "parent_agent_id", "parent_session_id")):
+        tagged = _DELEGATION_HEADER.fullmatch(header.strip())
+        if tagged and tagged.group(3).lower() != key.split("-", 1)[0]:
+            tagged = None
+        if any(meta.get(f) for f in ("is_child", "parent_key", "parent_agent_id", "parent_session_id")):
             continue
-        caller = (match.group(1) or match.group(2) or match.group(3)).lower()
-        sid = _HEADER_PARENT.search(header)
-        provider = _HEADER_PROVIDER.search(header)
-        parent = (provider.group(1).lower() if provider else caller) + "-" + sid.group(1) if sid else None
+        parent = verified_parents.get(key)
+        legacy = _LEGACY_AGENT_HEADER.match(header)
+        if not (match or tagged or legacy or parent):
+            continue
+        if not parent and tagged:
+            parent = f"{tagged.group(1).lower()}-{tagged.group(2).lower()}"
+        if not parent and match:
+            caller = (match.group(1) or match.group(2)).lower()
+            sid = _HEADER_PARENT.search(header)
+            provider = _HEADER_PROVIDER.search(header)
+            if sid:
+                parent = f"{provider.group(1).lower() if provider else caller}-{sid.group(1).lower()}"
         meta.update(is_child=True, lineage_source=PROMPT_HEADER_SOURCE)
-        if parent in index and parent != key:
-            meta.update(parent_key=parent, parent_session_id=sid.group(1), parent_agent_id=sid.group(1))
+        if isinstance(parent, str) and parent in index and parent != key:
+            parent_meta = index[parent]
+            parent_id = parent_meta.get("id") or parent.split("-", 1)[1]
+            meta.update(parent_key=parent, parent_session_id=parent_id,
+                        parent_agent_id=parent_meta.get("agent_id") or parent_id)
 
 
 def configured_profiles():
@@ -1220,6 +1290,7 @@ def main():
         except (OSError, ValueError):
             pass
         preserve_execution_metadata(chat, previous)
+        bind_running_handoff(chat)
         mark_quota_handoff_seed(chat)
         chat['source_locations'] = source_locations(by_node, cfg)
         chat['account_attribution'] = 'verified' if chat.get('account_id') else 'unknown'
@@ -1241,7 +1312,7 @@ def main():
 
     desktop_titles, desktop_parents = claude_desktop_metadata()
     reconcile_desktop_lineage(index, desktop_parents)
-    reconcile_agent_prompt_lineage(index)
+    reconcile_agent_prompt_lineage(index, cfg.get("agent_session_parents"))
     resolve_lineage(index)
     # Keep drill-in transcripts consistent with the index after resolving
     # explicit intermediate parents (without rewriting turn bodies).
@@ -1257,7 +1328,7 @@ def main():
                 chat = json.load(fh)
             fields = {k: meta[k] for k in LINEAGE_FIELDS if k in meta}
             obsolete = ()
-            if chat.get("lineage_source") == DESKTOP_LINEAGE_SOURCE:
+            if chat.get("lineage_source") in (DESKTOP_LINEAGE_SOURCE, PROMPT_HEADER_SOURCE):
                 obsolete = tuple(k for k in DESKTOP_LINEAGE_FIELDS if k in chat and k not in fields)
             if obsolete or chat.get("desktop_title") != desktop_title or any(chat.get(k) != v for k, v in fields.items()):
                 for field in obsolete:

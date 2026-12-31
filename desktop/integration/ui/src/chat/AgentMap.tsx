@@ -3,11 +3,13 @@ import {useWorkbench} from '../state/context';
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {ChevronLeft,ExternalLink,MoreHorizontal,X} from 'lucide-react';
-import {api,query} from '../api/client';
+import {api,query,pollWhileVisible} from '../api/client';
 import {StatusMark} from '../ui/StatusMark';
 import {rowStatus} from '../navigation/chats';
 import {firstLine,type UserPrompt} from './userPrompts';
 import {childModel} from './SubagentActivity';
+import {heldTree,rememberTree} from './heldTrees';
+import {prefetchHistory} from './historyCache';
 import './agent-map.css';
 
 export type AgentStatus='starting'|'running'|'waiting'|'idle'|'finished'|'stopped'|'failed'|'unknown';
@@ -71,8 +73,9 @@ const ago=(ts:string)=>{const t=Date.parse(ts);if(!t)return '';const s=Math.max(
 const chatResource=(node:any)=>({kind:'chat' as const,key:node.key,title:node.title,meta:node});
 type ChatSlot={lead:React.ReactNode;actions:React.ReactNode;status:React.ReactNode};
 export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='popup',prompts,onPrompt}:{sessionKey:string;selected:string;onOpen:(node:any,where:Exclude<OpenWhere,'preview'>)=>void;onClose:()=>void;renderChat?:(resource:any,slot:ChatSlot)=>React.ReactNode;mode?:'popup'|'inline';prompts?:UserPrompt[];onPrompt?:(index:number)=>void}){
- const [tree,setTree]=useState<any>(null),[live,setLive]=useState<any>(null),[runs,setRuns]=useState<any[]>([]),[error,setError]=useState('');
+ const [tree,setTree]=useState<any>(()=>heldTree(sessionKey)),[live,setLive]=useState<any>(null),[runs,setRuns]=useState<any[]>([]),[error,setError]=useState('');
  const [retry,setRetry]=useState(0),[preview,setPreview]=useState<any>(null),[menu,setMenu]=useState<{node:any;x:number;y:number;from:HTMLElement|null}|null>(null),[focusKey,setFocusKey]=useState(selected);
+ // A chat tab holds only its own runs; the full list the map reads below covers the project's other chats.
  const {data,runs:projectRuns}=useWorkbench();
  const projectAssignments=data?.projects?.assignments||{};
  const [nativeProject,setNativeProject]=useState<{id:string;chats:any[]}|null>(null);
@@ -89,9 +92,9 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
  const titleId=useId(),dialog=useRef<HTMLDivElement>(null),menuRef=useRef<HTMLDivElement>(null),close=useRef(onClose);close.current=onClose;
  const state=useRef({preview,menu});state.current={preview,menu};
  useEffect(()=>{
-  let alive=true,busy=false;
+  let alive=true,busy=false,again:ReturnType<typeof setTimeout>|undefined;
   const controllers=new Set<AbortController>();
-  setTree(null);setLive(null);setRuns([]);setError('');
+  setTree(heldTree(sessionKey));setLive(null);setRuns([]);setError('');
   async function request(path:string){
    const controller=new AbortController();controllers.add(controller);
    let timer:ReturnType<typeof setTimeout>;
@@ -101,13 +104,23 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
   async function refresh(){
    if(busy)return;busy=true;
    try{await Promise.all([
-    request(query('/api/session_tree',{key:sessionKey})).then(t=>{if(alive){setTree(t);setError('')}}).catch(e=>{if(alive)setError(e.message||'The agent tree did not refresh.')}),
+    request(query('/api/session_tree',{key:sessionKey})).then(t=>{rememberTree(sessionKey,t);if(alive){setTree(t);setError('');clearTimeout(again);
+     // The server answered with the tree it held and is building a newer one.
+     if(t?.refreshing&&!document.hidden)again=setTimeout(refresh,1000)}}).catch(e=>{if(alive)setError(e.message||'The agent tree did not refresh.')}),
     Promise.allSettled([request('/api/live'),request('/api/runs')]).then(([l,r])=>{if(alive){setLive(l.status==='fulfilled'?l.value:null);setRuns(r.status==='fulfilled'?r.value.runs||[]:[])}})
    ]);}finally{busy=false;}
   }
-  void refresh();const timer=window.setInterval(refresh,15000);
-  return()=>{alive=false;clearInterval(timer);controllers.forEach(c=>c.abort())};
+  const stop=pollWhileVisible(refresh,15000);
+  return()=>{alive=false;stop();clearTimeout(again);controllers.forEach(c=>c.abort())};
  },[sessionKey,retry]);
+ // Read the newest agent chats ahead, so the first click on one paints at once too.
+ useEffect(()=>{
+  if(!tree||!renderChat)return;
+  let stopped=false;
+  const next=(tree.nodes||[]).filter((n:any)=>n.key!==selected&&!n.missing&&!n.transcript_pending).sort((a:any,b:any)=>String(b.ts_last||'').localeCompare(String(a.ts_last||''))).slice(0,8);
+  void prefetchHistory(next,()=>stopped);
+  return()=>{stopped=true};
+ },[tree]);
  const returnFocus=useRef<string|undefined>(undefined);
  const closePreview=()=>{returnFocus.current=state.current.preview?.key;setPreview(null)};
  useLayoutEffect(()=>{
@@ -168,7 +181,7 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
   const {node,status,children}=item,label=agentStatusLabel(node,status),current=node.key===selected,previewed=node.key===preview?.key;
   const meta=[current?'This chat':'',!node.is_child&&!node.missing?'Orchestrator':'',inBatch?String(node.agent_id||node.id||node.key).slice(-8):'',node.agent_label&&node.agent_label!==node.title?node.agent_label:'',node.source==='codex'?'Codex':node.source==='claude'?'Claude':node.source,childModel(node)||(node.is_child?'Model unknown':''),node.missing?'Transcript unavailable':node.transcript_pending?'Transcript pending':ago(newest(node))].filter(Boolean).join(' · ');
   return <li key={node.key}><div className={'agent-map-row'+(previewed?' is-selected':'')} data-state={status}>
-   <button type="button" className="agent-map-node" data-key={node.key} tabIndex={node.key===tabStop?0:-1} disabled={node.missing||node.transcript_pending} aria-current={current?'page':undefined} aria-pressed={renderChat?previewed:undefined} onFocus={()=>setFocusKey(node.key)} onClick={()=>choose(node)} onContextMenu={e=>{if(!node.missing&&!node.transcript_pending&&!current)openMenu(node,e)}} onKeyDown={e=>rowKey(e,node)}>
+   <button type="button" className="agent-map-node" data-key={node.key} tabIndex={node.key===tabStop?0:-1} disabled={node.missing||node.transcript_pending} aria-current={current?'page':undefined} aria-pressed={renderChat?previewed:undefined} onFocus={()=>setFocusKey(node.key)} onPointerEnter={()=>{if(renderChat&&!current)void prefetchHistory([node])}} onClick={()=>choose(node)} onContextMenu={e=>{if(!node.missing&&!node.transcript_pending&&!current)openMenu(node,e)}} onKeyDown={e=>rowKey(e,node)}>
     <span title={node.activity_evidence||label}>{['finished','stopped'].includes(status)?<span className="agent-map-settled" aria-hidden="true"/>:<StatusMark compact status={markOf(node,status)}/>}</span><span className="agent-map-text"><strong>{node.title||node.key}</strong><small><span className={'agent-map-state '+status}>{label}</span>{meta?' · '+meta:''}</small></span>
    </button>
    {!node.missing&&!node.transcript_pending&&!current&&<button type="button" className="agent-map-more" tabIndex={-1} aria-label={'More actions for '+(node.title||node.key)} aria-haspopup="menu" onClick={e=>openMenu(node,e)}><MoreHorizontal size={14}/></button>}
@@ -178,7 +191,7 @@ export function AgentMap({sessionKey,selected,onOpen,onClose,renderChat,mode='po
  const summary=[sc.starting&&sc.starting+' starting',sc.running&&sc.running+' working',sc.waiting&&sc.waiting+' waiting',sc.idle&&sc.idle+' idle',sc.finished&&sc.finished+' finished',sc.stopped&&sc.stopped+' stopped',sc.failed&&sc.failed+' failed',sc.unknown&&sc.unknown+' unknown'].filter(Boolean).join(', ');
  const treeColumn=<div className="agent-map-tree">
   <header><div>{prompts?<div className="agent-map-tabs" role="tablist" aria-label="Agent tree views"><button type="button" role="tab" id={titleId} aria-selected={tab==='tree'} onClick={()=>setTab('tree')}>Agent tree</button><button type="button" role="tab" aria-selected={tab==='prompts'} onClick={()=>setTab('prompts')}>My prompts</button>{projectID&&<button type="button" role="tab" aria-selected={tab==='board'} onClick={()=>{setPreview(null);setTab('board')}}>Project board</button>}</div>:<h2 id={titleId}>Agent tree</h2>}<p>{tab==='prompts'?`${prompts?.length||0} ${prompts?.length===1?'prompt':'prompts'} in this chat`:tree?summary||'No agents':'Loading…'}</p></div>{mode==='popup'&&<button type="button" className="agent-map-icon" aria-label="Close agent tree" title="Close (Esc)" onClick={onClose}><X size={16}/></button>}</header>
-  {tab==='board'?<ProjectWork chats={projectChats} runs={projectRuns||[]} open={node=>onOpen(node,'tab')} initial="board"/>:tab==='prompts'?(prompts?.length?<ol className="agent-map-scroll agent-map-prompts" ref={promptList} aria-label="My prompts">{prompts.map((p,i)=><li key={i}><button type="button" title={p.text.slice(0,600)} onClick={()=>onPrompt?.(i)}><span>{firstLine(p.text,200)}</span>{p.ts&&Date.parse(p.ts)?<small>{new Date(p.ts).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small>:null}</button></li>)}</ol>:<p className="agent-map-note">No prompts in this chat yet.</p>):<>
+  {tab==='board'?<ProjectWork chats={projectChats} runs={runs.length?runs:projectRuns||[]} open={node=>onOpen(node,'tab')} initial="board"/>:tab==='prompts'?(prompts?.length?<ol className="agent-map-scroll agent-map-prompts" ref={promptList} aria-label="My prompts">{prompts.map((p,i)=><li key={i}><button type="button" title={p.text.slice(0,600)} onClick={()=>onPrompt?.(i)}><span>{firstLine(p.text,200)}</span>{p.ts&&Date.parse(p.ts)?<small>{new Date(p.ts).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small>:null}</button></li>)}</ol>:<p className="agent-map-note">No prompts in this chat yet.</p>):<>
   {error&&<p role="alert" className="agent-map-note">{error} <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>}
   {!tree&&!error&&<p role="status" className="agent-map-note">Loading agent tree…</p>}
   {tree&&<div className="agent-map-scroll">{items.length?<ul className="agent-map-roots" aria-labelledby={titleId}>{branches(items)}</ul>:<p className="agent-map-note">No explicit agent lineage found.</p>}</div>}

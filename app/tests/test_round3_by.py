@@ -81,8 +81,8 @@ class DebugTests(unittest.TestCase):
         def fake_start(brief, model, path, request_id):
             self.starts.append((brief, model, path, request_id))
             return {'run_id': 'dbg1', 'agent_key': None}
-        models = [{'id': '', 'name': 'Session default'}, {'id': 'claude-opus-9-9', 'name': 'Opus'}, {'id': 'claude-sonnet-4-0', 'name': 'S'},
-                  {'id': 'claude-haiku-4-0[1m]', 'name': 'H long'}, {'id': 'claude-haiku-4-0', 'name': 'H'}]
+        models = [{'id': '', 'name': 'Session default'}, {'id': 'claude-opus-9-9', 'name': 'Opus'}, {'id': 'claude-sonnet-4-0[1m]', 'name': 'S long'},
+                  {'id': 'claude-sonnet-4-0', 'name': 'S'}, {'id': 'claude-haiku-4-0', 'name': 'H'}]
         for p in (patch.object(n, '_path', lambda: self.store), patch.object(n, '_data', lambda: str(self.tmpdir)),
                   patch.object(n, '_config', lambda: {'monitor_dir': str(self.tmpdir / 'nomon')}),
                   patch.object(n, '_account_rows', lambda: self.rows), patch.object(n, '_attention', lambda: self.attention),
@@ -110,21 +110,21 @@ class DebugTests(unittest.TestCase):
         self.assertTrue(debug_agent.debuggable({'state': 'open', 'kind': 'other', 'run_id': 'r'}))
 
     def test_model_comes_from_the_live_list_cheapest_class(self):
-        self.assertEqual(debug_agent.pick_model(debug_agent._models()), 'claude-haiku-4-0')
+        self.assertEqual(debug_agent.pick_model(debug_agent._models()), 'claude-sonnet-4-0')
         self.assertEqual(debug_agent.pick_model([{'id': 'claude-sonnet-5'}, {'id': 'opus'}]), 'claude-sonnet-5')
-        self.assertEqual(debug_agent.pick_model([{'id': 'opus'}]), '')
+        self.assertEqual(debug_agent.pick_model([{'id': 'opus'}, {'id': 'claude-haiku-4-0'}]), '')
 
     def test_debug_starts_agent_with_caller_line_and_model(self):
         item = self.approval()
         code = n.act({'id': item['id'], 'action': 'debug'}, now=self.now)
         self.assertNotIsInstance(code, tuple, code)
         got = code['item']['debug']
-        self.assertEqual((got['state'], got['model']), ('queued', 'claude-haiku-4-0'))
+        self.assertEqual((got['state'], got['model']), ('queued', 'claude-sonnet-4-0'))
         brief, model, path, rid = self.starts[0]
         self.assertTrue(brief.startswith('Claude: parent_session_id=none target_provider=Claude'))
         self.assertIn('approval_policy.py', brief)
         self.assertIn(path, brief)
-        self.assertEqual(model, 'claude-haiku-4-0')
+        self.assertEqual(model, 'claude-sonnet-4-0')
 
     def test_second_click_while_active_is_409_and_progress_reaches_the_feed(self):
         item = self.approval()

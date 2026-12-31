@@ -11,6 +11,7 @@ import {creationLocation,initialWorkspace} from './fileCreation';
 import {canBrowseFilesHost} from './workspaceScope';
 import {dismissPopover} from './dismissPopover';
 import './file-tree.css';
+import {menuAnchor,useMenuPosition} from './menuPosition';
 
 const keyOf=(rid:string,path:string)=>rid+'\n'+path;
 type Row={key:string,rid:string,path:string,name:string,type:string,depth:number};
@@ -35,6 +36,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
  const [locating,setLocating]=useState(Boolean(tab?.path));
  const [contextFolder,setContextFolder]=useState<{rid:string,path:string}|null>(null);
  const [rowMenu,setRowMenu]=useState<{x:number,y:number,path:string,items:{label:string,disabled:boolean,run:()=>void}[]}|null>(null),rowMenuRef=useRef<HTMLDivElement>(null);
+ useMenuPosition(rowMenuRef,rowMenu);
  useEffect(()=>rowMenu?dismissPopover(()=>rowMenuRef.current,()=>setRowMenu(null)):undefined,[rowMenu]);
  const [creating,setCreating]=useState<{type:'file'|'directory'|'rename',rid:string,path:string}|null>(null),[newName,setNewName]=useState(''),[createError,setCreateError]=useState(''),[creatingBusy,setCreatingBusy]=useState(false);
  // The name field is disabled while the request runs; give it focus back after a refusal so Escape and retyping work.
@@ -153,7 +155,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
   else items.push({label:'Rename…',disabled:!can,run:()=>{setCreating({type:'rename',rid:row.rid,path:row.path});setNewName(row.name.split('/').at(-1)||'');setCreateError('');}},{label:'Delete',disabled:!can,run:()=>void trashItems(row)});
   const target=row.type==='root'?{kind:'files',root_id:row.rid,title:row.name}:resource(row);
   if(onContext)return onContext(ev,target,undefined,items);
-  ev.preventDefault();ev.stopPropagation();setRowMenu({x:Math.max(8,Math.min(ev.clientX,innerWidth-200)),y:Math.max(8,Math.min(ev.clientY,innerHeight-120)),path:row.type==='root'?rootOf(row.rid)?.path||'':(target as any).path,items});
+  ev.preventDefault();ev.stopPropagation();setRowMenu({...menuAnchor(ev),path:row.type==='root'?rootOf(row.rid)?.path||'':(target as any).path,items});
  }
 
  async function trashItems(row:Row){
@@ -178,7 +180,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
   {tab?<div className="file-location"><select aria-label="Workspace" value={tab.root} onChange={e=>{setContextFolder(null);setSelected([]);setFocusRoot(e.target.value==='all'?roots[0]?.id||'':e.target.value);localStorage.setItem('library.files.workspace',e.target.value);tab.choose(e.target.value,e.target.value==='all'?'Files':rootLabel(e.target.value));}}>{!tab.root&&<option value="">Choose a workspace</option>}{roots.map(r=><option key={r.id||r.root_id} value={r.id||r.root_id}>{r.label||r.path}</option>)}<option value="all">All workspaces</option></select></div>:<>
   <div className="file-location"><select aria-label="File location" value={host} onChange={e=>setHost(e.target.value)}>{hosts.filter(canBrowseFilesHost).map(h=><option key={h.id} value={h.id}>{h.label||h.id}</option>)}</select><button className="icon-button" title="Find filenames" aria-label={searchOpen?'Close filename search':'Find filenames in workspace'} onClick={()=>{setSearchOpen(v=>!v);setFileSearch('');}}><Search size={14}/></button><button className="icon-button" title="Refresh files" aria-label="Refresh files" onClick={refreshAll}><RefreshCw size={14}/></button></div>
   <form onSubmit={openPath} className="search-field"><Folder size={14}/><input aria-label="Open file or folder path" placeholder="Add workspace or open file…" value={input} onChange={e=>setInput(e.target.value)}/></form>
-  {searchOpen&&<div className="file-breadcrumb"><input autoFocus aria-label="Find filenames in workspace" placeholder={'Find filenames in '+rootLabel(focusRoot)+'…'} value={fileSearch} onChange={e=>setFileSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setSearchOpen(false);setFileSearch('');}}}/></div>}</>}
+  {searchOpen&&<div className="file-breadcrumb"><input autoFocus={document.hasFocus()} aria-label="Find filenames in workspace" placeholder={'Find filenames in '+rootLabel(focusRoot)+'…'} value={fileSearch} onChange={e=>setFileSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setSearchOpen(false);setFileSearch('');}}}/></div>}</>}
   {transferring&&<p className="empty-note" role="status">{transferring}</p>}
   <div className="file-create-actions" role="group" aria-label="Create in selected folder">
    <button className="icon-button" title={createAt?.writable?'New file':'Choose a writable local workspace'} aria-label="New file" disabled={locating||!createAt?.writable} onClick={()=>beginCreate('file')}><FilePlus size={15}/><span>New file</span></button>

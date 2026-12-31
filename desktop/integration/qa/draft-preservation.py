@@ -1,4 +1,4 @@
-"""Capture/check nonempty native conversation drafts without printing their content."""
+"""Capture/check nonempty native conversation drafts without printing their content; `contained` finds each captured draft anywhere in live storage."""
 import hashlib,json,sqlite3,sys
 from pathlib import Path
 mode,target=sys.argv[1:3]
@@ -29,4 +29,9 @@ elif mode=='check':
     changed=[key for key,value in before.items() if records.get(key,{}).get('hash')!=value['hash']]
     print(json.dumps({'preserved':len(before)-len(changed),'expected':len(before),'changed':len(changed),'additional':len(set(records)-set(before))}))
     if changed: raise SystemExit('Draft contents changed; inspect the private capture before any repair.')
-else: raise SystemExit('Use capture or check.')
+elif mode=='contained':
+    before=json.loads(path.read_text())
+    live={value['hash'] for value in records.values()}
+    contained=sum(value['hash'] in live for value in before.values())
+    print(json.dumps({'expected':len(before),'contained':contained,'missing':len(before)-contained}))
+else: raise SystemExit('Use capture, check or contained.')

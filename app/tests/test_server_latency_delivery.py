@@ -1,5 +1,6 @@
 """Latency delivery contracts, using temporary files and in-process HTTP handlers."""
 import gzip
+import itertools
 import io
 import json
 import os
@@ -60,7 +61,7 @@ class DeliveryTests(unittest.TestCase):
         first={'chats':[{'key':'a','title':'A'},{'key':'b','title':'B'}],'views':{'a':1},'projects':{'projects':[]}}
         second={'chats':[{'key':'a','title':'new A'},{'key':'c','title':'C'}],'views':{'a':2},'projects':{'projects':[]}}
         state={'sig':1,'payload':first}
-        with patch.object(server,'_state_signature',side_effect=lambda:state['sig']),patch.object(server,'build_state',side_effect=lambda:state['payload']):
+        with patch.object(server,'_state_signature',side_effect=lambda:(('input',state['sig']),)),patch.object(server,'build_state',side_effect=lambda:state['payload']):
             before=self.request('/api/state');revision=json.loads(before['body'])['revision']
             state.update(sig=2,payload=second)
             response=self.request('/api/state?since='+revision)
@@ -69,9 +70,19 @@ class DeliveryTests(unittest.TestCase):
             full=json.loads(self.request('/api/state?since=unknown')['body']);self.assertNotIn('delta',full);self.assertEqual(full['chats'],second['chats'])
             unchanged=json.loads(self.request('/api/state?since='+delta['revision'])['body']);self.assertEqual(unchanged['changed'],[]);self.assertEqual(unchanged['removed'],[])
             self.assertNotEqual(response['headers']['ETag'],'"'+delta['revision']+'"')
+    def test_a_client_that_asks_gets_only_the_sections_that_changed(self):
+        first={'chats':[{'key':'a'}],'views':{'a':1},'projects':{'projects':['large']}}
+        second={**first,'views':{'a':2}}
+        with patch.object(server,'_state_signature',side_effect=((('input',n),) for n in itertools.count())),patch.object(server,'build_state',side_effect=[first,second,second,second]):
+            revision=json.loads(self.request('/api/state')['body'])['revision']
+            light=json.loads(self.request('/api/state?sections=changed&since='+revision)['body'])
+            self.assertEqual((light['state'],light['same']),({'views':{'a':2}},['projects']))
+            whole=json.loads(self.request('/api/state?since='+revision)['body'])
+            self.assertEqual(whole['state'],{'views':{'a':2},'projects':{'projects':['large']}});self.assertNotIn('same',whole)
+            full=json.loads(self.request('/api/state?sections=changed&since=unknown')['body']);self.assertEqual(full['projects'],{'projects':['large']})
     def test_delta_history_is_bounded_and_expired_token_returns_full(self):
         state={'sig':0}
-        with patch.object(server,'_state_signature',side_effect=lambda:state['sig']),patch.object(server,'build_state',side_effect=lambda:{'chats':[{'key':'a','version':state['sig']}] }):
+        with patch.object(server,'_state_signature',side_effect=lambda:(('input',state['sig']),)),patch.object(server,'build_state',side_effect=lambda:{'chats':[{'key':'a','version':state['sig']}] }):
             first=json.loads(self.request('/api/state')['body'])['revision']
             for version in range(1,8):state['sig']=version;self.request('/api/state')
             self.assertLessEqual(len(server._STATE_HISTORY),5)
@@ -97,7 +108,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(server.revision_payload()['runs'],'runs-3')
     def test_switch_interval_is_set_before_plugin_loading(self):
         calls=[]
-        with patch.object(server,'jload',return_value={}),patch.object(server.sys,'setswitchinterval',side_effect=lambda n:calls.append(('switch',n))),patch.object(server,'load_plugins',side_effect=lambda:calls.append(('plugins',None))),patch.object(server,'run_background'),patch.object(server,'ThreadingHTTPServer') as http,patch('builtins.print'):
+        with patch.object(server,'jload',return_value={}),patch.object(server.sys,'setswitchinterval',side_effect=lambda n:calls.append(('switch',n))),patch.object(server,'load_plugins',side_effect=lambda:calls.append(('plugins',None))),patch.object(server,'run_background'),patch.object(server,'Server'),patch.object(server.thread_report,'install'),patch.object(server.resource,'setrlimit'),patch('builtins.print'):
             server.main()
         self.assertEqual(calls[:2],[('switch',0.0005),('plugins',None)])
 

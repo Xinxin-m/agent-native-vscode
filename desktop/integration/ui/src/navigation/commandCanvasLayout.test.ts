@@ -1,67 +1,118 @@
-import {describe, expect, it} from 'vitest';
-import {layoutCommandCanvas, type CanvasLayoutNode} from './commandCanvasLayout';
+import {describe,expect,it} from 'vitest';
+import type {CanvasProject,CanvasThread,CenterCard} from './CommandCenterViews';
+import {canvasEdges,canvasForest,canvasPath,layoutCommandCanvas,toggleCanvasPath} from './commandCanvasLayout';
 
-const node = (id: string, width: number, height: number, children: CanvasLayoutNode[] = []): CanvasLayoutNode =>
- ({id, width, height, children});
+const task=(id:string,updatedAt=1):CenterCard=>({id,title:id,status:'Running',stage:'doing',meta:'',updatedAt});
+const thread=(id:string,parentId?:string,cards:CenterCard[]=[]):CanvasThread=>({id,title:id,locality:'',parentId,cards});
+const project=(id:string,threads:CanvasThread[]):CanvasProject=>({id,name:id,threads});
+const pane={width:1100,height:700};
+const projects=[
+ project('first',[thread('other',undefined,[task('a')])]),
+ project('second',[thread('parent'),thread('nested','parent',[task('latest',50)]),thread('sibling',undefined,[task('b',2)])]),
+];
+const forest=canvasForest(projects);
+const [first,second]=forest.roots;
+const [parent,sibling]=second.children;
+const nested=parent.children[0];
+const initial=[second.id,parent.id,nested.id];
+const show=(path:string[])=>layoutCommandCanvas(forest,path,pane).columns.map(col=>col.nodes.map(row=>row.node.title));
 
-describe('Command Center canvas layout', () => {
- it('keeps project, thread, and task cards in ordered columns with card-boundary edges', () => {
-  const layout = layoutCommandCanvas([
-   node('project-a', 180, 64, [node('thread-a1', 240, 72, [node('task-a1', 250, 48)]), node('thread-a2', 220, 88)]),
-   node('project-b', 200, 60, [node('thread-b1', 240, 72)]),
-  ]);
-
-  expect(layout.nodes.map(row => [row.id, row.depth])).toEqual([
-   ['project-a', 0], ['thread-a1', 1], ['task-a1', 2], ['thread-a2', 1], ['project-b', 0], ['thread-b1', 1],
-  ]);
-  expect(layout.nodeById.get('project-a')!.x).toBe(28);
-  expect(layout.nodeById.get('thread-a1')!.x).toBe(284);
-  expect(layout.nodeById.get('task-a1')!.x).toBe(580);
-  expect(layout.edges[0]).toEqual({from: 'project-a', to: 'thread-a1', x1: 208, y1: 108, x2: 284, y2: 60});
-  expect(layout.edges.at(-1)?.from).toBe('project-b');
-  expect(layout.width).toBe(858);
+describe('Command Center canvas',()=>{
+ it('opens only the latest activity path, preserving sibling order even with multiple running tasks',()=>{
+  expect(canvasPath(forest.roots)).toEqual(initial);
+  expect(show(initial)).toEqual([['first','second'],['parent','sibling'],['nested'],['latest']]);
+  expect(second.live&&parent.live&&sibling.live).toBe(true);
+  expect(nested.children[0].color).toBe(parent.color);
+  expect(sibling.color).not.toBe(parent.color);
  });
 
- it('centers a tall parent in its column while the child group is centered beneath it', () => {
-  const layout = layoutCommandCanvas([
-   node('tall-project', 180, 200, [node('short-thread-a', 230, 30), node('short-thread-b', 230, 30)]),
-  ]);
-  const parent = layout.nodeById.get('tall-project')!;
-  const children = [layout.nodeById.get('short-thread-a')!, layout.nodeById.get('short-thread-b')!];
-
-  expect(children[0].y).toBe(86);
-  expect(children[1].y).toBe(132);
-  expect(parent.y + parent.height / 2).toBe((children[0].y + children[0].height / 2
-   + children[1].y + children[1].height / 2) / 2);
+ it('replaces a whole branch when switching threads or projects',()=>{
+  const switched=toggleCanvasPath(initial,1,sibling.id);
+  expect(switched).toEqual([second.id,sibling.id]);
+  expect(show(switched)).toEqual([['first','second'],['parent','sibling'],['b']]);
+  const next=toggleCanvasPath(switched,0,first.id);
+  expect(show(next)).toEqual([['first','second'],['other']]);
+  expect(toggleCanvasPath(next,0,second.id)).toEqual([second.id]);
  });
 
- it('allocates separate vertical space for the complete tallest subtree', () => {
-  const layout = layoutCommandCanvas([
-   node('parent', 180, 64, [
-    node('thread-one', 230, 50, [node('one-a', 250, 84), node('one-b', 250, 110)]),
-    node('thread-two', 230, 80, [node('two', 250, 56)]),
-   ]),
-   node('next-project', 180, 64, [node('next-thread', 230, 50)]),
-  ]);
+ it('closes the open node on a second click, including its descendants',()=>{
+  const closed=toggleCanvasPath(initial,1,parent.id);
+  expect(closed).toEqual([second.id]);
+  expect(show(closed)).toHaveLength(2);
+  expect(toggleCanvasPath(closed,1,parent.id)).toEqual([second.id,parent.id]);
+  expect(toggleCanvasPath(closed,0,second.id)).toEqual([]);
+ });
 
-  const cardBottom = (id: string) => {
-   const card = layout.nodeById.get(id)!;
-   return card.y + card.height;
+ it('restores saved selections including an explicit collapse after newer activity, and trims a missing descendant',()=>{
+  const changed=canvasForest([{...projects[0],updatedAt:100},projects[1]]);
+  expect(canvasPath(changed.roots)[0]).toBe(first.id);
+  for(const path of [initial,[second.id,sibling.id],[second.id],[]]){
+   expect(canvasPath(changed.roots,JSON.stringify(path))).toEqual(path);
+  }
+  expect(canvasPath(changed.roots,JSON.stringify([second.id,parent.id,sibling.id]))).toEqual([second.id,parent.id]);
+  expect(canvasPath(changed.roots,'invalid')).toEqual(canvasPath(changed.roots));
+ });
+
+ it.each([[1512,900],[1100,700],[718,445]])('keeps zoom and left positions fixed at %i by %i across clicks and measurements',(width,height)=>{
+  const layout=(path:string[])=>layoutCommandCanvas(forest,path,{width,height},{[parent.id]:92,[nested.id]:150});
+  const open=layout(initial);
+  expect(open.camera.scale).toBeGreaterThanOrEqual(.95);
+  expect(open.width*open.camera.scale+open.camera.x).toBeLessThanOrEqual(width);
+  expect(open.height*open.camera.scale+open.camera.y).toBeLessThanOrEqual(height-50);
+  for(const path of [[second.id],[second.id,sibling.id],[],[first.id]]){
+   const next=layout(path);
+   expect(next.camera).toEqual(open.camera);
+   const positions=(columns:typeof open.columns)=>columns.slice(0,path[0]===second.id?2:1).map(c=>[c.x,c.width,c.nodes.map(n=>n.y)]);
+   expect(positions(next.columns)).toEqual(positions(open.columns));
+  }
+ });
+
+ it('keeps overflow local to a column of 60 threads and centers short columns',()=>{
+  const many=canvasForest([project('p',Array.from({length:60},(_,i)=>thread(String(i),undefined,[task('t',i)])))]);
+  const layout=layoutCommandCanvas(many,canvasPath(many.roots),pane);
+  const [root,list,leaf]=layout.columns;
+  expect(list.selected?.node.title).toBe('59');
+  expect(list.nodes).toHaveLength(60);
+  expect(list.contentHeight).toBeGreaterThan(layout.height);
+  expect(root.contentHeight).toBe(leaf.contentHeight);
+  expect(leaf.contentHeight).toBe(layout.height);
+  expect(root.nodes[0].y+root.nodes[0].height/2).toBeCloseTo(layout.height/2,0);
+  expect(layout.camera.scale).toBe(1);
+ });
+
+ it('anchors connectors to measured centers and tracks independent column scrolling',()=>{
+  const layout=layoutCommandCanvas(forest,initial,pane,{[parent.id]:111,[sibling.id]:73});
+  const [root,threads,next]=layout.columns;
+  const edges=canvasEdges(layout,{[second.id]:12});
+  const selected=threads.selected!;
+  expect(edges.find(edge=>edge.id===parent.id)).toEqual({
+   id:parent.id,current:true,x1:root.x+root.width,x2:threads.x,
+   y1:root.selected!.y+root.selected!.height/2,y2:selected.y+111/2-12,
+  });
+  expect(edges.find(edge=>edge.id===sibling.id)?.current).toBe(false);
+  expect(edges.find(edge=>edge.id===nested.id)).toMatchObject({current:true,x2:next.x,y1:selected.y+111/2-12});
+  expect(canvasEdges(layout,{[second.id]:1000}).some(edge=>edge.id===parent.id)).toBe(false);
+ });
+
+ it('keeps the frame when tasks arrive or leave and supports four nested thread levels',()=>{
+  const chain=[thread('a'),thread('b','a'),thread('c','b')];
+  const frame=(cards:CenterCard[])=>{
+   const data=canvasForest([project('p',[...chain,thread('d','c',cards)])]);
+   return layoutCommandCanvas(data,canvasPath(data.roots),pane);
   };
-  const cardTop = (id: string) => layout.nodeById.get(id)!.y;
-
-  expect(cardTop('thread-two')).toBeGreaterThanOrEqual(cardBottom('thread-one') + 16);
-  expect(cardTop('next-project')).toBeGreaterThanOrEqual(cardBottom('parent') + 32);
-  expect(cardTop('next-thread')).toBeGreaterThanOrEqual(cardBottom('two') + 32);
-  expect(layout.nodeById.get('parent')!.y + 32).toBeCloseTo(
-   (layout.nodeById.get('thread-one')!.y + layout.nodeById.get('thread-one')!.height / 2
-    + layout.nodeById.get('thread-two')!.y + layout.nodeById.get('thread-two')!.height / 2) / 2,
-  );
+  const empty=frame([]),active=frame([task('last')]);
+  expect(active.columns).toHaveLength(6);
+  expect(active.camera).toEqual(empty.camera);
+  expect(active.camera.scale).toBe(1);
+  expect(active.columns.at(-1)!.x+active.columns.at(-1)!.width).toBeLessThanOrEqual(pane.width);
  });
 
- it('returns a minimal empty canvas and keeps dimensions positive for unmeasured cards', () => {
-  expect(layoutCommandCanvas([])).toMatchObject({width: 1, height: 1, nodes: [], edges: []});
-  const layout = layoutCommandCanvas([node('zero', 0, Number.NaN)]);
-  expect(layout.nodeById.get('zero')).toMatchObject({width: 1, height: 1, x: 28, y: 24});
+ it('handles empty projects, isolated threads, and cycles without losing rows',()=>{
+  const empty=canvasForest([project('empty',[])]);
+  expect(layoutCommandCanvas(empty,canvasPath(empty.roots),pane).columns).toHaveLength(1);
+  const single=canvasForest([project('one',[thread('a')])]);
+  expect(canvasPath(single.roots)).toHaveLength(2);
+  const cycle=canvasForest([project('p',[thread('a','b'),thread('b','a')])]);
+  expect(canvasPath(cycle.roots)).toHaveLength(3);
  });
 });

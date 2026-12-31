@@ -1,3 +1,4 @@
+import {DismissibleError} from './ui/DismissibleError';
 import {GroupPicker} from './layout/GroupPicker';
 import {TabGroupEditor,tabGroupKeyboardMenu} from './layout/TabGroupEditor';
 import {MenuFlyout,OrderedMenu,type MenuItem} from './ui/OrderedMenu';
@@ -7,13 +8,15 @@ import {DockviewReact,type DockviewApi,type IDockviewPanel,type IDockviewPanelPr
 import {PanelRight,Plus,History,Rows2,Maximize2,Minimize2,MoreHorizontal,X,MessageSquare,FileText,Settings2,ArrowUpRight,Check,Search,Monitor,Copy,Folder} from 'lucide-react';
 import {api,ApiError,getState,pollWhileVisible} from './api/client';
 import {chimeForAttention,soundEnabled} from './state/approvalSound';
-import {WorkbenchContext} from './state/context';
-import {utilityPlacement,type Resource,type Destination,type Preferences} from './state/types';
-import {resourceId,encodeResource,decodeResource} from './open/links';
+import {useWorkbench,WorkbenchContext} from './state/context';
+import {utilityPlacement,type Resource,type Destination,type LinkHow,type Preferences} from './state/types';
+import {resourceId,encodeResource,decodeResource,chatResourceForKey} from './open/links';
+import {copySessionReference} from './chat/sessionReference';
 import {providerLabel,isRootChat,historyChats,rowStatus,cutTitle} from './navigation/chats';
 import {StatusMark} from './ui/StatusMark';
-import {NotificationHost} from './notifications/PopupStack';
+import {NotificationHost,type StatusPopup} from './notifications/PopupStack';
 import {NotificationsPage,NotificationsPanel,NotificationsHistory} from './notifications/NotificationsPage';
+import {loadSavedChats,saveChats} from './state/savedChats';
 import {startFeed,setPanel,usePanel} from './notifications/feed';
 import {Sidebar,IconButton,relativeDate} from './navigation/Sidebar';
 import {Settings} from './navigation/Settings';
@@ -93,7 +96,7 @@ function UtilityPopup({resource,dismiss}:{resource:Resource;dismiss:()=>void}){
   </div>
  </dialog>;
 }
-function Panel({params,api:panelApi,containerApi}:IDockviewPanelProps){const [visible,setVisible]=useState(panelApi.isVisible);useEffect(()=>{setVisible(panelApi.isVisible);const listener=panelApi.onDidVisibilityChange(e=>setVisible(e.isVisible));return()=>listener.dispose();},[panelApi]);const {open}=useContext(WorkbenchContext);const {menu}=useContext(ShellContext);const resource={...params.resource,meta:{...params.resource.meta,viewId:panelApi.id,panelVisible:visible}} as Resource;if(resource.kind==='file')return <ErrorBoundary key={panelApi.id}><FileViewer resource={resource} onNavigate={target=>{
+function Panel({params,api:panelApi,containerApi}:IDockviewPanelProps){const [visible,setVisible]=useState(panelApi.isVisible);useEffect(()=>{setVisible(panelApi.isVisible);const listener=panelApi.onDidVisibilityChange(e=>setVisible(e.isVisible));return()=>listener.dispose();},[panelApi]);const {open}=useContext(WorkbenchContext);const {menu}=useContext(ShellContext);const resource={...params.resource,meta:{...params.resource.meta,viewId:panelApi.id,groupId:panelApi.group.id,panelVisible:visible}} as Resource;if(resource.kind==='file')return <ErrorBoundary key={panelApi.id}><FileViewer resource={resource} onNavigate={target=>{
  const existing=findOpenFile(containerApi.panels,target);
  if(existing&&existing.id!==panelApi.id){open(target,'tab');return;}
  panelApi.updateParameters({...params,resource:target});
@@ -114,7 +117,10 @@ function Tab(props:IDockviewPanelHeaderProps){const wb=useContext(WorkbenchConte
  },[documentState.file,r.path,r.file_id,r.host_id,r.root_id]);
  const nativeKey=r.kind==='chat'?r.key||conversations.peek(conversationIdentity(r))?.nativeKey:'',listed=nativeKey?(wb.data?.chats||[]).find((c:any)=>c.key===nativeKey):null,fullTitle=listed?.title||title||(r.kind==='chat'?'New chat':''),shownTitle=r.kind==='chat'?cutTitle(fullTitle):title,status=rowStatus(activity.live,activity.unread,{...activity,failed:activity.failed||activity.recovery});
  // The chat's title from the state (the field the sidebar row shows) is the panel's title too, so pane lists follow a rename.
- useEffect(()=>{if(listed?.title&&listed.title!==props.api.title)props.api.setTitle(listed.title)},[listed?.title]);
+ useEffect(()=>{if(listed?.title&&listed.title!==props.api.title){
+  props.api.setTitle(listed.title);
+  if(props.api.isActive)document.title=listed.title+' · Library';
+ }},[listed?.title]);
  return <div data-panel-id={props.api.id} className={'workbench-tab '+(props.params.preview?'preview ':'')+(status==='working'?'is-running ':'')} onContextMenu={e=>menu(e,r,props.api.id)} onDoubleClick={()=>props.api.updateParameters({...props.params,preview:false})} title={r.path||fullTitle}>{r.kind==='chat'?<StatusMark status={status} compact/>:<span className="tab-symbol">{r.kind==='settings'?<Settings2 size={14}/>:r.kind==='files'?<Folder size={14}/>:<FileText size={14}/>}</span>}<span className="tab-title">{shownTitle}</span>{r.kind==='file'&&documentState.dirty&&<span title="Unsaved changes" aria-label="Unsaved changes" style={{width:5,height:5,background:'currentColor',borderRadius:'var(--radius)',flexShrink:0}}/>}<button title="Close tab" aria-label={'Close '+fullTitle} onClick={e=>{e.preventDefault();e.stopPropagation();const row=e.currentTarget.closest('.dv-tabs-overflow-container .dv-tab');props.api.close();row?.remove();}}><X size={13}/></button></div>;}
 // Tab titles and pane controls settle after Dockview restores the layout.
 function useVisibleTabLabel(group:IDockviewHeaderActionsProps['group'],panelId?:string){
@@ -157,7 +163,7 @@ function useCorner(group:any,containerApi:any,side:'left'|'right',deps:any[]){co
 const shortcut=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘L':'Ctrl+L';
 // The secondary sidebar toggle, at the top right like VS Code's.
 function SecondaryToggle({float}:{float?:boolean}){const open=usePanel();return <IconButton className={'icon-button secondary-toggle'+(float?' secondary-toggle-float':'')} label={(open?'Hide':'Show')+' secondary sidebar ('+shortcut+')'} aria-pressed={open} onClick={()=>setPanel(v=>!v)}><PanelRight size={16}/></IconButton>;}
-function Welcome(){const {newChat,history,showGroups}=useContext(ShellContext);return <div className="welcome"><div className="welcome-symbol"><MessageSquare size={28} strokeWidth={1.4}/></div><h1>A place for your work.</h1><div className="welcome-actions"><button onClick={()=>newChat()}><Plus size={17}/>New chat</button><button onClick={()=>history()}><History size={17}/>Open a conversation</button><button onClick={showGroups}>Tab groups</button></div></div>;}
+function Welcome(){const {open}=useWorkbench();const {newChat,history,showGroups}=useContext(ShellContext);return <div className="welcome"><div className="welcome-symbol"><MessageSquare size={28} strokeWidth={1.4}/></div><h1>A place for your work.</h1><div className="welcome-actions"><button onClick={()=>newChat()}><Plus size={17}/>New chat</button><button onClick={()=>history()}><History size={17}/>Open a conversation</button><button onClick={()=>open({kind:'files',root_id:'all',title:'Workspace'},'tab')}><Folder size={17}/>Open workspace</button><button onClick={showGroups}>Tab groups</button></div></div>;}
 class ErrorBoundary extends React.Component<any,{error:string}>{state={error:''};static getDerivedStateFromError(e:any){return {error:e.message};}render(){return this.state.error?<div className="viewer-error"><h2>This view could not load</h2><p>{this.state.error}</p><button onClick={()=>this.setState({error:''})}>Retry</button></div>:this.props.children;}}
 
 export default function App(){
@@ -166,7 +172,8 @@ export default function App(){
   return ()=>window.removeEventListener('keydown',tabGroupKeyboardMenu,true);
  },[]);
 
- const [data,setData]=useState<any>(null),[accounts,setAccounts]=useState<any[]>([]),[hosts,setHosts]=useState<any[]>([]),[runs,setRuns]=useState<any[]>([]),[attention,setAttention]=useState<any[]>([]),[liveSessions,setLiveSessions]=useState<any[]>([]),[error,setError]=useState('');
+ const [data,setData]=useState<any>(null),[accounts,setAccounts]=useState<any[]>([]),[hosts,setHosts]=useState<any[]>([]),[runs,setRuns]=useState<any[]>([]),[attention,setAttention]=useState<any[]>([]),[liveSessions,setLiveSessions]=useState<any[]>([]),[error,setError]=useState(''),[savedList,setSavedList]=useState<any>(null);
+ useEffect(()=>{void loadSavedChats().then(setSavedList)},[]);useEffect(()=>saveChats(data),[data]);
  const [preferences,setPrefs]=useState<Preferences>(()=>(()=>{const p={...defaultPreferences,...load('workbench-preferences',{})};if(!p.interfaceScaleVersion){p.fontSize=14;p.interfaceScaleVersion=1;}else if(![12,13,14,16,18].includes(p.fontSize))p.fontSize=14;if(['preview','browser-tab','browser-window','browser-current','default-browser'].includes(p.openDefault))p.openDefault='tab';return p;})());
  useEffect(()=>{
   const update=(event:StorageEvent)=>{if(event.key==='workbench-preferences'&&event.newValue){
@@ -181,7 +188,17 @@ export default function App(){
   setAccounts(previous=>reuseSnapshot(previous,value.accounts||[]));setPendingNoticeAccounts(previous=>reuseSnapshot(previous,value.pending_accounts||[]));
  },[]);
  const [sidebar,setSidebar]=useState(()=>load('workbench-sidebar-visible',true)),[mode,setMode]=useState(()=>load('workbench-sidebar-mode','chats')),[width,setWidth]=useState(()=>{const saved=Number(load('workbench-sidebar-width',0));return saved&&![270,272].includes(saved)?saved:320;});
- const [toast,setToast]=useState<{text:string;id:number}|null>(null),[menuState,setMenu]=useState<any>(null),[historyState,setHistory]=useState<any>(null),[historyQuery,setHistoryQuery]=useState(''),[active,setActive]=useState<any>(null),[groupCount,setGroupCount]=useState(1),[windows,setWindows]=useState<any[]>([]),[narrow,setNarrow]=useState(()=>matchMedia('(max-width:800px)').matches),[paneOptions,setPaneOptions]=useState<any[]>([]),[navRevision,setNavRevision]=useState(0);
+ const [folderMention,setFolderMention]=useState<{id:string;host_id:string;path:string;label:string}|null>(null);
+ useEffect(()=>{
+  const reveal=(e:Event)=>{
+   if(utilityWindow)return;
+   setFolderMention({...((e as CustomEvent).detail)});
+   setMode('files');setSidebar(true);
+  };
+  window.addEventListener('library-reveal-folder',reveal);
+  return()=>window.removeEventListener('library-reveal-folder',reveal);
+ },[utilityWindow]);
+ const [toast,setToast]=useState<StatusPopup|null>(null),[menuState,setMenu]=useState<any>(null),[historyState,setHistory]=useState<any>(null),[historyQuery,setHistoryQuery]=useState(''),[active,setActive]=useState<any>(null),[groupCount,setGroupCount]=useState(1),[windows,setWindows]=useState<any[]>([]),[narrow,setNarrow]=useState(()=>matchMedia('(max-width:800px)').matches),[paneOptions,setPaneOptions]=useState<any[]>([]),[navRevision,setNavRevision]=useState(0);
  const [historyDragging,setHistoryDragging]=useState(false);
  const [historyProvider,setHistoryProvider]=useState(()=>load('workbench-history-provider',''));
  useEffect(()=>{localStorage.setItem('workbench-history-provider',JSON.stringify(historyProvider));},[historyProvider]);
@@ -205,6 +222,19 @@ export default function App(){
  latestData.current=data;
  useEffect(()=>{let stopped=false;const refreshLive=()=>api('/api/live').then(value=>{if(!stopped)setLiveSessions(previous=>reuseSnapshot(previous,value.sessions||[]))}).catch(()=>{});const stop=pollWhileVisible(refreshLive,15000);return()=>{stopped=true;stop()};},[]);
  const notify=useCallback((s:string)=>{setToast(prev=>({text:s,id:(prev?.id??0)+1}));},[]);
+ const placeProblems=useRef(new Map<string,string>());
+ const reportPlaceProblem=useCallback((hostId:string,message:string)=>{
+  const problems=placeProblems.current;
+  if(!message){
+   if(problems.delete(hostId))setToast(prev=>prev?.hostId===hostId?null:prev);
+   return;
+  }
+  if(problems.get(hostId)===message)return;
+  problems.set(hostId,message);
+  setToast(prev=>({text:message,id:(prev?.id??0)+1,hostId,action:{
+   label:'Fix in Accounts',run:()=>openRef.current?.({kind:'settings',title:'Accounts',meta:{settingsTab:'Accounts'}},'tab')
+  }}));
+ },[]);
  useEffect(()=>{const media=matchMedia('(prefers-color-scheme: dark)'),changed=()=>setPrefs(p=>p.theme==='system'?{...p}:p);media.addEventListener('change',changed);return()=>media.removeEventListener('change',changed);},[]);
  const runsRevision=useRef<any>(undefined),runsLoadedAt=useRef(0);
  const refresh=useCallback(async()=>{
@@ -215,7 +245,7 @@ export default function App(){
    if(values[3].status==='fulfilled'){const next=values[3].value.runs||[];setRuns(previous=>reuseSnapshot(previous,next));runsLoadedAt.current=Date.now();}
    if(values[4].status==='fulfilled'){attentionReply.current=values[4].value;const next=values[4].value.items||[];setAttention(previous=>reuseSnapshot(previous,next));}
  },[]);
- useEffect(()=>{let stopped=false,busy=false,timer:ReturnType<typeof setTimeout>,stateAt=0;void refresh();const check=async()=>{if(stopped||busy)return;clearTimeout(timer);busy=true;try{const r=await api('/api/revision');if(!stopped&&Date.now()-accountsAt.current>=60000){accountsAt.current=Date.now();void api('/api/accounts').then(value=>{if(!stopped)readAccounts(value)},()=>{});}if(!stopped)setError(r.error?'Library could not refresh: '+r.error:'');if(!stopped&&!r.error&&r.revision!==latestData.current?.revision&&Date.now()-stateAt>=5000){stateAt=Date.now();const value=await getState();if(!stopped){latestData.current=value;setData(value)}}if((r.runs!==undefined&&r.runs!==runsRevision.current)||(r.runs===undefined&&Date.now()-runsLoadedAt.current>=15000)){const value=await api('/api/runs');if(!stopped){setRuns(previous=>reuseSnapshot(previous,value.runs||[]));runsRevision.current=r.runs;runsLoadedAt.current=Date.now()}}}catch(e){if(!stopped)setError((e as Error).message)}finally{busy=false;if(!stopped&&!document.hidden)timer=setTimeout(check,2000)}};const wake=()=>{if(!document.hidden)void check()};timer=setTimeout(check,2000);document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);return()=>{stopped=true;clearTimeout(timer);document.removeEventListener('visibilitychange',wake);window.removeEventListener('focus',wake)}},[refresh]);
+ useEffect(()=>{let stopped=false,busy=false,timer:ReturnType<typeof setTimeout>,stateAt=0;void refresh();const check=async()=>{if(stopped||busy)return;clearTimeout(timer);busy=true;try{const r=await api('/api/revision',undefined,AbortSignal.timeout(45000));if(!stopped&&Date.now()-accountsAt.current>=60000){accountsAt.current=Date.now();void api('/api/accounts').then(value=>{if(!stopped)readAccounts(value)},()=>{});}if(!stopped)setError(r.error?'Library could not refresh: '+r.error:'');if(!stopped&&!r.error&&r.revision!==latestData.current?.revision&&Date.now()-stateAt>=5000){stateAt=Date.now();const value=await getState();if(!stopped){latestData.current=value;setData(value)}}if((r.runs!==undefined&&r.runs!==runsRevision.current)||(r.runs===undefined&&Date.now()-runsLoadedAt.current>=15000)){const value=await api('/api/runs',undefined,AbortSignal.timeout(45000));if(!stopped){setRuns(previous=>reuseSnapshot(previous,value.runs||[]));runsRevision.current=r.runs;runsLoadedAt.current=Date.now()}}}catch(e){if(!stopped)setError((e as Error).message)}finally{busy=false;if(!stopped&&!document.hidden)timer=setTimeout(check,2000)}};const wake=()=>{if(!document.hidden)void check()};timer=setTimeout(check,2000);document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);return()=>{stopped=true;clearTimeout(timer);document.removeEventListener('visibilitychange',wake);window.removeEventListener('focus',wake)}},[refresh]);
  useEffect(()=>{if(latestData.current)chimeForAttention(attention,soundEnabled(latestData.current.config,attentionReply.current))},[attention,Boolean(data)]);
  useEffect(()=>startFeed(),[]);
  useEffect(()=>{let canceled=false;const check=()=>api('/api/attention').then(d=>{if(!canceled){attentionReply.current=d;setAttention(previous=>reuseSnapshot(previous,d.items||[]));}}).catch(()=>{});const stop=pollWhileVisible(check,4000);return()=>{canceled=true;stop();};},[]);
@@ -241,12 +271,13 @@ export default function App(){
   window.addEventListener('hashchange',openHash);
   return()=>window.removeEventListener('hashchange',openHash);
  },[]);
- const open=useCallback((resource:Resource,destination?:Destination,groupId?:string)=>{if(matchMedia('(max-width:640px)').matches)setSidebar(false);
+ const open=useCallback((resource:Resource,destination?:Destination,groupId?:string,how?:LinkHow)=>{if(matchMedia('(max-width:640px)').matches)setSidebar(false);
    if(matchMedia('(max-width:640px)').matches)setSidebar(false);
    const r={...resource};if(r.kind==='url'&&!/^https?:\/\//i.test(r.url||'')){notify('Only HTTP and HTTPS web pages can be opened.');return;}if(r.kind==='chat'&&!r.key&&!r.draftId)r.draftId=r.runId?'run-'+r.runId:crypto.randomUUID();
    if(r.kind==='files'&&r.root_id===undefined){const current=dock.current?.activePanel?.params?.resource;r.root_id=preferences.filesTabWorkspace==='all'?'all':current?.root_id||localStorage.getItem('library.files.workspace')||'';if(current?.kind==='file')r.meta={...r.meta,filesPath:current.path,filesHost:current.host_id||'mac'};}
    const existingFile=findOpenFile(dock.current?.panels||[],r);
    const target=(!destination&&existingFile?'tab':destination)||(['file','url'].includes(r.kind)?preferences.openDefault:'tab');
+   if(how)(window as any).LibraryCapture?.instance?.link(r,target,how);
    const requestedWindow=crypto.randomUUID();const url=r.kind==='url'?r.url:location.origin+location.pathname+'?window='+requestedWindow+encodeResource(r);
    if(['browser-tab','browser-window','browser-current'].includes(target)){
      if(target==='browser-current'){location.href=url;return;}
@@ -339,14 +370,24 @@ export default function App(){
   e.preventDefault?.();e.stopPropagation?.();
   const rect=e.currentTarget?.getBoundingClientRect();
   menuTrigger.current=pane?e.currentTarget:null;
-  setMenu({x:Math.max(8,Math.min(e.clientX||rect?.left||100,innerWidth-248)),
-   y:pane?(rect?.bottom??80)+4:Math.min(e.clientY||rect?.bottom||80,innerHeight-470),resource,panelId,actions,pane});
+  setMenu({x:pane&&rect?rect.right:(e.clientX||rect?.left||8),
+   y:pane&&rect?rect.bottom+4:(e.clientY||rect?.bottom||8),resource,panelId,actions,pane});
  };
  React.useLayoutEffect(()=>{
   const menu=contextMenuRef.current;
-  if(!menuState?.pane||!menu)return;
-  menu.style.top=Math.max(8,Math.min(menuState.y,innerHeight-menu.offsetHeight-8))+'px';
-  menu.querySelector('button')?.focus({preventScroll:true});
+  if(!menuState||!menu)return;
+  const place=()=>{
+   const anchor=menuState.pane&&menuTrigger.current?.getBoundingClientRect();
+   const left=anchor?anchor.right-menu.offsetWidth:menuState.x;
+   menu.style.left=Math.max(8,Math.min(left,innerWidth-menu.offsetWidth-8))+'px';
+   menu.style.top=Math.max(8,Math.min(anchor?anchor.bottom+4:menuState.y,innerHeight-menu.offsetHeight-8))+'px';
+  };
+  place();
+  if(menuState.pane)menu.querySelector('button')?.focus({preventScroll:true});
+  const observer=new ResizeObserver(place);
+  observer.observe(menu);
+  window.addEventListener('resize',place);
+  return()=>{observer.disconnect();window.removeEventListener('resize',place)};
  },[menuState]);
  const showHistory=(groupId?:string,panelId?:string)=>{setHistory({groupId,panelId});setHistoryQuery('');};
  // Load the picked chat into the tab that asked; keep that tab if it holds a draft or a running turn.
@@ -499,11 +540,18 @@ export default function App(){
     focused?.activePanel?.api.setActive();
     restored=apiDock.panels.length>0;
    }catch{notify('The saved arrangement could not be restored. Your drafts are still available.');}
-   const link=decodeResource(location.hash);
+   const address = new URL(location.href);
+   const chatKeys = address.searchParams.getAll('chat');
+   const chatLink = chatKeys.length===1?chatResourceForKey(chatKeys[0]):null;
+   const link=chatLink||decodeResource(location.hash);
+   if(chatLink){
+    address.searchParams.delete('chat');
+    history.replaceState(history.state,'',address);
+   }
    const reload=(performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)?.type==='reload';
-   if(link&&(!restored||!reload)){openRef.current(link,'tab');if(utilityWindow)document.title=(link.title||'Workspace')+' · Library';}
+   if(link&&(chatLink||!restored||!reload)){openRef.current(link,'tab');if(utilityWindow)document.title=(link.title||'Workspace')+' · Library';}
    else if(!restored)apiDock.addPanel({id:'welcome',component:'resource',title:'Workspace',params:{resource:{kind:'welcome'}}});
-   const address=new URL(location.href),entry=address.searchParams.get('command');
+   const entry=address.searchParams.get('command');
    if(entry==='new-note'||entry==='group-tabs'||entry==='open-tab-group'){
     address.searchParams.delete('command');history.replaceState(history.state,'',address);
     const pane=apiDock.activeGroup;
@@ -640,9 +688,17 @@ export default function App(){
   if(otherPanes.length>Number(!panel))tabItems.push({id:'move-pane',content:<MenuFlyout label="Move to pane">
    {otherPanes.map(g=><button role="menuitem" key={g.id} onClick={menuAction(()=>panel?panel.api.moveTo({group:g}):open(resource,'tab',g.id))}>{g.activePanel?.api.title||'Empty pane'}</button>)}
   </MenuFlyout>});
-  if(resource.kind==='file'||resource.kind==='chat'&&resource.key)tabItems.unshift(command('copy-path','Copy Path',menuAction(()=>{
+  if(resource.kind==='chat'&&resource.key){
+   const key=resource.key;
+   tabItems.unshift(
+    command('copy-path','Copy chat path',menuAction(()=>{void copySessionReference('transcript_path',key,notify);})),
+    command('copy-id','Copy session ID',menuAction(()=>{void copySessionReference('session_id',key,notify);})),
+    command('copy-link','Copy chat link',menuAction(()=>{void copySessionReference('chat_link',key,notify);}))
+   );
+  }
+  if(resource.kind==='file')tabItems.unshift(command('copy-path','Copy Path',menuAction(()=>{
    void (async()=>{
-    const path=resource.kind==='file'?(resource.path||(await resolveFile(resource)).path):(await api('/api/session/reference?key='+encodeURIComponent(resource.key!))).transcript_path;
+    const path=resource.path||(await resolveFile(resource)).path;
     if(!path)throw Error('The selected tab has no file path.');
     await navigator.clipboard.writeText(path);notify('Path copied');
    })().catch(error=>notify(error.message||'Clipboard is unavailable'));
@@ -658,13 +714,13 @@ export default function App(){
    </MenuFlyout>});
   }
  }
- return <WorkbenchContext.Provider value={{data,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
+ return <WorkbenchContext.Provider value={{data:data??savedList??null,stateError:error,accounts,pendingNoticeAccounts,hosts,runs,attention,liveSessions,preferences,open:openPage,notify,reportPlaceProblem,refresh,setPreferences:patch=>setPrefs(p=>({...p,...patch})),updateTitle,history:(panelId:string)=>showHistory(undefined,panelId),replace:replaceChat,renameChat:async(key:string,title:string)=>{const value=await api('/api/chat_state',{action:'rename',key,title});await refresh();return value.title}}}><ShellContext.Provider value={{showGroups:()=>setCatalog(true),groupChoices:utilityGroups,menu:showMenu,newChat,history:showHistory,navigate,canNavigate,navRevision}}>
  <FloatingCommandCenter/><PathContextMenu/><SeenReporter dock={dock} active={active} groups={groupCount}/><div className={'app '+(utilityWindow?'utility-window sidebar-hidden':!sidebar?'sidebar-hidden':'')} style={{'--sidebar-width':width+'px'} as any}>
   {!utilityWindow&&<ActivityRail mode={mode} sidebar={sidebar} onSelect={next=>{if(next==='search'){setSidebar(true);setMode('search');setTimeout(()=>window.dispatchEvent(new Event('library-search')),0);return;}setSidebar(!(sidebar&&(mode===next||next==='chats'&&mode==='search')));setMode(next)}}/>}
-  {sidebar&&!utilityWindow&&<><Sidebar mode={mode} setMode={setMode} onContext={showMenu} onDismiss={()=>setSidebar(false)}/><button className="sidebar-scrim" aria-label="Dismiss navigation overlay" onClick={()=>setSidebar(false)}/></>}
+  {sidebar&&!utilityWindow&&<><Sidebar mode={mode} setMode={setMode} folderMention={folderMention} onContext={showMenu} onDismiss={()=>setSidebar(false)}/><button className="sidebar-scrim" aria-label="Dismiss navigation overlay" onClick={()=>setSidebar(false)}/></>}
   {sidebar&&!utilityWindow&&<div role="separator" aria-label="Resize navigation" aria-orientation="vertical" className="sidebar-resizer" onPointerDown={resize} tabIndex={0} onKeyDown={e=>{if(e.key==='ArrowLeft')setWidth(w=>Math.max(210,w-20));if(e.key==='ArrowRight')setWidth(w=>Math.min(430,w+20));}}/>}
   <main className="workspace">
-   {error&&!sidebar&&<div className="connection-error">{error}<button onClick={refresh}>Retry connection</button></div>}
+   {error&&!sidebar&&<DismissibleError key={error} className="connection-error" message={error}><button onClick={refresh}>Retry connection</button></DismissibleError>}
    {narrow&&paneOptions.length>1&&<div className="narrow-pane-selector"><label>Pane <select aria-label="Active pane" value={active?.group?.id||''} onChange={e=>{const group=dock.current?.groups.find(g=>g.id===e.target.value);if(group?.activePanel){group.activePanel.api.setActive();narrowController.current?.activate(group.activePanel);}}}>{paneOptions.map((g,i)=><option value={g.id} key={g.id}>{i+1} · {g.title}</option>)}</select></label></div>}
    <div className="workbench-canvas" onDoubleClickCapture={e=>{
     const chip=(e.target as HTMLElement).closest('.dv-tab-group-chip');

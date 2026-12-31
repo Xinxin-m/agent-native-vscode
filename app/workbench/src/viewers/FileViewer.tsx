@@ -8,7 +8,7 @@ import {Markdown} from '../chat/Markdown';
 import {findRanges,renderedRecoveryKey,renderedEditorFind} from './markdownEdit';
 import {listRenderedRecoveries,discardRenderedRecovery,recoveryStorage,type RenderedRecovery} from './renderedRecovery';
 import {contentUrl,viewerKind,previewLocation,fileViewIdentity} from './helpers';
-import {snapshot,changeText,changeRenderedText,scheduleDocumentSave,documentKey,loadDocument,reloadConflict,saveCopy,saveDocument,useFileDocument,loadGitDiff,watchDocument,refreshLocalDocument,rewindDocument} from './documents';
+import {enableLocalEditing,snapshot,changeText,changeRenderedText,scheduleDocumentSave,documentKey,loadDocument,reloadConflict,saveCopy,saveDocument,useFileDocument,loadGitDiff,watchDocument,refreshLocalDocument,rewindDocument} from './documents';
 import {createImageStepper} from './imageSiblings';
 import {HtmlPreview} from './HtmlPreview';
 import {ImageViewer} from './ImageViewer';
@@ -68,6 +68,7 @@ function FileViewerContent({resource,blocked,onNavigate,stepImage}:{resource:Res
  const lastParagraph=useRef<ParagraphTarget|null>(null),htmlSelection=useRef(''),hoverTimeout=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const htmlEditor=useRef<HtmlParagraphEditor>(null),markdownEditor=useRef<MarkdownParagraphEditor>(null);
  const [rewinding,setRewinding]=useState(false);
+ const [openingEdit,setOpeningEdit]=useState(false);
  const [review,setReview]=useState<Review>(),[reviewError,setReviewError]=useState('');
  const [diff,setDiff]=useState<{original:string;label:string}|null>(null),[diffError,setDiffError]=useState(''),[allowNetwork,setAllowNetwork]=useState(false);
  const wb=useWorkbench(),doc=useFileDocument(resource),id=documentKey(resource);const [mode,setMode]=useState<Mode>(()=>savedMode(resource));const [zoom,setZoom]=useState(()=>savedZoom(id));const [refresh,setRefresh]=useState(0),[findToken,setFindToken]=useState(0),[compare,setCompare]=useState(false),[copyPath,setCopyPath]=useState(''),[copyOpen,setCopyOpen]=useState(false),[copyBusy,setCopyBusy]=useState(false),[copyError,setCopyError]=useState(''),[previewUrl,setPreviewUrl]=useState(''),[showFind,setShowFind]=useState(false),[search,setSearch]=useState(''),[matches,setMatches]=useState(0);const [splitRatio,setSplitRatio]=useState(()=>{try{return Math.max(15,Math.min(85,Number(sessionStorage.getItem('file-split:'+fileViewIdentity(resource)))||50));}catch{return 50;}});const frame=useRef<HTMLDivElement>(null);const content=useRef<HTMLDivElement>(null);const rendered=useRef<HTMLDivElement>(null),matchIndex=useRef(0),editableRanges=useRef<Range[]>([]);const [highlightName]=useState(()=>'library-find-'+crypto.randomUUID());
@@ -227,9 +228,17 @@ function FileViewerContent({resource,blocked,onNavigate,stepImage}:{resource:Res
     <button aria-label="Larger text" title="Larger text" disabled={zoom>=200} onClick={()=>resize(zoom+10)}>+</button>
     <button aria-pressed={zoom===100} title="Text at 100%, wrapped to the pane width" onClick={()=>resize(100)}>Fit width</button>
    </span>}
-   {rich&&(renderedWritable?<button type="button" className="fv-edit-toggle" aria-pressed={renderedEditing}
+   {file.host_id==='mac'&&file.encoding&&(rich||kind==='source')&&!file.editable&&!renderedWritable?
+    <button type="button" className="fv-edit-toggle" title="Open for editing" disabled={openingEdit||!!doc.conflict} onClick={async()=>{
+     setOpeningEdit(true);
+     try{if(await enableLocalEditing(resource)){
+      if(kind==='markdown'){setEditingMarkdown(true);changeMode('render')}
+      else changeMode('source');
+     }}catch(e){wb.notify((e as Error).message)}finally{setOpeningEdit(false)}
+    }}><Pencil size={13}/>{openingEdit?'Opening…':'Edit'}</button>:
+    rich&&(renderedWritable?<button type="button" className="fv-edit-toggle" aria-pressed={renderedEditing}
    title={renderedEditing?'Switch to Read Only':'Edit rendered text'} disabled={markdownBlocked||htmlBlocked} onClick={toggleEditing}>
-    <Pencil size={13} aria-hidden="true"/>{renderedEditing?'Edit':'Read Only'}
+    <Pencil size={13} aria-hidden="true"/>{renderedEditing?'Editing':'Edit'}
    </button>:<span className="fv-status" title={canReview?'This file is read-only.':'This Library server does not have rendered editing yet.'}>Read Only</span>)}
    {['source','markdown','html'].includes(kind)&&!(kind==='html'&&interactiveHtml&&activeMode==='render')&&<button onClick={find} title="Find in this document">Find</button>}
    {kind==='markdown'&&<details className="fv-menu"><summary>Outline</summary><div>{doc.text.split('\n').filter(line=>/^#{1,6}\s/.test(line)).slice(0,100).map((line,index)=><button key={index} onClick={()=>{if(mode==='source')setMode('render');setTimeout(()=>{const headings=[...(rendered.current?.querySelectorAll('h1,h2,h3,h4,h5,h6')||[])];headings[index]?.scrollIntoView({block:'start',behavior:'smooth'});},0);}}>{line.replace(/^#+\s*/,'')}</button>)}</div></details>}

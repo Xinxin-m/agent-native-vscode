@@ -182,6 +182,40 @@ for line in sys.stdin: pass
         self.assertEqual(self.sent_texts(), ['hello', 'd', 'c', 'b2'])
         self.assertEqual([e['data']['message'] for e in self.events(rid, 'steered')], ['d'])
 
+    def test_edited_steer_sends_replacement_once_and_retires_original(self):
+        rid, ctrl = self.start(CLAUDE, '''
+send({'type':'assistant','session_id':'s','message':{'content':[{'type':'tool_use','id':'t1','name':'Bash','input':{}}]}})
+replay(read())
+wait()
+send({'type':'result','session_id':'s','result':'first'})
+m = read(); replay(m)
+send({'type':'result','session_id':'s','result':'remaining reply'})
+for line in sys.stdin: pass
+''')
+        self.assertTrue(self.wait_for(lambda: self.events(rid, 'provider_event')))
+        original = self.enqueue('original')['item']
+        self.enqueue('remaining')
+        body = {'action': 'edit_and_steer', 'key': 'chat-1', 'item_id': original['id'],
+                'version': original['version'], 'message': 'edited text', 'attachments': []}
+        with self.assertRaisesRegex(ValueError, 'unknown attachment'):
+            self.controller.queue_action(dict(body, attachments=['missing']))
+        self.assertEqual([i['text'] for i in self.controller.queue_view('chat-1')['items']],
+                         ['original', 'remaining'])
+        result = self.controller.queue_action(body)
+        self.assertEqual((result['item']['id'], result['item']['text'], result['item']['state']),
+                         (original['id'], 'edited text', 'steered'))
+        self.assertEqual([i['text'] for i in result['queue']['items']], ['remaining'])
+        with self.assertRaises(broker.QueueError) as duplicate:
+            self.controller.queue_action(body)
+        self.assertEqual(duplicate.exception.code, 'queue_item_resolved')
+        self.assertTrue(self.wait_for(lambda: self.events(rid, 'steered')))
+        self.go.touch()
+        self.assertTrue(ctrl['finished'].wait(8))
+        self.assertEqual(self.sent_texts(), ['hello', 'edited text', 'remaining'])
+        promoted = [e['data']['change']['item']['text'] for e in self.events(rid, 'queue')
+                    if e['data']['change']['state'] == 'steered']
+        self.assertEqual(promoted, ['edited text'])
+
     def test_process_exit_keeps_queue_and_reports_unread_item(self):
         rid, ctrl = self.start(CLAUDE, '''
 wait()
@@ -256,7 +290,7 @@ for line in sys.stdin:
         self.assertTrue(ctrl['finished'].wait(8))
         self.assertEqual(self.sent_texts(), ['hello', 'now'])
 
-    def test_codex_queue_starts_next_turn_and_promotes_with_native_steer(self):
+    def test_codex_queue_starts_next_turn_and_promotes_edit_with_native_steer(self):
         rid, ctrl = self.start(CODEX, '''
 wait()
 m = get(); assert m['method'] == 'turn/steer' and m['params']['expectedTurnId'] == 't1', m
@@ -269,9 +303,10 @@ send({'method':'turn/completed','params':{'threadId':'native','turn':{'id':'t2',
 time.sleep(3)
 ''', protocol='app-server')
         self.assertTrue(self.wait_for(lambda: ctrl.get('turn_id') == 't1'))
-        promoted = self.enqueue('steer me')['item']
+        promoted = self.enqueue('original Codex follow-up')['item']
         self.enqueue('next turn')
-        self.controller.queue_action({'action': 'steer', 'key': 'chat-1', 'item_id': promoted['id']})
+        self.controller.queue_action({'action': 'edit_and_steer', 'key': 'chat-1', 'item_id': promoted['id'],
+                                      'version': promoted['version'], 'message': 'steer me'})
         self.go.touch()
         self.assertTrue(ctrl['finished'].wait(8))
         texts = [m['params']['input'][0]['text'] for m in self.sent() if m.get('method') in ('turn/steer', 'turn/start')]

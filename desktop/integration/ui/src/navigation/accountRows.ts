@@ -44,21 +44,59 @@ function remoteTag(place:Place,a:any|undefined,runs:any[]):PlaceTag{
  return activeTag(place,a,runs);
 }
 
-/** One row per login identity: a remote account joins the This Mac row with the same provider and email; otherwise it is its own row with only its place. */
-export function placeRows(tool:string,mac:any[],places:Place[],runs:any[]):PlaceRow[]{
+export const emailProfileId=(tool:string,email:string)=>tool+'-'+email.toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'');
+
+export function localProfileForEmail(tool:string,email:string,profiles:any[]){
+ if(!email)return undefined;
+ const local=profiles.filter(a=>a.tool===tool);
+ const identity={email};
+ return local.find(a=>sameEmail(a,identity)&&a.logged_in&&!a.duplicate_of)
+  ?? local.find(a=>!a.is_default&&!a.global&&(!a.logged_in||a.duplicate_of)
+   &&(a.expected_email?sameEmail({email:a.expected_email},identity):sameEmail({email:a.label},identity)||a.id===emailProfileId(tool,email)));
+}
+
+/** Use the provider and email to match accounts. A remote-only account can also be signed in on another host. */
+export function placeRows(tool:string,mac:any[],places:Place[],runs:any[],localProfiles=mac):PlaceRow[]{
  const macPlace=places.find(p=>p.id==='mac')!,remotes=places.filter(p=>p.id!=='mac');
  const rows:PlaceRow[]=mac.map(a=>({key:a.id,tool,account:a,name:displayName(a),email:a.email||'',tags:[macTag(macPlace,a,runs)]}));
- const attached=new Set<string>();
+ const remoteRows:{row:PlaceRow;place:Place;account:any}[]=[];
+ const accountsAt=(place:Place)=>(place.accounts||[]).filter(a=>(a.tool||a.provider)===tool);
  for(const place of remotes){
-  const own=(place.accounts||[]).filter(a=>(a.tool||a.provider)===tool),unnamed=own.some(a=>a.logged_in&&!a.email),unchecked=own.some(a=>a.logged_in==null);
-  // Matched by email within this provider; every Mac slot with that email shows the same tag.
-  for(const row of rows.slice(0,mac.length)){
-   const match=own.find(a=>sameEmail(a,row.account));
-   if(match)attached.add(place.id+':'+match.id);
-   // A login there without a readable email may be this account, so "not signed in" would be a guess.
-   row.tags.push(match||!(unnamed||unchecked)?remoteTag(place,match,runs):{place,state:'unchecked',title:unchecked?'Checking…':'A login on '+place.label+' has no readable email, so it cannot be matched to this account'});
+  for(const account of accountsAt(place)){
+   if(rows.some(row=>sameEmail(row,account)))continue;
+   const row:PlaceRow={key:place.id+':'+account.id,tool,name:displayName(account),email:account.email||'',tags:[]};
+   rows.push(row);
+   remoteRows.push({row,place,account});
   }
-  for(const a of own)if(!attached.has(place.id+':'+a.id))rows.push({key:place.id+':'+a.id,tool,name:a.label||a.id,email:a.email||'',tags:[remoteTag(place,a,runs)]});
+ }
+ for(const row of rows){
+  const source=remoteRows.find(entry=>entry.row===row);
+  if(source&&!row.email){
+   row.tags.push(remoteTag(source.place,source.account,runs));
+   continue;
+  }
+  if(source){
+   const local=localProfileForEmail(tool,row.email,localProfiles);
+   row.tags.push(local?.duplicate_of?signedOut(macPlace,local):local?macTag(macPlace,local,runs):signedOut(macPlace));
+  }
+  for(const place of remotes){
+   const accounts=accountsAt(place);
+   const matching=accounts.filter(a=>sameEmail(a,row));
+   const match=matching.find(a=>a.logged_in===true)||matching[0];
+   if(match){row.tags.push(remoteTag(place,match,runs));continue;}
+   if(!place.accounts){row.tags.push(remoteTag(place,undefined,runs));continue;}
+   const unnamed=accounts.some(a=>a.logged_in===true&&!a.email),unchecked=accounts.some(a=>a.logged_in==null);
+   if(unnamed||unchecked){
+    row.tags.push({place,state:'unchecked',title:unchecked?'Checking…':'A login on '+place.label+' has no readable email, so it cannot be matched to this account'});
+    continue;
+   }
+   const named=accounts.find(a=>sameEmail({email:a.label},row));
+   if(named?.logged_in){
+    row.tags.push({place,state:'unchecked',title:'A different login on '+place.label+' already uses this name'});
+    continue;
+   }
+   row.tags.push(signedOut(place,named));
+  }
  }
  return rows;
 }

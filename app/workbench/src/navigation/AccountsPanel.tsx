@@ -3,7 +3,7 @@ import {resetCountdown,usageSnapshot} from './quotaReset';
 import {useEffect,useRef,useState} from 'react';
 import {api,available} from '../api/client';
 import {useWorkbench} from '../state/context';
-import {accountRows,displayName,secondaryEmail,barHot,cleanPercent,needsAccountSignIn,placeRows,type PlaceRow,type PlaceTag} from './accountRows';
+import {accountRows,displayName,secondaryEmail,barHot,cleanPercent,needsAccountSignIn,placeRows,localProfileForEmail,emailProfileId,type PlaceRow,type PlaceTag} from './accountRows';
 import {usePlaces,PlaceProblems,PlaceTags,useRemoteSignIn} from './AccountPlaces';
 import {Plus,RefreshCw,Trash2,Copy} from 'lucide-react';
 import {IconButton} from './Sidebar';
@@ -20,6 +20,7 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
  async function loadGithub(connect=false){if(!onGitHubAccounts)return;const request=++githubRequest.current;setGithubBusy(true);setGithubError('');try{const response=await onGitHubAccounts(connect);if(!Array.isArray(response?.accounts))throw Error('GitHub returned an invalid account list. Try refreshing.');if(request===githubRequest.current)setGithub(response.accounts);}catch(e:any){if(request===githubRequest.current)setGithubError(e.message||'Could not load GitHub accounts');}finally{if(request===githubRequest.current)setGithubBusy(false);}}
  const {refresh,notify,open,runs}=useWorkbench();const [value,setValue]=useState<any>({accounts:[],pending_accounts:[]}),[busy,setBusy]=useState(''),[error,setError]=useState(''),[adding,setAdding]=useState(false),[tool,setTool]=useState('claude'),[name,setName]=useState(''),[addError,setAddError]=useState(''),[login,setLogin]=useState<any>(null),[code,setCode]=useState(''),[showLink,setShowLink]=useState(false),[emailHint,setEmailHint]=useState('');
  const [editing,setEditing]=useState<{id:string,value:string,error?:string}|null>(null),[note,setNote]=useState<{id:string,text:string,force?:boolean}|null>(null),[noRename,setNoRename]=useState(()=>!available('/api/accounts/rename')),[noLogout,setNoLogout]=useState(()=>!available('/api/accounts/logout'));
+ const [localSetup,setLocalSetup]=useState<{rowKey:string,id:string}|null>(null);
  const loginRef=useRef<any>(null),skipBlur=useRef(false);loginRef.current=login;
  const places=usePlaces(),remoteSignIn=useRemoteSignIn(),[place,setPlace]=useState('mac');
  function accountLogin(row:any){
@@ -39,7 +40,10 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
    setValue(response);
    const rows=[...response.accounts,...(response.pending_accounts||[])],cur=loginRef.current,row=cur&&rows.find(a=>a.id===cur.id);
    if(cur?.login_id&&row&&!row.login&&row.login_error&&!cur.failed)setLogin({...cur,failed:true,message:row.login_error});
-   else if(cur?.login_id&&!cur.failed&&row?.logged_in&&row.email&&!row.login&&!needsAccountSignIn(row)){setLogin(null);notify('Connected '+row.email);void refresh();}
+   else if(cur?.login_id&&!cur.failed&&row?.logged_in&&row.email&&!row.login&&!needsAccountSignIn(row)){
+    if(cur.expectedEmail&&row.email.toLowerCase()!==cur.expectedEmail.toLowerCase())setLogin({...cur,failed:true,message:'The provider signed in as '+row.email+'. Choose '+cur.expectedEmail+' in your browser.'});
+    else{setLogin(null);notify('Connected '+row.email);void refresh();}
+   }
    else if(cur?.login_id&&!cur.failed&&row&&!row.login&&needsAccountSignIn(row))setLogin({...cur,failed:true,message:'Library still cannot access this account’s credentials. Try signing in again.'});
    else setLogin(current=>{
     if(!current){
@@ -77,16 +81,16 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
   timer=setTimeout(poll,2000);
   return()=>{stopped=true;clearTimeout(timer);};
  },[waitingId]);
- async function beginLogin(id:string,whenIdle=false,hint?:string){
+ async function beginLogin(id:string,whenIdle=false,hint?:string,expectedEmail?:string){
   try{
    const result=await api('/api/accounts/login',{id,open_browser:true,...(whenIdle?{when_idle:true}:{}),...(hint?{email_hint:hint}:{})});
-   setLogin({...result,id,authorization_url:result.authorization_url||result.url});
+   setLogin({...result,id,expectedEmail,authorization_url:result.authorization_url||result.url});
   }catch(e:any){
    if(e.code==='login_email_required'){
     setEmailHint('');
     setLogin({id,emailRequired:true,message:e.message});
    }else if(e.code==='login_busy'||e.message?.includes('Renew when idle')){
-    setLogin({id,blocked:true,message:e.message});
+    setLogin({id,blocked:true,expectedEmail,message:e.message});
    }else throw e;
   }
   setCode('');
@@ -105,7 +109,10 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
  async function submitCode(e:any){e.preventDefault();if(!login||!code.trim())return;setBusy(login.id);setNote(null);try{
   await api('/api/accounts/login/code',{id:login.id,login_id:login.login_id,code:code.trim()});setCode('');
   const result=await api('/api/accounts/verify',{id:login.id});if(result.accounts)setValue(result);else await load();
-  const verified=result.accounts?.find((a:any)=>a.id===login.id);if(verified?.logged_in===true&&!needsAccountSignIn(verified)){setLogin(null);notify('Connected '+verified.email);}else setNote({id:login.id,text:result.pending_accounts?.find(a=>a.id===login.id)?.error||'Sign-in is not verified yet. Finish the provider login, then check again.'});await refresh();
+  const verified=result.accounts?.find((a:any)=>a.id===login.id);if(verified?.logged_in===true&&!needsAccountSignIn(verified)){
+   if(login.expectedEmail&&verified.email?.toLowerCase()!==login.expectedEmail.toLowerCase())setLogin({...login,failed:true,message:'Choose '+login.expectedEmail+' in your browser.'});
+   else{setLogin(null);notify('Connected '+verified.email);}
+  }else setNote({id:login.id,text:result.pending_accounts?.find(a=>a.id===login.id)?.error||'Sign-in is not verified yet. Finish the provider login, then check again.'});await refresh();
  }catch(e:any){setNote({id:login.id,text:e.message||'Could not finish sign-in.'});}finally{setBusy('')}}
  async function action(id:string,kind:string,hint?:string){setBusy(id||kind);setError('');setNote(null);try{if(kind==='login'||kind==='login-idle'){await beginLogin(id,kind==='login-idle',hint);}else{const result=await api('/api/accounts/'+kind,id?{id}:{});if(result.accounts)setValue(result);else await load();if(kind==='verify'){const verified=result.accounts?.find(a=>a.id===id);if(verified?.logged_in===true&&!needsAccountSignIn(verified)){setLogin(null);notify('Connected '+verified.email);}else setNote({id,text:result.pending_accounts?.find(a=>a.id===id)?.error||'Sign-in is not verified yet. Finish the provider login, then check again.'});}await refresh();}}catch(e:any){if(id&&kind!=='refresh')setNote({id,text:e.message});else setError(e.message)}finally{setBusy('')}}
  async function signOut(a:any,force=false){setBusy(a.id);setNote(null);try{const result=await api('/api/accounts/logout',{id:a.id,...(force?{force:true}:{})});if(result.accounts)setValue(result);else await load();await refresh();}catch(e:any){if(e.status===404)setNoLogout(true);else if(e.code==='logout_busy')setNote({id:a.id,force:true,text:'Chats may be running on this account.'});else setNote({id:a.id,text:e.message});}finally{setBusy('')}}
@@ -138,9 +145,30 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
  const [now,setNow]=useState(Date.now());
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),60000);return()=>clearInterval(timer)},[]);
  const rows=accountRows(value),pending=rows.incomplete,connected=value.accounts.filter(a=>!a.duplicate_of);
- const byPlace:Record<string,PlaceRow[]>={claude:placeRows('claude',rows.claude,places,runs),codex:placeRows('codex',rows.codex,places,runs)};
- const signInAt=(row:PlaceRow,tag:PlaceTag)=>{if(tag.place.id==='mac')void action(row.account.id,'login');else void remoteSignIn.start(tag.place,row.key,row.tool,tag.account?.id,row.name);};
+ const localProfiles=[...value.accounts,...(value.pending_accounts||[])];
+ const byPlace:Record<string,PlaceRow[]>={claude:placeRows('claude',rows.claude,places,runs,localProfiles),codex:placeRows('codex',rows.codex,places,runs,localProfiles)};
+ async function connectOnMac(row:PlaceRow){
+  setBusy(row.key);setError('');
+  try{
+   const existing=localProfileForEmail(row.tool,row.email,localProfiles);
+   if(existing?.logged_in&&!existing.duplicate_of&&!needsAccountSignIn(existing)){await load();return;}
+   const canUseEmailLabel=row.email.length<=60&&!localProfiles.some(a=>a.tool===row.tool&&(a.id===emailProfileId(row.tool,row.email)||String(a.label||'').toLowerCase()===row.email.toLowerCase()));
+   const id=existing?.id||(await api('/api/accounts/add',{tool:row.tool,...(canUseEmailLabel?{label:row.email}:{})})).id;
+   setLocalSetup({id,rowKey:row.key});
+   await beginLogin(id,false,!existing&&!canUseEmailLabel?row.email:undefined,row.email);
+   await load();
+  }catch(e:any){setError(e.message||'Could not start sign-in on this Mac.');}
+  finally{setBusy('');}
+ }
+ const signInAt=(row:PlaceRow,tag:PlaceTag)=>{
+  if(tag.place.id==='mac'){
+   if(row.account)void action(row.account.id,'login');
+   else void connectOnMac(row);
+  }else void remoteSignIn.start(tag.place,row.key,row.tool,tag.account?.id,row.email||row.name);
+ };
  const tags=(row:PlaceRow|undefined)=>row&&<PlaceTags row={row} disabled={!!busy||remoteSignIn.busy} onSignIn={signInAt}/>;
+ const setupRow=localSetup&&Object.values(byPlace).flat().find(r=>!r.account&&r.key===localSetup.rowKey);
+ const setupId=setupRow&&localSetup?.id;
  const loginProvider=login?.id.startsWith('codex-')?'Codex':'Claude';
  const loginBox=(id:string)=>login?.id===id&&<div className="account-login" role="status">
    {login.login_id&&!login.failed?<p className="account-waiting"><i aria-hidden="true"/>Waiting for sign-in in your browser{login.browser_opened===false?'. It did not open here, so use the link.':''}</p>:<strong>{login.failed?'Sign-in did not finish':'Finish '+loginProvider+' sign-in'}</strong>}
@@ -151,7 +179,7 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
     <button type="button" disabled={!!busy} onClick={()=>void cancelLogin()}>Cancel</button>
    </div>
    {login.authorization_url&&showLink&&<input aria-label="Sign-in link" readOnly value={login.authorization_url} onFocus={e=>e.currentTarget.select()}/>}
-   {codeRequired&&login.login_id&&<form onSubmit={submitCode}><label>Paste the code from your browser <input aria-label="Authorization code" value={code} onChange={e=>setCode(e.target.value)} autoComplete="off"/></label><button disabled={!!busy||!code.trim()}>Finish sign-in</button></form>}
+   {codeRequired&&login.login_id&&!login.failed&&<form onSubmit={submitCode}><label>Paste the code from your browser <input aria-label="Authorization code" value={code} onChange={e=>setCode(e.target.value)} autoComplete="off"/></label><button disabled={!!busy||!code.trim()}>Finish sign-in</button></form>}
    {login.emailRequired&&<form onSubmit={e=>{e.preventDefault();void action(login.id,'login',emailHint.trim());}}>
     <label>Account email <input type="email" value={emailHint} onChange={e=>setEmailHint(e.target.value)} required/></label>
     <button disabled={!!busy||!emailHint.trim()}>Continue in browser</button>
@@ -173,10 +201,10 @@ export function AccountsPanel({onGitHubAccounts}:{onGitHubAccounts?:(connect?:bo
    {signedIn?<div className="snap">{[a.org?.toLowerCase()===a.email?.toLowerCase()+"'s organization"?'':a.org,usageSnapshot(a,now).label].filter(Boolean).join(' · ')}</div>:<div className="snap">Signed out</div>}
    {tags(byPlace[provider].find(r=>r.key===a.id))}
   </div><div className="account-actions">{!a.is_default&&!a.global&&<IconButton label={'Remove '+(a.email||a.label)} disabled={!!busy} onClick={()=>remove(a)}><Trash2 size={15}/></IconButton>}{signedIn&&!needsSignIn?!noLogout&&<button disabled={!!busy} onClick={()=>signOut(a)}>Sign out</button>:<button disabled={!!busy} onClick={()=>action(a.id,'login')}>{needsSignIn?'Sign in':'Sign in again'}</button>}</div></div>
-  {noteBox(a.id)}{signedIn&&<AccountWarning account={a} accounts={connected} onAccounts={()=>{void load();void refresh()}}/>}{signedIn&&((a.windows||[]).length?<div className="account-quotas">{(a.windows||[]).map((w,i)=><div className="quota" key={w.kind+i}><span>{w.label||w.kind}</span>{w.percent==null?<span/>:<span className="quota-bar" role="img" aria-label={Math.round(w.percent)+'% used'}><i className={barHot(w.percent)?'hot':undefined} style={{width:cleanPercent(w.percent)+'%'}}/></span>}<span className="quota-percent">{w.percent==null?'Unknown':Math.round(w.percent)+'%'}</span><QuotaReset value={w.resets_at} now={now}/></div>)}</div>:<small className="quota-reset">Reset schedule unavailable</small>)}{signedIn&&a.credits?.balance!=null&&<small className="quota-reset">Workspace credits: {a.credits.balance}</small>}{signedIn&&a.error&&<small className="inline-error">{a.error}</small>}{loginBox(a.id)}{remoteSignIn.box(a.id)}</div>})}{byPlace[provider].filter(r=>!r.account).map(r=><div className="account-row" key={r.key} data-account={r.key}><div className="account-identity"><span className="nm">{r.name}</span>{r.email&&<div className="em">{r.email}</div>}{tags(r)}</div>{remoteSignIn.box(r.key)}</div>)}{!byPlace[provider].length&&<p className="empty-note">No {provider==='claude'?'Claude':'Codex'} accounts yet.</p>}</section>)}
+  {noteBox(a.id)}{signedIn&&<AccountWarning account={a} accounts={connected} onAccounts={()=>{void load();void refresh()}}/>}{signedIn&&((a.windows||[]).length?<div className="account-quotas">{(a.windows||[]).map((w,i)=><div className="quota" key={w.kind+i}><span>{w.label||w.kind}</span>{w.percent==null?<span/>:<span className="quota-bar" role="img" aria-label={Math.round(w.percent)+'% used'}><i className={barHot(w.percent)?'hot':undefined} style={{width:cleanPercent(w.percent)+'%'}}/></span>}<span className="quota-percent">{w.percent==null?'Unknown':Math.round(w.percent)+'%'}</span><QuotaReset value={w.resets_at} now={now}/></div>)}</div>:<small className="quota-reset">Reset schedule unavailable</small>)}{signedIn&&a.credits?.balance!=null&&<small className="quota-reset">Workspace credits: {a.credits.balance}</small>}{signedIn&&a.error&&<small className="inline-error">{a.error}</small>}{loginBox(a.id)}{remoteSignIn.box(a.id)}</div>})}{byPlace[provider].filter(r=>!r.account).map(r=><div className="account-row" key={r.key} data-account={r.key}><div className="account-identity"><span className="nm">{r.name}</span>{r.email&&<div className="em">{r.email}</div>}{tags(r)}</div>{setupRow?.key===r.key&&setupId&&<>{noteBox(setupId)}{loginBox(setupId)}</>}{remoteSignIn.box(r.key)}</div>)}{!byPlace[provider].length&&<p className="empty-note">No {provider==='claude'?'Claude':'Codex'} accounts yet.</p>}</section>)}
  {onGitHubAccounts&&<section className="account-provider"><h3>GitHub</h3>{githubError?<p role="alert" className="inline-error">{githubError}</p>:github===null?<p>Loading GitHub accounts…</p>:github.length?github.map(a=><div className="account-row" key={a.id}><strong>{a.label}</strong></div>):<p className="empty-note">No connected GitHub accounts.</p>}{github!==null&&!github.length&&<button disabled={githubBusy} onClick={()=>void loadGithub(true)}>Connect GitHub</button>}</section>}
- {login&&![...rows.incomplete,...rows.claude,...rows.codex].some(a=>a.id===login.id)&&loginBox(login.id)}
- {pending.length>0&&<details className="account-pending" open><summary>Incomplete sign-ins ({pending.length})</summary><p>These setups are not connected accounts. Sign in to finish one, or remove it.</p>{pending.map(a=><div className="pending-account" key={a.id}><span>{a.tool==='claude'?'Claude':'Codex'} · {a.label||a.id}<small>{a.renewal_error||(a.renewal_pending?'Waiting for chats to be idle':a.error)||'Sign-in not verified'}</small></span><button disabled={!!busy} onClick={()=>action(a.id,'login')}>Sign in</button>{!a.is_default&&!a.global&&<button disabled={!!busy} onClick={()=>remove(a)}>Remove</button>}{noteBox(a.id)}{loginBox(a.id)}</div>)}</details>}
+ {login&&login.id!==setupId&&![...rows.incomplete,...rows.claude,...rows.codex].some(a=>a.id===login.id)&&loginBox(login.id)}
+ {pending.length>0&&<details className="account-pending" open><summary>Incomplete sign-ins ({pending.length})</summary><p>These setups are not connected accounts. Sign in to finish one, or remove it.</p>{pending.map(a=><div className="pending-account" key={a.id}><span>{a.tool==='claude'?'Claude':'Codex'} · {a.label||a.id}<small>{a.renewal_error||(a.renewal_pending?'Waiting for chats to be idle':a.error)||'Sign-in not verified'}</small></span><button disabled={!!busy} onClick={()=>action(a.id,'login')}>Sign in</button>{!a.is_default&&!a.global&&<button disabled={!!busy} onClick={()=>remove(a)}>Remove</button>}{a.id!==setupId&&<>{noteBox(a.id)}{loginBox(a.id)}</>}</div>)}</details>}
  </section>;
 }
 

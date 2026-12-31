@@ -1278,6 +1278,12 @@ def cmd_accounts(args):
 def cmd_ref(args):
     ctx = Context()
     key = resolve(ctx, args.key)
+    if getattr(args, "link", False):
+        if not re.fullmatch(r"(claude|codex)-[A-Za-z0-9_-]{1,160}", key):
+            raise SystemExit("This session cannot be linked.")
+        link = "library-code://library.library-code/chat/" + key
+        emit(args, {"key": key, "link": link}, lambda: print(link))
+        return
     line = ref_line(ctx, key)
     emit(args, {"key": key, "ref": line}, lambda: print(line))
 
@@ -1306,6 +1312,7 @@ def main(argv=None):
     add("accounts", cmd_accounts, "accounts, login state and usage windows")
     p = add("ref", cmd_ref, "one line to paste into another agent's chat")
     p.add_argument("key")
+    p.add_argument("--link", action="store_true", help="generate a direct Library Code chat link")
     args = ap.parse_args(argv)
     try:
         args.fn(args)

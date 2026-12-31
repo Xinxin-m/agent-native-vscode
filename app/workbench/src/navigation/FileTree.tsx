@@ -1,3 +1,4 @@
+import {menuAnchor,useMenuPosition} from './menuPosition';
 import React,{useState,useEffect,useRef} from 'react';
 import {Folder,File,ChevronRight,ChevronDown,RefreshCw,Search,X,PanelRight,FilePlus,FolderPlus} from 'lucide-react';
 import {useWorkbench} from '../state/context';
@@ -23,19 +24,20 @@ const dragging:{current:DragItem[]|null}={current:null};
 const announce=(moves:Moved[],touched:string[],deleted:Deleted[]=[])=>window.dispatchEvent(new CustomEvent('library-files-moved',{detail:{moves,touched,deleted}}));
 
 // All workspace roots in one tree. Drag moves files and folders within and across roots and trees; Alt copies.
-export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,tab?:Tab,startSearching?:boolean}){
+export function FileTree({onContext,tab,startSearching=false,revealRoot}:{onContext?:any,tab?:Tab,startSearching?:boolean,revealRoot?:{id:string;host_id:string;path:string;label:string}|null}){
  const {hosts,open,preferences}=useWorkbench(),hidden=(path:string)=>!preferences.showHidden&&/(^|\/)\./.test(path);
- const [roots,setRoots]=useState<any[]>([]),[host,setHost]=useState('mac'),[input,setInput]=useState(''),[error,setError]=useState('');
+ const [roots,setRoots]=useState<any[]>([]),[host,setHost]=useState('mac'),[input,setInput]=useState(''),[error,setError]=useState(''),[sidebarWorkspace,setSidebarWorkspace]=useState('all');
  const [expanded,setExpanded]=useState<Set<string>>(()=>{try{return new Set(JSON.parse(localStorage.getItem(tab?.storageKey||'workbench-file-tree')||'[]'));}catch{return new Set();}});
  const [children,setChildren]=useState<Record<string,{entries:any[],next:string,error:string,busy:boolean}>>({});
  const [selected,setSelected]=useState<string[]>([]),[anchor,setAnchor]=useState(''),[dropKey,setDropKey]=useState(''),[dropBad,setDropBad]=useState(false);
- const [fileSearch,setFileSearch]=useState(''),[searchOpen,setSearchOpen]=useState(startSearching),[results,setResults]=useState<any[]|null>(null),[truncated,setTruncated]=useState(false),[focusRoot,setFocusRoot]=useState('');
+ const [fileSearch,setFileSearch]=useState(''),[results,setResults]=useState<any[]|null>(null),[truncated,setTruncated]=useState(false),[focusRoot,setFocusRoot]=useState('');
  const [ask,setAsk]=useState<Ask|null>(null),[toast,setToast]=useState<{text:string,token?:string,refresh?:string[],recovery?:any[]}|null>(null),[transferring,setTransferring]=useState('');
  const lastMove=useRef<{token:string,refresh:string[],moves:Moved[]}|null>(null),spring=useRef<{key:string,timer:any}|null>(null);
  const createNameId=React.useId();
  const [locating,setLocating]=useState(Boolean(tab?.path));
  const [contextFolder,setContextFolder]=useState<{rid:string,path:string}|null>(null);
  const [rowMenu,setRowMenu]=useState<{x:number,y:number,path:string,items:{label:string,disabled:boolean,run:()=>void}[]}|null>(null),rowMenuRef=useRef<HTMLDivElement>(null);
+ useMenuPosition(rowMenuRef,rowMenu);
  useEffect(()=>rowMenu?dismissPopover(()=>rowMenuRef.current,()=>setRowMenu(null)):undefined,[rowMenu]);
  const [creating,setCreating]=useState<{type:'file'|'directory'|'rename',rid:string,path:string}|null>(null),[newName,setNewName]=useState(''),[createError,setCreateError]=useState(''),[creatingBusy,setCreatingBusy]=useState(false);
  // The name field is disabled while the request runs; give it focus back after a refusal so Escape and retyping work.
@@ -45,6 +47,13 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
  const rootLabel=(rid:string)=>rootOf(rid)?.label||'workspace';
  const abs=(rid:string,path:string)=>(rootOf(rid)?.path||'').replace(/\/$/,'')+(path?'/'+path:'');
  const writable=(rid:string)=>!locating&&rootOf(rid)?.host_id==='mac'&&rootOf(rid)?.access==='write';
+ useEffect(()=>{
+  if(!revealRoot)return;
+  const {id,host_id}=revealRoot;
+  setRoots(v=>v.some(r=>(r.id||r.root_id)===id)?v:[...v,revealRoot]);
+  setHost(host_id);setSidebarWorkspace(id);setFocusRoot(id);
+  setFileSearch('');setResults(null);setSelected([]);setContextFolder(null);
+ },[revealRoot]);
 
  async function load(key:string,cursor=''){const [rid,path]=key.split('\n');setChildren(c=>({...c,[key]:{entries:cursor?c[key]?.entries||[]:c[key]?.entries||[],next:'',error:'',busy:true}}));
   try{const d=await api(query('/api/files/list',{root_id:rid,path,cursor}));const items=Array.isArray(d.entries)?d.entries:[];setChildren(c=>({...c,[key]:{entries:cursor?[...(c[key]?.entries||[]),...items]:items,next:d.next_cursor??'',error:'',busy:false}}));}
@@ -64,7 +73,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
   window.addEventListener('library-files-moved',moved);window.addEventListener('library-refresh',refresh);return()=>{window.removeEventListener('library-files-moved',moved);window.removeEventListener('library-refresh',refresh);};},[]);
 
  // A tab showing one workspace names it in the chooser, so its tree starts at the workspace's contents.
- const single=tab?.root&&tab.root!=='all'?tab.root:'';
+ const single=tab?(tab.root&&tab.root!=='all'?tab.root:''):sidebarWorkspace!=='all'&&rootOf(sidebarWorkspace)?sidebarWorkspace:'';
  useEffect(()=>{if(single)toggle(keyOf(single,''),true);},[single]);
  const rows:Row[]=[];
  if(results){for(const e of results.filter(e=>!hidden(e.path)))rows.push({key:keyOf(focusRoot,e.path),rid:focusRoot,path:e.path,name:e.path,type:e.type,depth:0});}
@@ -160,7 +169,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
   else items.push({label:'Rename…',disabled:!can,run:()=>{setCreating({type:'rename',rid:row.rid,path:row.path});setNewName(row.name.split('/').at(-1)||'');setCreateError('');}},{label:'Delete',disabled:!can,run:()=>void trashItems(row)});
   const target=row.type==='root'?{kind:'files',root_id:row.rid,title:row.name}:resource(row);
   if(onContext)return onContext(ev,target,undefined,items);
-  ev.preventDefault();ev.stopPropagation();setRowMenu({x:Math.max(8,Math.min(ev.clientX,innerWidth-200)),y:Math.max(8,Math.min(ev.clientY,innerHeight-120)),path:row.type==='root'?rootOf(row.rid)?.path||'':(target as any).path,items});
+  ev.preventDefault();ev.stopPropagation();setRowMenu({...menuAnchor(ev),path:row.type==='root'?rootOf(row.rid)?.path||'':(target as any).path,items});
  }
 
  async function trashItems(row:Row){
@@ -177,7 +186,7 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
   const reveal=(rid:string,path:string)=>{
    const parts=path.split('/').filter(Boolean),key=keyOf(rid,path);
    setExpanded(v=>{const next=new Set(v);next.add(keyOf(rid,''));parts.forEach((_,i)=>next.add(keyOf(rid,parts.slice(0,i+1).join('/'))));return next;});
-   setSelected([key]);setAnchor(key);setFocusRoot(rid);localStorage.setItem('library.files.workspace',rid);setInput('');
+   setSelected([key]);setAnchor(key);setFocusRoot(rid);setSidebarWorkspace(rid);setFileSearch('');localStorage.setItem('library.files.workspace',rid);setInput('');
   };
   if(match){const rid=match.id||match.root_id,relative=relativeFilePath(candidate.path,match.path);
    if(relative==='.'){reveal(rid,'');return;}
@@ -190,9 +199,11 @@ export function FileTree({onContext,tab,startSearching=false}:{onContext?:any,ta
 
  return <>
   {tab?<div className="file-location"><select aria-label="Workspace" value={tab.root} onChange={e=>{setContextFolder(null);setSelected([]);setFocusRoot(e.target.value==='all'?roots[0]?.id||'':e.target.value);localStorage.setItem('library.files.workspace',e.target.value);tab.choose(e.target.value,e.target.value==='all'?'Files':rootLabel(e.target.value));}}>{!tab.root&&<option value="">Choose a workspace</option>}{roots.map(r=><option key={r.id||r.root_id} value={r.id||r.root_id}>{r.label||r.path}</option>)}<option value="all">All workspaces</option></select></div>:<>
-  <div className="file-location"><select aria-label="File location" value={host} onChange={e=>setHost(e.target.value)}>{browsableHosts(hosts).map(h=><option key={h.id} value={h.id}>{h.label||h.id}</option>)}</select><button className="icon-button" title="Find filenames" aria-label={searchOpen?'Close filename search':'Find filenames in workspace'} onClick={()=>{setSearchOpen(v=>!v);setFileSearch('');}}><Search size={14}/></button><button className="icon-button" title="Refresh files" aria-label="Refresh files" onClick={refreshAll}><RefreshCw size={14}/></button></div>
+  <div className="file-location"><select aria-label="File location" value={host} onChange={e=>setHost(e.target.value)}>{browsableHosts(hosts).map(h=><option key={h.id} value={h.id}>{h.label||h.id}</option>)}</select><button className="icon-button" title="Refresh files" aria-label="Refresh files" onClick={refreshAll}><RefreshCw size={14}/></button></div>
+  <div className="file-breadcrumb"><input type="search" aria-label="Find filenames in workspace" placeholder={'Find filenames in '+rootLabel(focusRoot)+'…'} value={fileSearch} onChange={e=>setFileSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setFileSearch('');}}}/></div>
+  <div className="file-workspace-chips" role="tablist" aria-label="Explorer workspaces"><button role="tab" aria-selected={sidebarWorkspace==='all'} onClick={()=>setSidebarWorkspace('all')}>All</button>{roots.map(r=>{const rid=r.id||r.root_id;return <button key={rid} role="tab" aria-selected={sidebarWorkspace===rid} title={r.path} onClick={()=>{setSidebarWorkspace(rid);setFocusRoot(rid);setContextFolder(null);setSelected([]);}}>{r.label||r.path.split('/').filter(Boolean).at(-1)||r.path}</button>})}</div>
   <form onSubmit={openPath} className="search-field"><Folder size={14}/><input aria-label="Open file or folder path" placeholder="Add workspace or open file…" value={input} onChange={e=>setInput(e.target.value)}/></form>
-  {searchOpen&&<div className="file-breadcrumb"><input autoFocus aria-label="Find filenames in workspace" placeholder={'Find filenames in '+rootLabel(focusRoot)+'…'} value={fileSearch} onChange={e=>setFileSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setSearchOpen(false);setFileSearch('');}}}/></div>}</>}
+  </>}
   {transferring&&<p className="empty-note" role="status">{transferring}</p>}
   <div className="file-create-actions" role="group" aria-label="Create in selected folder">
    <button className="icon-button" title={createAt?.writable?'New file':'Choose a writable local workspace'} aria-label="New file" disabled={locating||!createAt?.writable} onClick={()=>beginCreate('file')}><FilePlus size={15}/><span>New file</span></button>

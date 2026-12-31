@@ -119,6 +119,40 @@ class LiveLibraryTests(unittest.TestCase):
             self.assertEqual(live_refresh.publish(self.live), 1)
             self.assertEqual(json.loads((chats/(self.key+'.json')).read_text())['turns'][-1]['text'], 'new reply')
 
+    def test_a_tool_call_waits_but_a_message_or_status_is_written_at_once(self):
+        import live_refresh
+        self.start()
+        (self.root/'cleaned').mkdir()
+        archive, config = self.root/'index.json', self.root/'config.json'
+        archive.write_text('{}')
+        config.write_text(json.dumps(self.cfg))
+        last = {'shown': {}, 'at': 0}
+        row = lambda: json.loads(archive.read_text())[self.key]
+        with patch.object(indexer,'DATA',str(self.root)), patch.object(indexer,'INDEX',str(archive)), \
+             patch.object(indexer,'CHATS',str(self.root/'cleaned')), patch.object(indexer,'CONFIG',str(config)):
+            publish = lambda: live_refresh.publish(self.live, last=last)
+            self.assertEqual(publish(), 1)  # a new chat
+            self.append('event_msg', {'type':'agent_message','message':'First reply'})
+            self.assertEqual(publish(), 1)
+            self.assertEqual(row()['n_asst'], 1)
+            size = row()['src_sig'][0][2]
+            self.append('response_item', {'type':'function_call','name':'ls','arguments':'{}','call_id':'1'})
+            self.assertEqual(publish(), 0)
+            self.assertEqual(publish(), 0)
+            self.assertEqual(row()['src_sig'][0][2], size)
+            last['at'] -= live_refresh.TICK_EVERY  # then the tick is written although the chat went quiet
+            self.assertEqual(publish(), 1)
+            self.assertGreater(row()['src_sig'][0][2], size)
+            self.append('response_item', {'type':'function_call','name':'ls','arguments':'{}','call_id':'2'})
+            self.assertEqual(publish(), 0)
+            self.append('event_msg', {'type':'task_complete','last_agent_message':'First reply'})
+            status = row()['status']
+            self.assertEqual(publish(), 1)
+            self.assertNotEqual(row()['status'], status)
+            self.append('event_msg', {'type':'user_message','message':'Next question'})
+            self.assertEqual(publish(), 1)
+            self.assertEqual(row()['n_user'], 2)
+
     def test_publish_retries_when_codex_finishes_after_the_rollout_was_read(self):
         import live_refresh
         self.start()

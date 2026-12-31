@@ -86,6 +86,28 @@ async function hydrateDocument(resource:Resource,force=false){
   if(restored&&saved.text!==text){persist(id);if(file.document_editable&&saved.version===file.version)scheduleDocumentSave(resource);}
  }catch(e){update(id,{loading:false,error:(e as Error).message});}
 }
+// Only a direct Edit action may offer to register the file's parent. Keep the
+// existing buffer and identity, and verify the exact file before changing its save target.
+export async function enableLocalEditing(resource:Resource){
+ const id=documentKey(resource),before=snapshot(id),file=before.file;
+ if(!file||file.host_id!=='mac'||!file.encoding||!isTextFile(file)||before.conflict||before.loading||before.saving)return false;
+ const {roots}=await api('/api/files/roots?host_id=mac');
+ let root=coveringRoot(roots.filter((r:any)=>r.access==='write'),'mac',file.path);
+ if(!root){
+  const path=file.path.slice(0,file.path.lastIndexOf('/'));
+  if(!path||!window.confirm('Add this folder as a writable Library workspace?\n\n'+path+'\n\nLibrary will be able to edit files in this folder and its subfolders.'))return false;
+  root=(await api('/api/files/roots',{host_id:'mac',path,access:'write'})).root;
+ }
+ if(!root)throw Error('This folder is unavailable.');
+ const path=file.path.slice(root.path.replace(/\/$/,'').length+1);
+ const result=await api(query('/api/files/stat',{root_id:root.id||root.root_id,path}));
+ const next:FileRecord=result.resource;
+ if(next.host_id!=='mac'||next.path!==file.path||next.version!==file.version||snapshot(id).file!==file)throw Error('The file changed. Refresh before editing.');
+ if(!next.editable&&!next.document_editable)throw Error('This file is read-only.');
+ update(id,{file:next});
+ return true;
+}
+
 export function documentTarget(file:FileRecord){
  return file.file_id&&!file.root_id?{file_id:file.file_id}:{root_id:file.root_id,path:file.relative_path||'.'};
 }

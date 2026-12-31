@@ -68,8 +68,11 @@
 @media(prefers-reduced-motion:reduce){.chat-visible-phase.is-running::before{animation-duration:2.4s}}
 .chat-resume-cost{margin:7px 8px 0;font-size:10.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
 .chat-turn.is-user>.chat-message-body{background:var(--user-bubble,var(--rail))}
+/* The last prompt stays under the header on its own opaque band, so no line shows through or around it. */
 .chat-sticky-prompt{position:sticky;top:0;height:0;z-index:6}
-.chat-sticky-prompt>button{position:absolute;top:6px;left:50%;transform:translateX(-50%);width:min(calc(var(--reading-width,780px) - 48px),calc(100% - 32px));display:flex;align-items:baseline;gap:10px;padding:7px 14px;border:1px solid var(--line);border-radius:calc(var(--radius)*1.2);background:var(--user-bubble,var(--rail));color:var(--ink);font-size:12px;text-align:left;box-shadow:0 4px 14px #0000001f;cursor:pointer}
+.chat-sticky-prompt::before{content:"";position:absolute;inset:0 0 auto;height:43px;box-sizing:border-box;background:var(--paper);border-bottom:1px solid var(--line)}
+.chat-scroll:has(>.chat-sticky-prompt){scroll-padding-top:43px}
+.chat-sticky-prompt>button{position:absolute;top:6px;height:30px;box-sizing:border-box;left:50%;transform:translateX(-50%);width:min(calc(var(--reading-width,780px) - 48px),calc(100% - 32px));display:flex;align-items:baseline;gap:10px;padding:7px 14px;border:1px solid var(--line);border-radius:calc(var(--radius)*1.2);background:var(--user-bubble,var(--rail));color:var(--ink);font-size:12px;text-align:left;cursor:pointer}
 .chat-sticky-prompt>button:hover{background:var(--user-bubble,var(--rail));border-color:var(--accent)}
 .chat-sticky-prompt>button>span:first-child{flex:none;color:var(--muted);font-size:11px;font-weight:550}
 .chat-sticky-prompt>button>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -82,3 +85,8 @@
 .md-mirror .md-i{color:var(--accent,#2a6df4)}.md-mirror .md-c,.md-mirror .md-fence{background:color-mix(in srgb,currentColor 11%,transparent);border-radius:3px}
 .md-mirror .md-q{opacity:.75;box-shadow:inset 2px 0 0 currentColor}
 .chat-icon.is-flagged{color:var(--accent)}
+
+.chat-switch-divider{display:flex;align-items:center;gap:10px;margin:8px 0 20px;font-size:11px;line-height:1.5;color:var(--muted)}
+.chat-switch-divider::before,.chat-switch-divider::after{content:"";flex:1;border-top:1px solid var(--line)}
+.chat-switch-divider::after{order:1}.chat-switch-divider>button{order:2}
+.chat-switch-previous{margin:0 0 16px;font-size:11px;text-align:center}

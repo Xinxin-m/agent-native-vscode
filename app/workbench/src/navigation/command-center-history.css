@@ -25,3 +25,4 @@
 .cc-history-row details p{margin:4px 0 0;font-size:12px;overflow-wrap:anywhere}
 
 .cc-history-more{margin:0 10px 8px}
+.cc-history-close-stale{flex:none;padding:1px 7px;border:1px solid var(--line);border-radius:5px;color:var(--ink);font-size:11px}

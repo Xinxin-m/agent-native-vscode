@@ -30,6 +30,11 @@ def source(obj,body):
     # Native official panels do not write broker runs. Read their known transcript
     # afresh rather than trusting a caller-supplied error or a stale cleaned file.
     path=meta.get('file') or chat.get('file')
+    if not path and run and run['provider']=='claude' and run.get('host_id','mac') in ('mac','local') and run.get('session_id'):
+        import sessions_cli
+        path,host=sessions_cli.find_transcript('claude',run['session_id'])  # refused before it was indexed
+        if path and host in ('mac','local'):meta['file']=path
+        else:path=None
     if path and Path(path).is_file():
         parsed=(indexer.parse_claude(path) if meta['source']=='claude' else indexer.parse_codex_group(meta['id'],meta.get('files_all') or [path],{}))
         if parsed:chat=parsed
@@ -109,18 +114,27 @@ def recover(obj,body):
         login.setdefault('needs_code',login.get('code_required',provider=='claude' and bool(login.get('login_id'))))
         login.setdefault('status','pending' if login.get('login_id') else 'started')
         return {'ok':True,'account_id':account,'login':login}
-    if action not in ('retry','account','handoff','bind'):raise ValueError('Unknown recovery action')
+    if action not in ('retry','account','handoff','new_session','bind'):raise ValueError('Unknown recovery action')
     if not message:raise ValueError('The failed user message is unavailable; your draft is preserved')
     if action=='bind':
         choices=[c.get('id') for c in failure.get('candidates') or []]
         if failure.get('kind')!='account_required' or body.get('account_id') not in choices:raise ValueError('Choose one of the listed accounts')
         account=body['account_id']
-    if not account and action!='handoff':raise ValueError('Session account is unknown; choose it in Accounts first')
+    # A new session of the same provider: the chat continues where its own account cannot serve it.
+    fresh=action=='new_session';handoff=fresh or action=='handoff'
+    if fresh and (not run or provider!='claude' or host not in ('mac','local')):raise ValueError('A new session needs a failed Claude run on this Mac')
+    if not account and not handoff:raise ValueError('Session account is unknown; choose it in Accounts first')
     # Existing native/logical ownership locks reject concurrent requests. A stable
     # request id also makes a double click idempotent after a fast failed retry.
     request_id=body.get('request_id') or request_for(action,body)
     prior=obj.store.find_request(request_id)
+    def moved(new):
+        # The refused message shows where the chat went on instead of staying an open failure.
+        marker=dict(status='continued',mode='linked_handoff',from_account_id=run.get('account_id'),successor_run_id=new['id'],
+                    reason='The account that owned this session is unavailable; the chat continued in a new session.')
+        obj.store.update(run['id'],quota_failover=marker);obj.store.emit(run['id'],'account_switch',dict(marker))
     if prior and (body.get('request_id') or prior.get('status') != 'failed'):
+        if fresh and (run.get('quota_failover') or {}).get('successor_run_id')!=prior['id']:moved(prior)
         return {'ok':True,'run':prior,'events':obj.store.events(prior['id'])}
     if prior:
         request_id += '-' + uuid.uuid4().hex
@@ -142,15 +156,23 @@ def recover(obj,body):
     local_meta=dict(meta,account_id=selected)
     index={key:local_meta} if key and meta.get('id') else {}
     payload={'key':key if index else '', 'message':message,'provider':target,
-             'model':(run or {}).get('model','') if action!='handoff' else '',
-             'effort':(run or {}).get('effort','') if action!='handoff' else '',
-             'account':selected if action!='handoff' else body.get('account_id',''),
+             'model':(run or {}).get('model','') if fresh or not handoff else '',
+             'effort':(run or {}).get('effort','') if fresh or not handoff else '',
+             'account':selected if fresh or not handoff else body.get('account_id',''),
              'host_id':meta.get('host_id') or meta.get('node') or 'mac',
-             'new':{'cwd':meta.get('cwd'),'tool':target},'handoff':action=='handoff',
+             'new':{'cwd':meta.get('cwd'),'tool':target},'handoff':handoff,
              'request_id':request_id,'conversation_key':meta.get('conversation_key') or key,
-             'attachments':list((run or {}).get('submitted_attachments', (run or {}).get('attachments') or [])) if action!='handoff' else []}
-    if action=='handoff':
+             'attachments':list((run or {}).get('submitted_attachments', (run or {}).get('attachments') or [])) if fresh or not handoff else []}
+    if handoff:
         payload['through_turn']=error_index-1 if error_index is not None else len(chat.get('turns') or [])-1
+    if fresh:
+        import quota_failover
+        path=meta.get('file') or chat.get('file')
+        cut=lambda r:r.get('status')=='failed' and quota_failover.account_blocked((r.get('failure') or {}).get('raw') or r.get('error')) and not (r.get('quota_failover') or {}).get('successor_run_id')
+        progressed,summary=quota_failover.saved_progress(run,path)
+        earlier=next((r for r in sorted(obj.store.list(),key=lambda r:r.get('created_at',''),reverse=True) if same(r) and r.get('created_at','')<run.get('created_at','')),None)
+        interrupted=progressed or bool(earlier and cut(earlier))
+        if interrupted:payload['message']=quota_failover.NEW_SESSION+'\n\nLatest request:\n'+message
     if remote:
         import hosts
         if not hosts.get_host(host).get('can_execute'):
@@ -160,10 +182,18 @@ def recover(obj,body):
         return stream._jload(str(Path(stream.CHATS)/(broker.safe_id(k)+'.json')),{})
     spec=broker.prepare_run(payload,index,load,None,clean_handoff=True)
     if shared_from:spec['shared_session_from']=shared_from
-    if action=='handoff' and failure.get('kind')=='limit_reached':
+    if fresh:
+        import hashlib
+        # The same chat goes on: it shows the user's request, never the transferred context or the continuation note.
+        spec['conversation_key']=payload['conversation_key']
+        spec['new_session_attempts']=1 if progressed else (run.get('new_session_attempts') or 0)+1
+        spec['prompt']=spec['prompt'].replace('\n</context>\n\n',(f'\n\n[Summary written when the earlier session was last compacted]\n{summary}' if summary else '')+f'\n</context>\n\nThe complete earlier transcript is saved at {path}. Search it when a detail above is missing.\n\n',1)
+        spec['quota_failover_from']={'run_id':run['id'],'account_id':account or '','mode':'linked_handoff','prompt_sha256':hashlib.sha256(spec['prompt'].encode()).hexdigest(),'request':message}
+    elif action=='handoff' and failure.get('kind')=='limit_reached':
         # Continuing after a usage limit keeps the chat; it is not a fork.
         spec['conversation_key']=payload['conversation_key']
         spec['provider_switch_from']={'run_id':(run or {}).get('id') or '','provider':provider,'account_id':account or ''}
     spec['recovery_of']=(run or {}).get('id') or key
     new_run=obj.start(spec)
+    if fresh:moved(new_run)
     return {'ok':True,'run':new_run,'events':obj.store.events(new_run['id'])}

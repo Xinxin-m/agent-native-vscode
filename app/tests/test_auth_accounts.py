@@ -239,6 +239,16 @@ for line in sys.stdin:
         self.assertEqual(result['windows'], [])
         self.assertEqual(result['loginExpiresAt'], '2030-01-02T03:04:05Z')
 
+    def test_expired_access_token_is_named_instead_of_a_failed_lookup(self):
+        account = {'keychain_service': 'fixture'}
+        for expires, expected in ((1_798_000_000_000, 'idle since'), (4_000_000_000_000, None)):
+            with patch.object(accounts, '_kc_read', return_value={'claudeAiOauth': {'accessToken': 'synthetic-token', 'expiresAt': expires}}), \
+                    patch.object(accounts.time, 'time', return_value=1_798_700_000):
+                reason = accounts._idle_token(account)
+            self.assertEqual(reason is not None and expected in reason, expected is not None)
+            self.assertNotIn('synthetic', reason or '')
+        self.assertIsNone(accounts._idle_token({}))
+
     def test_profile_native_status_rejects_different_identity_or_directory(self):
         a = self.account('claude', active=False)
         Path(a['config_dir'], 'account.json').write_text(json.dumps({'emailAddress': 'expected@example.invalid'}))

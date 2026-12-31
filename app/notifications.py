@@ -1,10 +1,25 @@
-"""One notification feed: agent requests, monitor items and app notices (ledger 3 to 7, 25).
+"""One notification feed: agent requests, monitor items, app notices, needs-you lines and daily reports (ledger 3 to 7, 25).
 
 GET /api/notifications builds the list on demand from the broker's pending requests,
-the monitor's data folder (read only) and the notice store (notices.py). Nothing is
-copied into a second store: read, seen, archive and answered marks live in the notice
-file under "feed" (notices.feed_state / feed_update). Contract: docs/redesign-2026-11-22/API.md.
+the monitor's data folder (read only), the notice store (notices.py), the harness's needs-you file
+and the scheduled jobs' daily reports. Nothing is copied into a second store: read, seen, archive and
+answered marks live in the notice file under "feed" (notices.feed_state / feed_update).
+Contract: docs/redesign-2026-11-22/API.md.
+
+needs-you.md (NEEDS_FILE, <harness data>/needs-you.md): every line that starts "- " is open. One item per distinct
+line (kind "needs_you"); the nightly stage failures "- [nightly:YYYY-MM-DD] Nightly stage failed: ..." collapse into one
+item per night (kind "nightly_failed"), listed for NIGHT_KEEP_DAYS days. Answering "Handled" or archiving the item rewrites
+its lines in the file as "done YYYY-MM-DD: <original line>" (so the nightly script's grep -F dedupe still finds them).
+
+Daily-report contract for scheduled jobs (DAILY_DIR, <harness data>/daily-reports):
+  a job writes <DAILY_DIR>/<job-id>/<YYYY-MM-DD>.md holding at most 5 one-line bullets ("- ..."), or no file when nothing
+  changed. The feed shows one item per job per day: kind "daily_report", source "agent", no answer needed, title
+  "<job-id>: <first bullet>", body all bullets. Reports older than DAILY_KEEP_DAYS days drop out. Other lines are ignored.
+
+Staleness: app notices of a recoverable or informational kind (APP_STALE_KINDS) and monitor "attention" items expire on
+their own after APP_STALE_SECONDS / ATTENTION_SECONDS: they are listed as archived, never as open.
 """
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -25,6 +40,22 @@ OWNER_STATE = os.environ.get('LIBRARY_MONITOR_OWNER_STATE', 'for_owner')  # moni
 EVENT_KINDS = {'stalled': 'is stalled', 'dead': 'went silent', 'blocked': 'is blocked',
                'input': 'needs input', 'decision': 'needs a decision', 'quiet': 'has been quiet'}
 ASK_EVENTS = ('input', 'decision')  # events that need an answer from her
+HARNESS_DATA = Path.home() / '.claude' / 'evolve' / 'data'
+NEEDS_FILE = str(HARNESS_DATA / 'needs-you.md')
+DAILY_DIR = str(HARNESS_DATA / 'daily-reports')
+NIGHT_KEEP_DAYS = 2
+DAILY_KEEP_DAYS = 3
+DAILY_BULLETS = 5
+APP_STALE_SECONDS = 3 * 86400
+ATTENTION_SECONDS = 3 * 86400
+APP_STALE_KINDS = ('other', 'rate_limited', 'auth_expired', 'not_logged_in', 'login_expiring', 'provider_switch',
+                   'account_switch', 'pool_switch', 'limit_cleared')
+WAIT_AGE = re.compile(r'for \d+ min')   # "waits for 12610 min" grows every tick: one id per waiting session, not one per tick
+NEEDS_LINE = re.compile(r'^- (?:\[([^\]]*)\]\s*)?(.*)$')
+NIGHT_TAG = re.compile(r'nightly:(\d{4}-\d{2}-\d{2})')
+NIGHT_STAGE = re.compile(r'Nightly stage failed: (.*?)(?: \(exit (\d+)\))?\. Log: (\S+)')
+DAY = re.compile(r'(\d{4}-\d{2}-\d{2})')
+JOB_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 EVENT_SECONDS = 48 * 3600
 CLEARED_SECONDS = 48 * 3600
 CACHE_SECONDS = 1.5
@@ -318,7 +349,7 @@ def _monitor_items(now, warnings):
         for a in status.get('attention') or []:
             text = str(a.get('text') or '').strip()
             if text:
-                id = f'mon:{tid}:attn:{_digest(text)}'
+                id = f'mon:{tid}:attn:{_digest(WAIT_AGE.sub("for N min", text))}'
                 items.append(_item(id, 'agent', 'attention', _short(text, 90), notices._epoch(a.get('at')) or at,
                                    body=text, origin='monitor', thread=tid, link=link))
                 routes[id] = {'type': 'mtext', 'chat_key': None}
@@ -507,6 +538,105 @@ def _waiting_items(now, broker_items, warnings):
     return items, routes
 
 
+def _day_start(day):
+    return time.mktime(time.strptime(day, '%Y-%m-%d'))
+
+
+def _days_ago(day, now):
+    return (datetime.date.fromtimestamp(now) - datetime.date.fromisoformat(day)).days
+
+
+def _needs_items(now, warnings):
+    """One item per distinct open line of needs-you.md; a night's stage failures are one item."""
+    items, routes = [], {}
+    try:
+        lines = Path(NEEDS_FILE).read_text().splitlines()
+    except FileNotFoundError:
+        return items, routes
+    except OSError as error:
+        warnings.append(f'needs-you: {type(error).__name__}: {error}')
+        return items, routes
+    groups = {}
+    for line in lines:
+        m = NEEDS_LINE.match(line)
+        if m and m.group(2).strip():
+            tag, text = m.group(1) or '', m.group(2).strip()
+            night = NIGHT_TAG.fullmatch(tag)
+            groups.setdefault(('night', night.group(1)) if night else ('line', line), []).append((tag, text, line))
+    for (kind, key), rows in groups.items():
+        lines_of = sorted({line for _, _, line in rows})
+        if kind == 'night':
+            if _days_ago(key, now) >= NIGHT_KEEP_DAYS:
+                continue
+            stages = [NIGHT_STAGE.search(text) for _, text, _ in rows]
+            names = [m.group(1) + (f' (exit {m.group(2)})' if m.group(2) else '') if m else text for m, (_, text, _) in zip(stages, rows)]
+            logs = sorted({m.group(3) for m in stages if m})
+            plural = 's' if len(set(names)) != 1 else ''
+            item = _item('needs:nightly:' + key, 'agent', 'nightly_failed', f'Nightly run {key}: {len(set(names))} stage{plural} failed',
+                         _day_start(key), body='\n'.join(dict.fromkeys(names)) + ('\nLog: ' + ', '.join(logs) if logs else ''))
+            id = item['id']
+        else:
+            tag, text, line = rows[0]
+            day = DAY.search(tag) or DAY.search(text[:12])
+            at = _day_start(day.group(1)) if day else now
+            id = 'needs:' + _digest(key)
+            item = _item(id, 'agent', 'needs_you', _short(text, 160), at, body=text)
+        item.update(needs_answer=True, options=['Handled'])
+        items.append(item)
+        routes[id] = {'type': 'needs', 'lines': lines_of}
+    return items, routes
+
+
+def _needs_done(lines, now):
+    """Mark these lines handled in needs-you.md: "done YYYY-MM-DD: <line>" no longer starts "- ", so no reader counts it open."""
+    path = Path(NEEDS_FILE)
+    stamp = time.strftime('%Y-%m-%d', time.localtime(now))
+    wanted = set(lines)
+    with _LOCK:
+        text = path.read_text()
+        out = [f'done {stamp}: {line}' if line in wanted else line for line in text.splitlines()]
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text('\n'.join(out) + '\n')
+        os.replace(tmp, path)
+
+
+def _daily_items(now, warnings):
+    """One 'daily_report' item per job per day from DAILY_DIR/<job>/<YYYY-MM-DD>.md (contract in the module docstring)."""
+    items, routes = [], {}
+    root = Path(DAILY_DIR)
+    if not root.is_dir():
+        return items, routes
+    for job in sorted(root.iterdir()):
+        if not job.is_dir() or not JOB_ID.fullmatch(job.name):
+            continue
+        for path in sorted(job.glob('*.md')):
+            if not DAY.fullmatch(path.stem) or _days_ago(path.stem, now) >= DAILY_KEEP_DAYS:
+                continue
+            try:
+                text = path.read_text()
+                at = path.stat().st_mtime
+            except OSError as error:
+                warnings.append(f'daily report {path}: {type(error).__name__}: {error}')
+                continue
+            bullets = [_short(l.strip()[2:], 300) for l in text.splitlines() if l.strip().startswith(('- ', '* '))][:DAILY_BULLETS]
+            bullets = [b for b in bullets if b]
+            if not bullets:
+                continue
+            id = f'daily:{job.name}:{path.stem}'
+            items.append(_item(id, 'agent', 'daily_report', _short(f'{job.name}: {bullets[0]}', 200), at,
+                               body='\n'.join('- ' + b for b in bullets)))
+            routes[id] = {'type': 'feed'}
+    return items, routes
+
+
+def _expired(item, route, now):
+    """An open item nobody can still act on: old recovery or info notices, old monitor attention lines."""
+    age = now - (item.get('at') or now)
+    if item['source'] == 'app':
+        return item['kind'] in APP_STALE_KINDS and not route.get('pool_login') and age > APP_STALE_SECONDS
+    return item['kind'] == 'attention' and age > ATTENTION_SECONDS
+
+
 def _build(now):
     """(items, routes, warnings): every item, newest first, with its stored marks applied."""
     warnings = []
@@ -516,7 +646,8 @@ def _build(now):
         rows = []
         warnings.append(f'accounts: {type(error).__name__}: {error}')
     live, routes = [], {}
-    parts = [_broker_items(warnings), _monitor_items(now, warnings), _app_items(now, rows)]
+    parts = [_broker_items(warnings), _monitor_items(now, warnings), _app_items(now, rows), _needs_items(now, warnings),
+             _daily_items(now, warnings)]
     parts.append(_waiting_items(now, parts[0][0], warnings))
     for part in parts:
         live += part[0]
@@ -549,6 +680,8 @@ def _build(now):
                 item['allow_text'] = not _running(item['chat_key'])
             except Exception as error:
                 warnings.append(f'running check: {type(error).__name__}: {error}')
+        if item['state'] == 'open' and _expired(item, route, now):
+            item['state'] = 'archived'
         if item['state'] != 'open':
             item['seen'] = True
         item['debuggable'] = debug_agent.debuggable(item)
@@ -664,6 +797,10 @@ def _answer(id, item, route, body, now):
         if isinstance(result, tuple):
             return result
         extra['run_id'] = (result.get('run') or {}).get('id')
+    elif kind == 'needs':
+        if text or choice != 'Handled':
+            return _error('Choose Handled.', 'empty_answer')
+        _needs_done(route['lines'], now)
     elif kind == 'notice' and route.get('pool_login'):
         try:
             login = _start_pool_login(**route['pool_login'])
@@ -769,6 +906,10 @@ def _act(action, ids, found, routes, body, now):
             if action == 'archive':
                 entry.setdefault('archived_at', now)
                 entry['snapshot'] = {k: v for k, v in item.items() if k not in ('state', 'answer', 'seen', 'shown', 'debug', 'debuggable')}
+    if action == 'archive':
+        for id in others:
+            if routes[id]['type'] == 'needs':
+                _needs_done(routes[id]['lines'], now)
     if others:
         notices.feed_update(_path(), change, now)
     if action == 'shown':

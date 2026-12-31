@@ -6,6 +6,7 @@ import sys
 import tomllib
 from pathlib import Path
 import host_connector
+import json_cache
 
 HERE=Path(__file__).resolve().parent
 DATA=HERE/'data'  # the synthetic QA server remaps this to its temp folder
@@ -90,7 +91,7 @@ def local_defaults(provider, meta=None, account=None, model=None):
 def defaults(req,query,body):
     try:
         key=query.get('key') or ''
-        meta=_json(DATA/'index.json',{}).get(key) if key else None
+        meta=json_cache.with_key(DATA/'index.json',key).get(key) if key else None
         native_found=bool(meta)  # a chat with no indexed transcript (new or synthetic) gets the new-chat defaults
         meta=meta or {}
         provider=query.get('provider') or meta.get('source') or 'claude'

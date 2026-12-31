@@ -62,8 +62,23 @@ export function byDay(items:Item[],now=new Date()):[string,Item[]][]{
  return [...groups].map(([k,rows])=>[k===today?'Today':k===yesterday?'Yesterday':new Date(k).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',...(new Date(k).getFullYear()!==now.getFullYear()?{year:'numeric'}:{})}),rows]);
 }
 export const isWaiting=(i:Item)=>i.state==='open'&&!isFailed(i)&&(i.needs_answer||i.kind==='waiting');
+export interface DailyJob{job:string;at:number;bullets:string[];item:Item}
+export interface Group{label:string;items:Item[];jobs:DailyJob[]}
+// The bell's list: approvals, then each daily job once (its newest report, at most 5 bullets), then failed and other items.
+export function openGroups(all:Item[]):Group[]{
+ const items=all.filter(i=>i.state==='open'),daily=new Map<string,DailyJob>();
+ for(const item of items.filter(i=>i.kind==='daily_report')){
+  const job=item.id.split(':')[1]||item.title.split(':')[0];
+  if((daily.get(job)?.at??-Infinity)>=item.at)continue;
+  daily.set(job,{job,at:item.at,item,bullets:item.body.split('\n').map(l=>l.replace(/^[-*] /,'').trim()).filter(Boolean).slice(0,5)});
+ }
+ const rest=items.filter(i=>i.kind!=='daily_report');
+ const groups:Group[]=[{label:'Approvals',items:rest.filter(isWaiting),jobs:[]},{label:'Daily jobs',items:[],jobs:[...daily.values()].sort((a,b)=>b.at-a.at)},
+  {label:'Failed',items:rest.filter(isFailed),jobs:[]},{label:'Other',items:rest.filter(i=>!isWaiting(i)&&!isFailed(i)),jobs:[]}];
+ return groups.filter(g=>g.items.length||g.jobs.length);
+}
 
-// The secondary sidebar (Cmd+L or its toggle, never the bell); its open state survives a reload.
+// The Notifications sidebar (Cmd+L, its toggle or the bell); its open state survives a reload.
 let panelOpen=(()=>{try{return localStorage.getItem('workbench-notifications-panel')==='open'}catch{return false}})();
 const panelListeners=new Set<()=>void>();
 export function setPanel(open:boolean|((v:boolean)=>boolean)){const next=typeof open==='function'?open(panelOpen):open;if(next===panelOpen)return;panelOpen=next;try{localStorage.setItem('workbench-notifications-panel',next?'open':'closed')}catch{}panelListeners.forEach(l=>l())}
@@ -94,3 +109,8 @@ export async function actMany(ids:string[],action:'seen'|'shown'){
  if(action==='seen')void poll(true);
  return reply;
 }
+
+// A decision is actionable only while its broker request is present in a healthy feed.
+export const isApproval=(i:Item)=>i.id.startsWith('broker:')&&i.kind==='approval'&&i.needs_answer&&i.state==='open'&&!!i.chat_key&&!!i.run_id&&i.options.length>0;
+export const approvalUnavailable=(feed:Feed)=>!!feed.error||feed.mode==='legacy'||feed.warnings.some(w=>w.startsWith('broker:'));
+export const approvals=(feed:Feed)=>approvalUnavailable(feed)?[]:feed.items.filter(isApproval);

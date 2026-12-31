@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {summarizeActivity} from './activityPhase';
+import {summarizeActivity,endedAt,timeAgo} from './activityPhase';
 const e=(seq:number,event:string,data:any,ts?:string)=>({seq,event,data,ts});
 const start='2026-11-14T10:00:00Z';
 describe('activity summary',()=>{
@@ -40,4 +40,22 @@ it('shows Stalled without animation and follows newer run receipts',()=>{
  expect(summarizeActivity(run,[e(4,'state',{stalled:false})],false,0).phase).toBe('Stalled');
  expect(summarizeActivity(run,[e(6,'state',{stalled:false})],false,0)).toMatchObject({phase:'Compacting',active:true});
  expect(summarizeActivity({...run,status:'failed'},[],false,0)).toMatchObject({phase:'Failed',active:false});
+});
+
+describe('when the agent finished',()=>{
+ const at=Date.parse(start),minute=60000,day=1440*minute;
+ it('says how long ago in plain words',()=>{
+  expect([10000,minute,3*minute,61*minute,5*60*minute,day,2*day+5*60*minute,45*day].map(ms=>timeAgo(at,at+ms))).toEqual(['just now','1 minute ago','3 minutes ago','1 hour ago','5 hours ago','1 day ago','2 days ago','45 days ago']);
+ });
+ it('uses the last reply, not the later moment its process closed or the server restarted',()=>{
+  const events=[e(1,'delta',{text:'Done.'},'2026-11-14T10:02:00Z'),e(2,'state',{phase:'idle'},'2026-11-14T10:30:00Z')];
+  expect(endedAt('Finished',{status:'running',phase:'idle'},events)).toBe(at+2*minute);
+  expect(endedAt('Finished',{status:'completed',finished_at:'2026-11-14T10:40:00Z'},events)).toBe(at+2*minute);
+  expect(endedAt('Finished',{},[], '2026-11-14T10:05:00Z')).toBe(at+5*minute);
+ });
+ it('uses the end of the run when it failed or was stopped, and nothing while it works',()=>{
+  const events=[e(1,'delta',{text:'Part'},start),e(2,'done',{status:'failed'},'2026-11-14T10:03:00Z')];
+  expect(endedAt('Failed',{status:'failed'},events,start)).toBe(at+3*minute);
+  expect(endedAt('Thinking',{status:'running'},events,start)).toBeUndefined();
+ });
 });

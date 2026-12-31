@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {api,query} from '../api/client';
 import {terminal,type RunState} from '../state/runs';
+import {rememberTree} from './heldTrees';
 
 const activeLabels:Record<string,string>={starting:'Starting',working:'Running',waiting:'Waiting'};
 type Child={id:string;state:string;title?:string;model?:string};
@@ -62,6 +63,7 @@ export function useSubagentActivity(key:string|undefined,visible:boolean,run:Run
    const abort=setTimeout(()=>request.abort(),10000);
    try{
     const result=await api(query('/api/session_tree',{key}),undefined,request.signal);
+    rememberTree(key!,result);
     if(!stopped)setTree(result);
    }catch{if(!stopped)setTree(undefined)}
    finally{clearTimeout(abort);controller=undefined}

@@ -14,10 +14,10 @@ function readSize():Size|undefined{
 
 export function FloatingCommandCenter(){
  const [shown,setShown]=useState(()=>new URLSearchParams(location.search).get('view')==='command-center');
- const [linkedView,setLinkedView]=useState<'daily'|'calendar'|undefined>(()=>{
+ const [linkedView,setLinkedView]=useState<'daily'|'calendar'|'harness'|undefined>(()=>{
   const query=new URLSearchParams(location.search);
   const tab=query.get('tab');
-  return query.get('view')==='command-center'&&(tab==='daily'||tab==='calendar')?tab:undefined;
+  return query.get('view')==='command-center'&&(tab==='daily'||tab==='calendar'||tab==='harness')?tab:undefined;
  });
  const [size,setSize]=useState<Size|undefined>(readSize);
  const [portal,setPortal]=useState<Element>(document.body);

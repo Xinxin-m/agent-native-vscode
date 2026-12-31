@@ -10,6 +10,9 @@ import threading
 import uuid
 
 LOCK = threading.RLock()
+KEEP_SNAPSHOTS = 30
+# Cited as taxonomy delivery evidence in docs/USER-REQUIREMENTS.md.
+PINNED = {'20261115T100033.937233Z-e608338c.json'}
 
 
 @contextlib.contextmanager
@@ -41,4 +44,27 @@ def save(data, updated):
         os.replace(temp, path)
     finally:
         if os.path.exists(temp): os.unlink(temp)
+    prune_snapshots(data)
     return snapshot.name
+
+
+def prune_snapshots(data, keep=KEEP_SNAPSHOTS, dry_run=False):
+    """Delete all but the newest `keep` snapshots (names sort by time) and the pinned ones."""
+    snapshots = sorted(p for p in (Path(data) / 'project-snapshots').glob('[0-9]*Z-*.json') if p.name not in PINNED)
+    old = snapshots[:max(0, len(snapshots) - keep)]
+    if not dry_run:
+        for path in old:
+            path.unlink()
+    return old
+
+
+if __name__ == '__main__':
+    import sys
+    dry = '--dry-run' in sys.argv
+    data = Path(__file__).resolve().parent / 'data'
+    with locked(data):
+        old = prune_snapshots(data, dry_run=dry)
+        size = sum(p.stat().st_size for p in old) if dry else None
+    for path in old:
+        print(('would delete ' if dry else 'deleted ') + path.name)
+    print(f'{len(old)} snapshots' + (f', {size / 1e9:.2f} GB' if dry else ''))

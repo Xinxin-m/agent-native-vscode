@@ -1,3 +1,4 @@
+import {startCapture} from '../usage/start';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
 import {MessageSquare, Trash2} from 'lucide-react';
@@ -9,6 +10,7 @@ import {connectPreviewReview,selectedPreviewQuote,type PreviewParagraph} from '.
 import './review.css';
 declare const acquireVsCodeApi:any;
 const host=acquireVsCodeApi();
+startCapture(events=>host.postMessage({type:'ui-events',events}),'document');
 type Comment={id:string;text:string;quote:string;created:number};
 type Review={previous:string|null;comments:Comment[]};
 type Paragraph={quote:string;right:number;top:number;target:HTMLElement|HtmlParagraph|null;selection?:boolean};
@@ -18,6 +20,7 @@ function request(action:string,args:Record<string,any>={}):Promise<any>{
  const id=crypto.randomUUID();
  return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});host.postMessage({type:'document-review',action,id,...args});});
 }
+const shortcutKey=(name:string)=>host.postMessage({type:'document-review',action:'shortcut',id:crypto.randomUUID(),name});
 window.addEventListener('message',e=>{
  if(e.origin!==window.location.origin)return;
  const m=e.data,call=m?.type==='review-reply'&&pending.get(m.id);
@@ -91,7 +94,7 @@ function Editor(){
   return()=>clearTimeout(hideTimer.current);
  },[mode,editing,liveUrl]);
  useEffect(()=>{
-  if(liveUrl&&previewFrame.current)return connectPreviewReview(previewFrame.current,liveUrl,htmlReview);
+  if(liveUrl&&previewFrame.current)return connectPreviewReview(previewFrame.current,liveUrl,htmlReview,shortcutKey);
  },[liveUrl]);
  function hide(){clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setParagraph(null),400);}
  function point(p:Paragraph|null){if(!p){hide();return;}clearTimeout(hideTimer.current);last.current=p;setParagraph(p);}
@@ -132,7 +135,7 @@ function Editor(){
   if(editing)void save();else setMode('Preview');
   setEditing(!editing);
  }
- const props={text,file:boot.file,onChange:change,onBlocked:setBlocked,onRecovery:()=>{},onOpen:(resource:any)=>{void request('open',{resource}).catch(fail);}};
+ const props={text,file:boot.file,onChange:change,onBlocked:setBlocked,onRecovery:()=>{},onOpen:(resource:any)=>{const e=window.event as MouseEvent|undefined;void request('open',{resource,how:e?.metaKey||e?.ctrlKey?'modified-click':'click'}).catch(fail);}};
  return <>
   <header className="review-bar">
    <nav aria-label="Document views">{['Preview','Source','Diff'].map(tab=><button key={tab} aria-pressed={mode===tab} disabled={blocked} onClick={()=>{if(editing)void save();setEditing(false);setMode(tab);}}>{tab}</button>)}</nav>
@@ -163,7 +166,7 @@ function Editor(){
    const rect=el.getBoundingClientRect();point({target:el,quote:el.innerText,right:rect.right,top:rect.top});
   }} onPointerLeave={hide}>
    {mode==='Source'?<pre tabIndex={0} aria-label="Document source">{text}</pre>:mode==='Diff'?review?review.previous===null?<p className="empty">The previous version will be kept after the file changes.</p>:<RenderedDocumentDiff previous={review.previous} current={text} markdown={!html}/>:<p className="empty">Loading previous version…</p>:liveUrl?<iframe ref={previewFrame} className="review-live-preview" title="Interactive HTML preview" src={liveUrl} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer"/>:html?
-    <RenderedHtmlEditor {...props} ref={htmlEditor} renderPreview={renderPreview} readOnly={!editing} onSelection={htmlReview} onComment={openComment} onParagraph={p=>{if(!selection.current)point(p?{...p,target:p}:null)}} findVisible={find} findQuery={search} findNextToken={next} onFindToggle={()=>setFind(v=>!v)} onFindClose={()=>setFind(false)}/>:
+    <RenderedHtmlEditor {...props} ref={htmlEditor} onShortcut={shortcutKey} renderPreview={renderPreview} readOnly={!editing} onSelection={htmlReview} onComment={openComment} onParagraph={p=>{if(!selection.current)point(p?{...p,target:p}:null)}} findVisible={find} findQuery={search} findNextToken={next} onFindToggle={()=>setFind(v=>!v)} onFindClose={()=>setFind(false)}/>:
     <RenderedMarkdownEditor {...props} ref={mdEditor} readOnly={!editing} assets={assets} focusOnOpen={boot.text===''} pasteImage={(data,mime)=>request('paste-image',{data,mime})}/>}
   </section>
   {comments&&<aside className="review-comments"><header><strong>Comments</strong><button aria-label="Close comments" onClick={()=>setComments(false)}>×</button></header>

@@ -24,7 +24,7 @@ SSH = ['/usr/bin/ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
        '-o', 'ConnectTimeout=5', '-o', 'ConnectionAttempts=1', '-T']
 LEGACY_TRIAGE_SOURCE = None
 REMOTE = r'''
-import csv,io,json,re,sys,os
+import csv,hashlib,io,json,re,sys,os
 from pathlib import Path
 import tempfile
 from datetime import datetime, timezone
@@ -75,6 +75,12 @@ def rows(path,kind,project=None):
                             if date:
                                 item['updated_at']=date[1].replace(' ','T')
                         found.append(item)
+                continue
+            listed=re.fullmatch(r'- \[ \] (.+?) _\(((in progress)|waiting on (.+?)|[^()]*)(?: \d{4}-\d{2}-\d{2})?\)_',line)
+            if listed:   # a page generated from the thread records
+                key=hashlib.sha1((thread+listed[1]).encode()).hexdigest()[:10]
+                found.append(dict(task_id='L-'+key,title=clean(listed[1]),status='doing' if listed[3] else 'blocked' if listed[4] else 'todo',
+                                  project_id=project,thread_label=thread,**({'dependency':clean(listed[4],220)} if listed[4] else {})))
                 continue
             if item is None:
                 continue

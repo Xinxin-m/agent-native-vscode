@@ -109,13 +109,27 @@ function handleKey(e,ta,recentIme){
 }
 
 const COPY=['fontFamily','fontSize','fontWeight','fontStyle','letterSpacing','wordSpacing','lineHeight','textTransform','textIndent','tabSize','textAlign','direction','paddingTop','paddingRight','paddingBottom','paddingLeft','fontStretch','fontKerning','fontVariantLigatures','fontFeatureSettings','wordBreak','overflowWrap'];
+const px=value=>parseFloat(value)||0;
+
+// clientWidth/clientHeight account for scrollbars but round to whole CSS pixels.
+// Restore the fractional part of the padding box so the two layers wrap at the same width.
+function fractionalClientSize(clientSize,cssSize,inset){
+  if(!cssSize.endsWith('px')||clientSize===0)return clientSize;
+  const paddingBox=px(cssSize)+inset;
+  return clientSize + (paddingBox-Math.round(paddingBox));
+}
+
 // Place the mirror over the textarea's text box and match its type metrics and scroll.
 function sync(mirror,ta){
   const c=getComputedStyle(ta);
   for(const k of COPY)mirror.style[k]=c[k];
   mirror.style.color=c.color;
   mirror.style.left=ta.offsetLeft+ta.clientLeft+'px';mirror.style.top=ta.offsetTop+ta.clientTop+'px';
-  mirror.style.width=ta.clientWidth+'px';mirror.style.height=ta.clientHeight+'px';
+  const borderBox=c.boxSizing==='border-box';
+  const inlineInset=borderBox?-px(c.borderLeftWidth)-px(c.borderRightWidth):px(c.paddingLeft)+px(c.paddingRight);
+  const blockInset=borderBox?-px(c.borderTopWidth)-px(c.borderBottomWidth):px(c.paddingTop)+px(c.paddingBottom);
+  mirror.style.width=fractionalClientSize(ta.clientWidth,c.width,inlineInset)+'px';
+  mirror.style.height=fractionalClientSize(ta.clientHeight,c.height,blockInset)+'px';
   mirror.scrollTop=ta.scrollTop;mirror.scrollLeft=ta.scrollLeft;
 }
 

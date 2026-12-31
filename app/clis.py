@@ -15,7 +15,10 @@ Override in data/config.json when a CLI lives somewhere unusual:
 """
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +68,18 @@ def cli(name, cfg=None):
         return override if (os.sep in override) else (shutil.which(override) or override)
     found = shutil.which(name, path=search_path())
     return found or name
+
+
+def codex_tier_model(tier):
+    """Resolve a Codex model from the shared tier registry, when installed."""
+    resolver = os.path.join(HOME, ".claude", "evolve", "bin", "models.py")
+    try:
+        result = subprocess.run([sys.executable, resolver, tier, "codex"],
+                                capture_output=True, text=True, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    model = result.stdout.strip()
+    return model if re.fullmatch(r"[A-Za-z0-9._-]+", model) else ""
 
 
 def missing(names=("claude", "codex")):

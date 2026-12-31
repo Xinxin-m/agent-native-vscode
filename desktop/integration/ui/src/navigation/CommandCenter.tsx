@@ -1,4 +1,5 @@
-import {CommandCenterHistory,historyRows,taskIsCurrent,taskIsTerminal,type HistoryRow} from './CommandCenterHistory';
+import {HarnessMap} from './HarnessMap';
+import {CommandCenterHistory,historyRows,staleSessionRows,taskIsCurrent,taskIsTerminal,type HistoryRow} from './CommandCenterHistory';
 import type {DailyPlan} from '../chat/taskIndex';
 import {CommandCenterDaily,type DailyMutation} from './CommandCenterDaily';
 import {CommandCenterCalendar} from './CommandCenterCalendar';
@@ -13,7 +14,7 @@ import {api} from '../api/client';
 import './command-center.css';
 
 type Decision={key?:string;run_id:string;request_id:string;kind:string;host_id?:string;payload?:any;actionable?:boolean};
-type Mutation={action:string;task_id?:string;thread_id?:string;project_id?:string;from_project_id?:string;target_thread_id?:string;parent_id?:string|null;title?:string};
+type Mutation={action:string;session_key?:string;task_id?:string;thread_id?:string;project_id?:string;from_project_id?:string;target_thread_id?:string;parent_id?:string|null;title?:string};
 type Notice={text:string;undo?:Mutation;error?:boolean};
 type ManagedRun={id:string;key?:string;conversation_key?:string;title?:string;status:string;provider?:string;host_id?:string;stalled?:boolean;recovery_blocked?:boolean};
 type OutsideSession={id:string;session_id?:string;chat_key?:string;name?:string;tool?:string;node?:string;alive?:boolean;process_only?:boolean;observed_at?:number;live_status?:string;broker_run_id?:string};
@@ -225,7 +226,7 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
   const label=key?ownerOf(task):'';
   const assigned=task.owner&&!['codex','claude'].includes(task.owner.toLowerCase())?task.owner:chat?.agent_label;
   const conversation=chat?.title&&chat.title!==task.title?chat.title:undefined;
-  const owner=assigned||conversation||label||'Unassigned';
+  const owner=assigned||conversation||label||(chat?'Unassigned':'');
   const host=task.host_id||thread.host;
   return {id:'task:'+task.id,taskId:task.id,title:task.title,stage:task.status,status:status(task),updatedAt:Date.parse(task.updated_at||''),context:context===owner?undefined:context,
    meta:[owner,host?location(host):null].filter(Boolean).join(' · '),
@@ -272,7 +273,8 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
    if(!management?.curated&&thread.registry?.historical&&!thread.owners.length&&!thread.decisions?.length&&!preserveAncestor)return [];
    const currentTasks=thread.tasks.filter(task=>taskIsCurrent(task));
    const keysForActivity=new Set([thread.registry?.session_key,...thread.registry?.session_keys||[],...thread.tasks.flatMap(task=>[task.session_key,...task.session_keys||[],task.source_session_key])].filter(Boolean) as string[]);
-   const chatRecent=Array.from(keysForActivity).some(key=>{const at=Date.parse(chats.get(key)?.ts_last||'');return Number.isFinite(at)&&at>Date.now()-3*24*60*60*1000;});
+   const chatAt=Array.from(keysForActivity).reduce((at,key)=>Math.max(at,Date.parse(chats.get(key)?.ts_last||'')||0),0);
+   const chatRecent=chatAt>Date.now()-3*24*60*60*1000;
    const registryAt=Date.parse(thread.registry?.touched_at||'');
    const recentRegistry=Number.isFinite(registryAt)&&registryAt>Date.now()-3*24*60*60*1000;
    const currentOwners=thread.owners.filter(owner=>['Running','Queued','Scheduled','Waiting for input','Stalled'].includes(owner.status));
@@ -284,7 +286,8 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
     id:'chat:'+key,title:chats.get(key)?.title||(keys.size===1?thread.title:`Conversation ${index+1}`),kind:'chat',
     stage:'todo',status:'Linked conversation',meta:'',action:()=>open(key,thread.title),
    }));
-   const node:CanvasThread&{source:ThreadRow}={id,title:thread.title,source:thread,parentId:thread.registry?.parent_id||undefined,section:thread.registry?.section,
+   const node:CanvasThread&{source:ThreadRow}={id,title:thread.title,source:thread,parentId:thread.registry?.parent_id||undefined,section:thread.registry?.section,collapsed:thread.registry?.collapsed,
+    updatedAt:currentOwners.reduce((at,owner)=>Math.max(at,Date.parse(chats.get(owner.key)?.ts_last||'')||0),Math.max(registryAt||0,chatAt)),
     locality:thread.host?location(thread.host):'',note:preserveAncestor?undefined:thread.registry?.next_action,
     cards:preserveAncestor?[]:[...thread.decisions||[],...currentOwners.map(row=>agentCard(row)),...currentTasks.map(task=>taskCard(task,thread)),...linked]};
    if(management?.threads&&thread.registry)node.edit=mode=>startEdit({mode,projectId:project.id,thread:node});
@@ -317,7 +320,7 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
   const curatedNode=canvasNodes.get(JSON.stringify([project.id,id]));
   const result:BoardThread={id:JSON.stringify([project.id,id]),title:thread.title,locality:thread.host?location(thread.host):'',context:project.id&&project.id!==scope?project.name:undefined,
    cards:curatedNode?.cards||[...thread.decisions||[],...currentOwners.map(row=>agentCard(row)),...currentTasks.map(task=>taskCard(task,thread))],
-   state,lane,live:lane==='doing'&&live,scheduled:lane==='doing'&&scheduled&&!live,request,note:thread.registry?.next_action,edit:curatedNode?.edit};
+   state,lane,collapsed:thread.registry?.collapsed,live:lane==='doing'&&live,scheduled:lane==='doing'&&scheduled&&!live,request,note:thread.registry?.next_action,edit:curatedNode?.edit};
   return [result];
  }));
  const editProjects:CanvasProject[]=managedProjects.map(project=>({
@@ -342,6 +345,10 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
   }
  };
  const history=tasks.data&&settings.state.view==='ledger'?historyRows(tasks.data,projectNames,inScope):[];
+ const stale=tasks.data&&settings.state.view==='ledger'?staleSessionRows(tasks.data,projectNames,inScope):[];
+ const closeStale=async()=>{
+  for(const row of stale)if(!await mutate({action:'close_stale',session_key:row.key},'Stale tasks closed.'))return;
+ };
  const revive=(row:HistoryRow)=>{
   if(row.task)void mutate({action:'reopen',task_id:row.task.id},'Task reopened.');
   if(row.entry)void mutate({action:'thread_revive',thread_id:row.entry.id,project_id:row.entry.project_id,from_project_id:row.entry.project_id},'Thread reopened.');
@@ -387,6 +394,16 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
  return <section className="cc-surface" aria-label={mapProject?"Project canvas":onClose?undefined:"Command center"} aria-labelledby={onClose&&!mapProject?heading:undefined}>
   {onClose&&!mapProject&&<header className="cc-head"><h1 id={heading}>Command center</h1>{onClose&&<button type="button" title="Close Command center" aria-label="Close Command center" onClick={onClose}><X size={18}/></button>}</header>}
   <CenterControls settings={settings} projects={projectList} pinned={Boolean(mapProject)} onCreate={canCreate&&(settings.state.view==='board'||settings.state.view==='ledger')?()=>startEdit({mode:'create',projectId:scope==='*'?'':scope}):undefined}/>
+  {!mapProject&&attention.length>0&&<div className="cc-action-note" role="status">
+   {attention.map(item=>{
+    const run=runs.get(item.run_id),key=item.key||run?.key||run?.conversation_key;
+    const title=chats.get(key)?.title||run?.title||'Agent conversation';
+    return <button key={item.run_id+':'+item.request_id} disabled={!key} onClick={()=>{if(key){open(key,title,item.run_id);onClose?.()}}}>
+     {item.kind==='approval'?'Permission needed':'Question'} · {title}
+    </button>
+   })}
+  </div>}
+  {settings.state.view==='harness'?<HarnessMap/>:<>
   <div className="cc-body" ref={settings.scrollRef} onScroll={settings.recordScroll}>
    {notice&&<div className="cc-action-note" role={notice.error?'alert':'status'}>{notice.text}{notice.undo&&<button type="button" disabled={busy} onClick={()=>void mutate(notice.undo!,'Change undone.')}>Undo</button>}</div>}
    {edit&&<ThreadEditor key={edit.mode+':'+edit.thread?.id} edit={edit} projects={editProjects} busy={busy} close={()=>setEdit(undefined)} save={values=>void submitThread(values)}/>}
@@ -405,10 +422,12 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
       else if(/^message:\/\/%3C[\w.+%-]+%40[\w.-]+%3E$/i.test(value))wb.open({kind:'url',url:value,title:'Apple Mail invitation'},'system');
      }}/>}
     {settings.state.view==='board'&&<CenterBoard threads={boardThreads} settings={settings}/>}
-    {settings.state.view==='canvas'&&(tasks.data||tasks.failed)&&(canvasProjects.some(project=>project.threads.length)||scope!=='*'?<CommandCanvas key={scope} projects={canvasProjects} settings={settings} scopeId={scope==='*'?undefined:scope}/>:ready&&<p>No active threads in this project.</p>)}
+    {settings.state.view==='canvas'&&(tasks.data||tasks.failed)&&(canvasProjects.length?<CommandCanvas key={scope} projects={canvasProjects} settings={settings} scopeId={scope==='*'?undefined:scope}
+     onCreate={canCreate?(projectId,target)=>startEdit({mode:'create',projectId,target}):undefined}
+     arrange={management?.hierarchy&&!busy?mutate:undefined}/>:ready&&<p>No active threads in this project.</p>)}
     {settings.state.view==='tree'&&(canvasProjects.length?<ProjectThreadTree projects={canvasProjects} settings={settings} save={mutate} canCreate={canCreate} canArrange={Boolean(management?.hierarchy)} busy={busy} scopeId={scope==='*'?undefined:scope}/>:<p>No active threads in this project.</p>)}
     {settings.state.view==='calendar'&&<CommandCenterCalendar/>}
-    {settings.state.view==='ledger'&&tasks.data&&<CommandCenterHistory rows={history} open={open} busy={busy} revive={management?.tasks&&management?.threads?revive:undefined}/>}
+    {settings.state.view==='ledger'&&tasks.data&&<CommandCenterHistory rows={history} stale={stale} open={open} busy={busy} revive={management?.tasks&&management?.threads?revive:undefined} closeStale={management?.tasks?()=>void closeStale():undefined}/>}
 
    </section>
   </div>
@@ -420,6 +439,7 @@ function CommandCenterSurface({onClose,mapProject}:CenterProps){
    <header><strong>Source coverage</strong><button type="button" autoFocus aria-label="Close source coverage" onClick={closeCoverage}><X size={15}/></button></header>
    {remote.map(host=><section key={host.host_id}><h3>{location(host.host_id)}</h3><dl>{Object.entries(host.sources).map(([label,source])=><div key={label}><dt>{label}</dt><dd>{source.state.replace('-',' ')}{source.last_ok&&<small>Last read {new Date(source.last_ok*1000).toLocaleString()}</small>}{source.error&&<small>{source.error}</small>}</dd></div>)}</dl></section>)}
   </aside>}
+  </>}
  </section>;
 }
 

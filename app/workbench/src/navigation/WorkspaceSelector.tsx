@@ -4,6 +4,7 @@ import {Check} from 'lucide-react';
 import {useWorkbench} from '../state/context';
 import {effectiveWorkspaceChoice,newerOutsideWorkspace,savedWorkspaceChoice,workspaceKey,workspaceRoots,type WorkspaceRoot} from './workspaceScope';
 import {directoryChats} from './directoryScope';
+import {useMenuPosition} from './menuPosition';
 import './sidebar-actions.css';
 
 // v2 holds choices made after the November 20, 2026 switch to All chats; the old key is read once.
@@ -65,6 +66,7 @@ export function WorkspaceSelector({label='Conversation workspace',className}: {l
  const {roots,choice,choose,error}=useWorkspaceScope();
  const wb=useWorkbench(),hosts=wb?.hosts||[],chats=wb?.data?.chats;
  const hidden=useMemo(()=>choice==='entire'||!chats?0:newerOutsideWorkspace(directoryChats(chats,{roots,choice:'entire'}),roots,choice),[chats,roots,choice]);
+ const selected=roots.find(root=>workspaceKey(root)===choice);
  const optionLabel=(root:WorkspaceRoot)=>{
   const host=hosts.find(h=>h.id===root.host_id)?.label||(root.host_id==='mac'?'This Mac':root.host_id);
   const name=rootName(root),withHost=name.endsWith(' · '+host)?name:name+' · '+host;
@@ -77,6 +79,7 @@ export function WorkspaceSelector({label='Conversation workspace',className}: {l
    {roots.length>0&&<option value="added">All added workspaces</option>}
    {roots.map(root=><option key={workspaceKey(root)} value={workspaceKey(root)}>{optionLabel(root)}</option>)}
   </select>
+  {selected&&<button type="button" className="text-button" onClick={()=>window.dispatchEvent(new CustomEvent('library-reveal-folder',{detail:{...selected,id:selected.id||selected.root_id}}))}>Open in Explorer</button>}
   {hidden>0&&<p className="workspace-hidden-note">{hidden} newer {hidden===1?'chat':'chats'} outside this workspace · <button type="button" className="text-button" onClick={()=>choose('entire')}>Show all</button></p>}
   {error&&<p className="sidebar-workspace-error" role="status">{error}</p>}
  </div>;
@@ -87,6 +90,7 @@ export function ProjectWorkspacePicker({project,x,y,onClose}:{project:any;x:numb
  const wb=useWorkbench(),hosts=wb?.hosts||[];
  const [info,setInfo]=useState<any>(null),[error,setError]=useState(''),[typed,setTyped]=useState(''),[host,setHost]=useState('mac'),[busy,setBusy]=useState(false);
  const ref=React.useRef<HTMLDivElement>(null);
+ useMenuPosition(ref,{x,y});
  useEffect(()=>{let alive=true;api('/api/project_workspace?id='+encodeURIComponent(project.id)+'&t='+Date.now()).then(v=>{if(alive)setInfo(v);}).catch(e=>{if(alive)setError(e.status===404?'Choosing a workspace needs a newer Library server.':e.message);});return()=>{alive=false;};},[project.id]);
  useEffect(()=>{const outside=(e:PointerEvent)=>{if(!ref.current?.contains(e.target as Node))onClose();},key=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose();};document.addEventListener('pointerdown',outside,true);window.addEventListener('keydown',key);return()=>{document.removeEventListener('pointerdown',outside,true);window.removeEventListener('keydown',key);};},[onClose]);
  const hostName=(id:string)=>hosts.find((h:any)=>h.id===id)?.label||(id==='mac'?'This Mac':id);
@@ -97,7 +101,7 @@ export function ProjectWorkspacePicker({project,x,y,onClose}:{project:any;x:numb
  if(current&&!choices.some(c=>c.host_id===current.host_id&&c.path===current.path))choices.unshift({host_id:current.host_id,path:current.path,source:'saved',label:'Saved workspace'});
  async function save(body:any,done:string){setBusy(true);try{await api('/api/project_catalog',{action:'workspace',id:project.id,...body});await wb.refresh();wb.notify(done);onClose();}catch(e:any){setError(e.message);setBusy(false);}}
  const hostOptions=[...new Set(['mac',...hosts.map((h:any)=>h.id),...(info?.choices||[]).map((c:any)=>c.host_id)])].filter(Boolean) as string[];
- return <div ref={ref} className="context-menu sidebar-chat-menu workspace-picker" role="dialog" aria-label={'Workspace for '+project.name} style={{left:Math.max(8,Math.min(x,innerWidth-340)),top:Math.max(8,Math.min(y,innerHeight-420)),width:324}}>
+ return <div ref={ref} className="context-menu sidebar-chat-menu workspace-picker" role="dialog" aria-label={'Workspace for '+project.name} style={{left:x,top:y,width:324}}>
   <div className="menu-heading">Workspace for {project.name}</div>
   {!info&&!error&&<p className="empty-note">Loading choices…</p>}
   {error&&<p className="inline-error" role="status">{error}</p>}

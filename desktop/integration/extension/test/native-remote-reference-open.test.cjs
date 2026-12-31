@@ -1,12 +1,11 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {createProvider}=require('../remote-document-reference.cjs');
-const {browserWindowCommand}=require('../external-open.cjs');
 function fixture(roots=[],record={file_id:'one',host_id:'cluster',path:'/r/report.md',size:3}){
  const calls=[],vscode={FileType:{File:1},FilePermission:{Readonly:1},EventEmitter:class{event=()=>{};dispose(){}},Disposable:class{},FileSystemError:{NoPermissions:message=>Error(message)},Uri:{from:options=>({...options,toString(){return this.scheme+'://'+this.authority+this.path+'?'+this.query}}),file:path=>({scheme:'file',path,toString:()=>path}),parse:url=>({scheme:'http',toString:()=>url})},window:{tabGroups:{all:[{viewColumn:1}],activeTabGroup:{viewColumn:1}}},commands:{executeCommand:async(...args)=>calls.push(args)}};
  const api=async(route,body)=>{calls.push([route,body]);if(route.startsWith('/api/files/roots'))return {roots};return {resource:record};};
  const bytes=async route=>{calls.push([route]);return Buffer.from('one');};
- const scope={fileOpens:require('../file-tab.cjs').serializeFileOpens(),revealFileTab:require('../file-tab.cjs').revealFileTab,preferenceWrites:{settled:Promise.resolve()},utilityDestination:require('../panes.cjs').utilityDestination,vscode,path,URLSearchParams,preferences:{maxAutoPanes:3,openDefault:'tab'},targetColumn:()=>2,base:()=> 'http://127.0.0.1:8750',api,remoteProvider:{readFile:bytes},referenceProvider:createProvider(vscode,api,bytes),context:{globalStorageUri:{fsPath:'/fixture'}},randomUUID:()=> 'copy',fs:{stat:async()=>{throw Object.assign(Error('missing'),{code:'ENOENT'})},mkdir:async()=>{},writeFile:async(...args)=>calls.push(['write',...args])},require:()=>({openExternal:async(...args)=>{calls.push(['external',...args]);return true;}})};
- const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn,fromColumn){'),end=source.indexOf('\n function connect(',start);
+ const scope={workspaceState:{},transcriptWorkspace:async()=>undefined,fileOpens:require('../file-tab.cjs').serializeFileOpens(),revealFileTab:require('../file-tab.cjs').revealFileTab,preferenceWrites:{settled:Promise.resolve()},utilityDestination:require('../panes.cjs').utilityDestination,vscode,path,URLSearchParams,preferences:{maxAutoPanes:3,openDefault:'tab'},targetColumn:()=>2,base:()=> 'http://127.0.0.1:8750',api,remoteProvider:{readFile:bytes},referenceProvider:createProvider(vscode,api,bytes),context:{globalStorageUri:{fsPath:'/fixture'}},randomUUID:()=> 'copy',fs:{stat:async()=>{throw Object.assign(Error('missing'),{code:'ENOENT'})},mkdir:async()=>{},writeFile:async(...args)=>calls.push(['write',...args])},require:()=>({openExternal:async(...args)=>{calls.push(['external',...args]);return true;}})};
+ const source=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),start=source.indexOf(' async function open(resource,destination,explicitColumn,fromColumn,link){'),end=source.indexOf('\n function connect(',start);
  vm.runInNewContext(source.slice(start,end)+'\nthis.open=open;',scope);
  return {scope,calls};
 }
@@ -38,28 +37,25 @@ test('an external PDF keeps its page and requests a separate browser window',asy
  const {scope,calls}=fixture([],{file_id:'pdf',host_id:'mac',path:'/r/report.pdf'});
  scope.fs.stat=async()=>({isFile:()=>true});
  await scope.open({kind:'file',host_id:'mac',path:'/r/report.pdf',page:3,meta:{chat_key:'thread'}},'default-browser-window');
- assert.deepEqual(calls.find(([action])=>action==='external'),['external','/r/report.pdf#page=3',true,true]);
+ assert.deepEqual(calls.find(([action])=>action==='external'),['external','/r/report.pdf#page=3',true]);
 });
 test('a remote document opens its authorized Workbench link in a separate browser window',async()=>{
  const path='/cluster/report.pdf';
  const {scope,calls}=fixture([],{file_id:'pdf',host_id:'cluster',path});
  await scope.open({kind:'file',host_id:'mac',path,page:3,meta:{chat_key:'thread'}},'default-browser-window');
- const [,href,browser,newWindow]=calls.find(([action])=>action==='external');
+ const [,href,browser]=calls.find(([action])=>action==='external');
  const url=new URL(href);
  assert.equal(url.origin+url.pathname,'http://127.0.0.1:8750/workbench');
  assert.deepEqual(JSON.parse(new URLSearchParams(url.hash.slice(1)).get('resource')),
   {kind:'file',host_id:'cluster',path,page:3,file_id:'pdf',meta:{chat_key:'thread'}});
- assert.equal(browser,true);assert.equal(newWindow,true);
+ assert.equal(browser,true);
  assert.equal(calls.some(([action])=>action==='write'||action.startsWith('/api/files/content')),false);
 });
-test('the browser command keeps the URL as one argument and requests a window',()=>{
+test('a browser link opens without -n or --new-window so Chrome adds a tab to its existing window',()=>{
+ const {openArgs}=require('../external-open.cjs');
  const url='file:///tmp/report%20%231.pdf#page=3';
- assert.deepEqual(browserWindowCommand(url,'com.google.Chrome'),['/usr/bin/open',['-n','-b','com.google.Chrome','--args','--new-window',url]]);
- assert.deepEqual(browserWindowCommand(url,'org.mozilla.firefox'),['/usr/bin/open',['-n','-b','org.mozilla.firefox','--args','-new-window',url]]);
- const [command,args]=browserWindowCommand(url,'com.apple.Safari');
- assert.equal(command,'/usr/bin/osascript');
- assert.deepEqual(args.slice(-2),['--',url]);
- assert.throws(()=>browserWindowCommand(url,'com.example.unknown'),/unavailable/);
+ assert.deepEqual(openArgs(url,'com.google.Chrome'),['-g','-b','com.google.Chrome',url]);
+ assert.deepEqual(openArgs('https://example.com/a?x=1'),['-g','https://example.com/a?x=1']);
 });
 test('first-party Workbench file links prefer a covering SC root over transcript evidence',async()=>{
  const path='/workspace/reports/weekly-activity.html';

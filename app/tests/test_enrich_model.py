@@ -56,6 +56,16 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(label_model.models({"models_file": path}), {"claude": "claude-haiku-9", "codex": "gpt-luna-9"})
         self.assertEqual(label_model.models({"models_file": path, "labeling_tier": "small"})["claude"], "claude-haiku-8")
 
+    def test_missing_configured_tier_uses_shared_mechanical_model(self):
+        self.assertEqual(label_model.models(CFG)["codex"], "gpt-current-luna")
+        self.env.resolve_tier.assert_called_once_with("mechanical")
+
+    def test_missing_shared_model_skips_codex(self):
+        self.env.resolve_tier.return_value = ""
+        with patch.dict(label_model.CALLERS, {"codex": lambda *_: self.fail("launched without a model")}):
+            with self.assertRaisesRegex(label_model.Unavailable, "no codex model resolved"):
+                label_model.ask("p", {**CFG, "label_providers": ["codex"]})
+
     def test_codex_command_uses_verified_flags(self):
         seen = {}
         def run(cmd, **kw):

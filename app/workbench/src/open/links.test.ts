@@ -1,0 +1,3 @@
+import {describe,it,expect} from 'vitest';
+import {parseRenderedLink} from './links';
+describe('rendered chat links',()=>{it('recognizes native and relative links without a browser origin',()=>{const key='claude-2b3a2b49-47ac-4a92-b142-170d4c691c81';for(const href of [`library-code://library.library-code/chat/${key}`,`/workbench?chat=${key}`])expect(parseRenderedLink(href,'/tmp','mac',{origin:'null'})).toEqual({kind:'chat',key});});it('keeps cross-origin web links external and rejects empty href',()=>{expect(parseRenderedLink('https://other.example/workbench?chat=claude-abc','/tmp','mac',{origin:'https://local.example'})?.kind).toBe('url');expect(parseRenderedLink('','/tmp')).toBeNull();});});

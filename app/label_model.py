@@ -2,7 +2,8 @@
 label_model.py -- the one place a labelling prompt goes to a model.
 
 Tier: the tier named by config `labeling_tier` (default "fast") in the optional
-tiers file named by config `models_file`, falling back to config models.bulk.
+tiers file named by config `models_file`. Fallbacks are config models.bulk for
+Claude and the shared mechanical tier for Codex.
 Claude is tried first; when it reports a usage limit or a sign-in problem the
 same prompt goes to that tier's Codex model. When every provider is unavailable the circuit
 breaker (data/enrich_backoff.json) pauses all labelling for BACKOFF_S, so a
@@ -41,8 +42,8 @@ def models(cfg):
             tier = json.load(fh)["tiers"][cfg.get("labeling_tier") or "fast"]
     except (OSError, ValueError, KeyError, TypeError):
         tier = {}
-    return {"claude": tier.get("claude") or (cfg.get("models") or {}).get("bulk") or "claude-haiku-4-5",
-            "codex": tier.get("codex") or "gpt-6-luna"}
+    return {"claude": tier.get("claude") or (cfg.get("models") or {}).get("bulk") or "sonnet",
+            "codex": tier.get("codex") or clis.codex_tier_model("mechanical")}
 
 
 def _state():
@@ -117,6 +118,10 @@ def ask(prompt, cfg, timeout=420):
     last = ""
     for provider in wanted:
         if _down(provider):
+            continue
+        if not names[provider]:
+            last = f"no {provider} model resolved for labelling"
+            _trip(provider, last, wanted)
             continue
         try:
             r = CALLERS[provider](prompt, names[provider], timeout, cfg)

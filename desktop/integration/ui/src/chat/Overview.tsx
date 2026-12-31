@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react';
 import {ArrowUpRight,RotateCw} from 'lucide-react';
-import {api} from '../api/client';
+import {api,pollWhileVisible} from '../api/client';
 import {useWorkbench} from '../state/context';
 import type {Resource} from '../state/types';
 import './chat.css';
@@ -9,7 +9,7 @@ function category(run:any){if(['failed','error'].includes(run.status))return 'Fa
 export function AgentOverview(){
  const wb=useWorkbench(),[runs,setRuns]=useState<any[]>(wb.runs||[]),[attention,setAttention]=useState<any[]|null>(null),[filter,setFilter]=useState<string>('All'),[error,setError]=useState(''),[loading,setLoading]=useState(false),[updated,setUpdated]=useState<Date|null>(null);
  async function refresh(signal?:AbortSignal){setLoading(true);try{const results=await Promise.allSettled([api('/api/runs',undefined,signal),api('/api/attention',undefined,signal)]);if(signal?.aborted)return;const [runtime,decisions]=results;if(runtime.status==='fulfilled'){setRuns(runtime.value.runs||[]);setUpdated(new Date());setError('')}else setError(runtime.reason?.message||'Run inventory unavailable');if(decisions.status==='fulfilled')setAttention(decisions.value.items||[]);else setAttention(null)}finally{if(!signal?.aborted)setLoading(false)}}
- useEffect(()=>{const controller=new AbortController();void refresh(controller.signal);const timer=setInterval(()=>void refresh(controller.signal),5000);return()=>{controller.abort();clearInterval(timer)}},[]);
+ useEffect(()=>{const controller=new AbortController();const stop=pollWhileVisible(()=>void refresh(controller.signal),5000);return()=>{controller.abort();stop()}},[]);
  const visible=runs.filter(r=>filter==='All'||(filter==='Waiting'?attention?.some(a=>a.run_id===r.id)||category(r)==='Waiting':category(r)===filter));
  function open(run:any){const key=run.key||run.conversation_key||run.source_key||run.origin_key;const resource:Resource={kind:'chat',...(key?{key}:{runId:run.id}),runId:run.id,title:run.title||run.message_preview||run.message?.slice(0,90)||'Agent run',host_id:run.host_id,cwd:run.cwd,meta:{source:run.provider,execution_host:run.host_id,account_id:run.account_id}};wb.open(resource,'tab')}
  return <section className="agent-overview" aria-label="Agent overview"><header><div><h1>Agent overview</h1><p>Latest {runs.length} {runs.length===1?'run':'runs'} started from Library</p></div><button className="chat-icon" title="Refresh agent overview" aria-label="Refresh agent overview" disabled={loading} onClick={()=>void refresh()}><RotateCw size={16}/></button></header>

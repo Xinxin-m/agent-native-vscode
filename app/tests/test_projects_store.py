@@ -31,7 +31,7 @@ class ConcurrentWriters(unittest.TestCase):
             self.assertEqual([p.wait() for p in procs], [0, 0])
             got = json.loads(Path(data, 'projects.json').read_text())['assignments']
             self.assertEqual(len(got), 40)
-            self.assertEqual(len(list(Path(data, 'project-snapshots').iterdir())), 40)
+            self.assertEqual(len(list(Path(data, 'project-snapshots').iterdir())), projects_store.KEEP_SNAPSHOTS)
 
 
     def test_classify_save_keeps_update_made_during_model_calls(self):

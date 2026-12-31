@@ -1,6 +1,6 @@
 "use strict";
 // Reaches her when no chat is visible. This poller lives in the extension host, so it runs whichever tab is open.
-// Each new item that needs an answer (and each new app item) becomes one native toast whose buttons are the item's options.
+// Desktop toasts are reserved for verified broker approvals.
 // The cross only hides the toast; the item stays open on the Notifications page.
 const {randomUUID}=require('node:crypto');
 const BUTTONS=4;       // the toast shows a few buttons: options, "Type an answer" and "Open" share these
@@ -21,9 +21,9 @@ function buttonsFor(item,canAct){
  return options.length>slots?{options:options.slice(0,Math.max(slots-1,0)),more:true,text}:{options,more:false,text};
 }
 
-function create({vscode,api,canAct=()=>true,every=EVERY,slow=SLOW,claimant='host-'+randomUUID(),setTimer=setTimeout,clearTimer=clearTimeout}){
+function create({vscode,api,openChat,approvalsOnly=true,canAct=()=>true,every=EVERY,slow=SLOW,claimant='host-'+randomUUID(),setTimer=setTimeout,clearTimer=clearTimeout}){
  const handled=new Set();let timer,stopped=false,busy=false,old=false,shownCount,popupSeconds;
- // The bell above the account icon (core globalCompositeBar.ts) shows this context key as its badge: open items (counts.open), so seen never clears it.
+ // Count live broker approvals; reading a notification does not resolve it.
  const badge=n=>{if(n===shownCount)return;shownCount=n;void Promise.resolve(vscode.commands.executeCommand('setContext','library.notificationsOpen',n)).catch(()=>{});};
  async function syncDuration(value){
   if(!Number.isInteger(value)||value<0||value>60||value===popupSeconds)return;
@@ -49,17 +49,19 @@ function create({vscode,api,canAct=()=>true,every=EVERY,slow=SLOW,claimant='host
   const show=item.needs_answer&&item.kind==='approval'?vscode.window.showWarningMessage:vscode.window.showInformationMessage;
   const picked=await show.call(vscode.window,message(item),{},...items);
   if(!picked){try{await act({id:item.id,action:'shown'});}catch{}return;}   // the cross: hidden here, still open in Notifications
-  if(picked===OPEN)return openPage();
+  if(picked===OPEN)return item.kind==='approval'&&item.chat_key&&openChat?openChat(item.chat_key,item.run_id,item.chat_title):openPage();
   if(picked===TYPE)return typed(item);
   if(picked===extra)return more(item,item.options);
   return answer(item,{choice:picked.title});
  }
  async function tick(){
-  const value=await api('/api/notifications',undefined,{fresh:true});
+  let value;
+  try{value=await api('/api/notifications',undefined,{fresh:true});}catch(error){if(shownCount)badge(0);throw error;}
   old=false;
   await syncDuration(value.settings?.duration_seconds);
-  const items=value.items||[],open=new Set(items.filter(i=>i.state==='open').map(i=>i.id));
-  badge(Number(value.counts?.open??items.filter(i=>i.state==='open'&&(i.needs_answer||i.source==='app'||i.kind==='waiting')).length)||0);
+  const approvals=(value.warnings||[]).some(w=>w.startsWith('broker:'))?[]:(value.items||[]).filter(i=>i.id.startsWith('broker:')&&i.kind==='approval'&&i.needs_answer&&i.state==='open'&&i.chat_key&&i.run_id&&i.options?.length);
+  const items=approvalsOnly?approvals:value.items||[],open=new Set(items.filter(i=>i.state==='open').map(i=>i.id));
+  badge(approvals.length);
   for(const id of handled)if(!open.has(id))handled.delete(id);
   const fresh=items.filter(i=>i.state==='open'&&(i.needs_answer||(i.source==='app'&&!i.shown))&&!handled.has(i.id));
   if(!fresh.length)return;

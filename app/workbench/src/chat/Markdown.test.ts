@@ -4,7 +4,7 @@ import {renderMarkdownHtml} from './Markdown';
 describe('chat Markdown dollar delimiters', () => {
   it('keeps a quoted price and a dollar unit label as prose', () => {
     const rendered = renderMarkdownHtml(
-      '- Amounts are written "$5,000", with "Total cost ($)" as the label.',
+      '- Amounts are written "$5,000", with "Placement Volume ($)" as the label.',
     );
     expect(rendered).toContain('$5,000');
     expect(rendered).toContain('($)');

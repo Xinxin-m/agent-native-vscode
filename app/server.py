@@ -19,7 +19,7 @@ Endpoints
   POST /api/send              {key, message, model?, effort?} resume via claude/codex CLI
   POST /api/open              {path} open file in editor
 """
-import gzip, hashlib, json, mimetypes, os, re, shutil, stat, subprocess, sys, threading, time, urllib.parse, urllib.request
+import fcntl, gzip, hashlib, json, mimetypes, os, re, resource, shutil, stat, subprocess, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,9 +29,11 @@ import clis  # noqa: E402  (the CLIs are invisible to a service's minimal PATH)
 from automation import automation_kind, effective_projects
 from enrich import conversation_title, display_title
 import json_cache
+import live_refresh
 import projects_store
 import notices
 import sidebar
+import thread_report
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -54,6 +56,8 @@ SCAN_LOCK = threading.Lock()
 _HISTORY_REFRESH_JOBS = OrderedDict()
 STATE_LOCK = threading.Lock()  # guards _STATE, the cached /api/state bytes
 _STATE = {}
+_DELETED = {}  # chats deleted since this server started -> when; one that comes back into the index stays hidden
+_DELETING = threading.Lock()  # held while such chats are dropped from the index again
 _STATE_HISTORY = OrderedDict()  # Current and four previous chat-row fingerprints.
 _CHAT_CACHE = OrderedDict()
 _CHAT_LOCK = threading.Lock()
@@ -67,6 +71,11 @@ def jload(name, default):
         return json.load(open(FILES[name]))
     except Exception:
         return default
+
+
+def saved_index():
+    """data/index.json as it is now. Its rows are shared with every reader: never edit them."""
+    return json_cache.current(FILES["index"], {})
 
 
 def jsave(name, obj):
@@ -212,93 +221,110 @@ def config_exclusions(cfg):
 
 
 def build_state():
-    """The /api/state payload without its revision."""
-    with LOCK:
-        index = jload("index", {})
-        enrich = jload("enrich", {})
-        flags = jload("flags", default_flags())
-        titles = flags.get("titles") or {}
-        archived = set(flags.get("archived", []))
-        flagged = set(flags.get(FLAGGED, []))
-        cfg = jload("config", {})
-        cfg = cfg if isinstance(cfg, dict) else {}
-        excluded = config_exclusions(cfg)
-        visible_agent_sessions = set(jload("visible_agent_sessions", []))
-        cfg = dict(cfg, excluded_cwds=excluded, sidebar_list=sidebar_list(cfg.get("sidebar_list")))
-        chats = []
-        dirs = {}
-        for k, m in index.items():
-            cwd = m.get("cwd") or "?"
-            dirs[cwd] = dirs.get(cwd, 0) + 1
-            if k not in visible_agent_sessions and any(cwd == e or cwd.startswith(e.rstrip("/") + "/")
-                                                       for e in excluded):
-                continue
-            e = enrich.get(k) or {}
-            chats.append({**{x: m[x] for x in
-                             ("key", "source", "id", "file", "cwd", "title_seed",
-                              "ts_first", "ts_last", "n_user", "n_asst", "n_files",
-                              "first_prompt")},
-                          "files_all": m.get("files_all", [m["file"]]),
-                          # v2 fields written by the indexer (see docs/V2-CONTRACTS.md)
-                          "node": m.get("node", "mac"),
-                          "model_main": m.get("model_main", ""),
-                          "models": m.get("models", {}),
-                          **{field: m[field] for field in ('account_id', 'execution_host', 'host_id', 'conversation_key', 'source_key', 'last_run_id', 'parent_key', 'root_key', 'parent_agent_id', 'parent_session_id', 'agent_id', 'agent_label', 'agent_path', 'is_child', 'lineage_source', 'spawned_children', 'source_locations', 'account_attribution') if field in m},
-                          "usage": m.get("usage", {}),
-                          "title": conversation_title(k, m, index, enrich, titles),
-                          "description": e.get("description", ""),
-                          "keywords": e.get("keywords", []),
-                          "topic_hint": e.get("topic_hint", ""),
-                          "is_ops": e.get("is_ops", False),
-                          "automation": bool(automation_kind(m)),
-                          "automation_kind": automation_kind(m),
-                          "enriched": "title" in e,
-                          "status": m.get("status", "complete"),
-                          "last_role": m.get("last_role", ""),
-                          "last_assistant_ts": m.get("last_assistant_ts", ""),
-                          "transcript_revision": json.dumps(m.get("src_sig", [])),
-                          "attention_required": bool(m.get("attention_required", False)),
-                          "archived": k in archived or bool(automation_kind(m)),
-                          "flagged": k in flagged})
-        project_state = effective_projects(index, jload("projects", default_projects()))
-        from session_lineage import effective_assignments
-        project_state["assignments"] = effective_assignments(index, project_state["assignments"])
-        from projects import display_state
-        from task_management import CURATION, Management
-        if CURATION.is_file() and os.path.realpath(DATA) == os.path.realpath(os.path.join(HERE, 'data')):
-            # Keep the original folder assignments as provenance while exposing only
-            # the workspace's active project identities to Library clients.
-            managed = Management(Path(DATA)/'task-management.json').project({}, project_state)
-            original = {row['id']: row for row in project_state['projects']}
-            ids = {row['id'] for row in managed['managed_projects']}
-            aliases = managed['project_aliases']
-            stored = project_state['assignments']
-            canonical = {key: aliases.get(pid, pid) for key, pid in stored.items() if aliases.get(pid, pid) in ids}
-            project_state = {**project_state, 'projects': [{**original.get(row['id'], {}), **row, 'pinned': True}
-                             for row in managed['managed_projects']], 'assignments': canonical}
-        project_state = display_state(index, project_state, flags, cfg)
-        sidebar.annotate(chats, DATA, project_state["assignments"], jload("views", {}))
-        return {
-            "chats": chats,
-            "projects": project_state,
-            "chat_flags": flags,
-            "views": jload("views", {}),
-            "config": {**cfg, "data_dir": DATA},
-            "dirs": [{"cwd": c, "n": n,
-                      "excluded": any(c == e or c.startswith(e.rstrip("/") + "/")
-                                      for e in excluded)}
-                     for c, n in sorted(dirs.items(), key=lambda x: -x[1])],
-            # Pending means not attempted yet. Failed label attempts are
-            # tracked separately so the UI never implies a worker is
-            # still running after a timeout.
-            "enrich_pending": sum(1 for k in index if k not in enrich),
-            "enrich_failed": sum(1 for k in index
-                                 if "error" in (enrich.get(k) or {})),
-            "compose_options": compose_options(),
-            # what THIS process can execute, which is what matters for
-            # resuming a chat and for a Rescan it launches
-            "cli_paths": {n: clis.cli(n) for n in ("claude", "codex")},
-        }
+    """The /api/state payload without its revision.
+
+    Takes no lock: every input is replaced atomically, and a file that changes
+    during the build also changes the signature, so the next call rebuilds."""
+    index = saved_index()
+    returned = _DELETED.keys() & index.keys()
+    if returned:
+        index = {k: m for k, m in index.items() if k not in returned}
+        if not _DELETING.locked():
+            threading.Thread(target=_delete_again, args=(returned,), daemon=True).start()
+    enrich = json_cache.current(FILES["enrich"], {})
+    flags = jload("flags", default_flags())
+    titles = flags.get("titles") or {}
+    archived = set(flags.get("archived", []))
+    flagged = set(flags.get(FLAGGED, []))
+    cfg = jload("config", {})
+    cfg = cfg if isinstance(cfg, dict) else {}
+    excluded = config_exclusions(cfg)
+    visible_agent_sessions = set(jload("visible_agent_sessions", []))
+    cfg = dict(cfg, excluded_cwds=excluded, sidebar_list=sidebar_list(cfg.get("sidebar_list")))
+    cfg.pop("sidebar_chat_keys", None)  # Ignore the superseded explicit-only preference.
+    chats = []
+    dirs = {}
+    for k, m in index.items():
+        cwd = m.get("cwd") or "?"
+        dirs[cwd] = dirs.get(cwd, 0) + 1
+        explicit = k in visible_agent_sessions
+        if not explicit and any(cwd == e or cwd.startswith(e.rstrip("/") + "/")
+                                                   for e in excluded):
+            continue
+        e = enrich.get(k) or {}
+        automated = automation_kind(m)
+        is_child = any(m.get(field) for field in ("is_child", "parent_key", "parent_agent_id", "parent_session_id"))
+        sidebar_visible = not automated and (explicit or not is_child)
+        model_latest = (m.get("resume") or {}).get("model") or m.get("model_main", "")
+        chats.append({**{x: m[x] for x in
+                         ("key", "source", "id", "file", "cwd", "title_seed",
+                          "ts_first", "ts_last", "n_user", "n_asst", "n_files",
+                          "first_prompt")},
+                      # clients fall back to "file", so the list is sent only when it says more
+                      **({"files_all": m["files_all"]} if m.get("files_all", [m["file"]]) != [m["file"]] else {}),
+                      # v2 fields written by the indexer (see docs/V2-CONTRACTS.md)
+                      "node": m.get("node", "mac"),
+                      "model_main": m.get("model_main", ""),
+                      "model_latest": model_latest,
+                      "sidebar_model_label": sidebar.model_label(m.get("source"), model_latest),
+                      "models": m.get("models", {}),
+                      **{field: m[field] for field in ('account_id', 'execution_host', 'host_id', 'conversation_key', 'source_key', 'last_run_id', 'parent_key', 'root_key', 'parent_agent_id', 'parent_session_id', 'agent_id', 'agent_label', 'agent_path', 'is_child') if field in m},
+                      "title": conversation_title(k, m, index, enrich, titles),
+                      "description": e.get("description", ""),
+                      "keywords": e.get("keywords", []),
+                      "topic_hint": e.get("topic_hint", ""),
+                      "is_ops": e.get("is_ops", False),
+                      "sidebar_visible": sidebar_visible,
+                      "automation": bool(automated),
+                      "automation_kind": automated,
+                      "enriched": "title" in e,
+                      "status": m.get("status", "complete"),
+                      "last_role": m.get("last_role", ""),
+                      "last_assistant_ts": m.get("last_assistant_ts", ""),
+                      # clients only compare it for equality
+                      "transcript_revision": hashlib.blake2b(json.dumps(m.get("src_sig", [])).encode(), digest_size=8).hexdigest(),
+                      "attention_required": bool(m.get("attention_required", False)),
+                      "archived": k in archived or bool(automated),
+                      "flagged": k in flagged})
+    project_state = effective_projects(index, jload("projects", default_projects()))
+    from session_lineage import effective_assignments
+    project_state["assignments"] = effective_assignments(index, project_state["assignments"])
+    from projects import display_state
+    from task_management import CURATION, Management
+    if CURATION.is_file() and os.path.realpath(DATA) == os.path.realpath(os.path.join(HERE, 'data')):
+        # Keep the original folder assignments as provenance while exposing only
+        # the workspace's active project identities to Library clients.
+        managed = Management(Path(DATA)/'task-management.json').project({}, project_state)
+        original = {row['id']: row for row in project_state['projects']}
+        ids = {row['id'] for row in managed['managed_projects']}
+        aliases = managed['project_aliases']
+        stored = project_state['assignments']
+        canonical = {key: aliases.get(pid, pid) for key, pid in stored.items() if aliases.get(pid, pid) in ids}
+        project_state = {**project_state, 'projects': [{**original.get(row['id'], {}), **row, 'pinned': True}
+                         for row in managed['managed_projects']], 'assignments': canonical}
+    project_state = display_state(index, project_state, flags, cfg)
+    sidebar.annotate(chats, DATA, project_state["assignments"], jload("views", {}))
+    return {
+        "chats": chats,
+        "projects": project_state,
+        "chat_flags": flags,
+        "views": jload("views", {}),
+        "config": {**cfg, "data_dir": DATA},
+        "dirs": [{"cwd": c, "n": n,
+                  "excluded": any(c == e or c.startswith(e.rstrip("/") + "/")
+                                  for e in excluded)}
+                 for c, n in sorted(dirs.items(), key=lambda x: -x[1])],
+        # Pending means not attempted yet. Failed label attempts are
+        # tracked separately so the UI never implies a worker is
+        # still running after a timeout.
+        "enrich_pending": sum(1 for k in index if k not in enrich),
+        "enrich_failed": sum(1 for k in index
+                             if "error" in (enrich.get(k) or {})),
+        "compose_options": compose_options(),
+        # what THIS process can execute, which is what matters for
+        # resuming a chat and for a Rescan it launches
+        "cli_paths": {n: clis.cli(n) for n in ("claude", "codex")},
+    }
 
 
 def _state_signature():
@@ -314,6 +340,12 @@ def _state_signature():
     # The Claude list, not its files: .claude.json changes on every session.
     sig.append(tuple(m["id"] for m in claude_models()))
     return tuple(sig)
+
+
+def _only_background_changes(old, new):
+    """True when just the files that indexing rewrites every few seconds differ, not one she edits."""
+    background = {FILES[name] for name in ("index", "enrich", "live")}
+    return [row for row in old if row[0] not in background] == [row for row in new if row[0] not in background]
 
 
 def _serialized_json(payload):
@@ -360,45 +392,69 @@ def chat_body(key):
         return response
 
 
-def _remember_state_rows(state):
-    rows = {row["key"]: hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True).encode()).digest()
-            for row in state["payload"].get("chats", [])}
-    state["rows"] = rows
-    _STATE_HISTORY[state["etag"]] = rows
-    _STATE_HISTORY.move_to_end(state["etag"])
+def _json_object(encoded):
+    return b"{" + b", ".join(json.dumps(key).encode() + b": " + value for key, value in encoded.items()) + b"}"
+
+
+def _state_snapshot(payload):
+    """Encode each changed chat row once; the full body, the row digests, the deltas and the next build reuse those bytes."""
+    known, chats = _STATE.get("chats", {}), {row["key"]: row for row in payload.get("chats", [])}
+    same = {key for key, row in chats.items() if known.get(key) == row}
+    rows = {key: _STATE["rows"][key] if key in same else json.dumps(row, ensure_ascii=False).encode() for key, row in chats.items()}
+    sections = {key: json.dumps(value, ensure_ascii=False).encode() for key, value in payload.items() if key != "chats"}
+    rest = _json_object(sections)
+    body = b"".join((b'{"chats": [', b", ".join(rows.values()), b"]", b", " if sections else b"", rest[1:]))
+    etag = hashlib.sha256(body).hexdigest()[:24]
+    digests = {"rows": {key: _STATE["digests"]["rows"][key] if key in same else hashlib.sha256(row).digest() for key, row in rows.items()},
+               "sections": {key: hashlib.sha256(value).digest() for key, value in sections.items()}}
+    _STATE_HISTORY[etag] = digests
+    _STATE_HISTORY.move_to_end(etag)
     while len(_STATE_HISTORY) > 5:
         _STATE_HISTORY.popitem(last=False)
+    # "revision" stays the last key, as before
+    return {"etag": etag, "body": body[:-1] + b', "revision": "' + etag.encode() + b'"}', "chats": chats, "rows": rows, "sections": sections, "digests": digests}
 
 
-def _state_response(state, since):
+def _state_response(state, since, changed_sections=False):
     previous = _STATE_HISTORY.get(since) if since else None
     if previous is None:
         return state  # Legacy/full shape, also the recovery path for old tokens.
     responses = state.setdefault("deltas", {})
-    if since not in responses:
-        payload = state["payload"]
-        delta = {"delta": True, "since": since, "revision": state["etag"],
-                 "changed": [row for row in payload.get("chats", []) if previous.get(row["key"]) != state["rows"][row["key"]]],
-                 "removed": sorted(set(previous) - set(state["rows"])),
-                 "state": {key: value for key, value in payload.items() if key != "chats"}}
-        responses[since] = _serialized_json(delta)
-    return responses[since]
+    if (since, changed_sections) not in responses:
+        current = state["digests"]
+        head = {"delta": True, "since": since, "revision": state["etag"], "removed": sorted(set(previous["rows"]) - set(current["rows"]))}
+        sections = state["sections"]
+        if changed_sections:  # the project list alone is over 1 MB and rarely changes with a chat
+            head["same"] = [key for key in sections if previous["sections"].get(key) == current["sections"][key]]
+            sections = {key: value for key, value in sections.items() if key not in head["same"]}
+        changed = b", ".join(row for key, row in state["rows"].items() if previous["rows"].get(key) != current["rows"][key])
+        body = b"".join((json.dumps(head, ensure_ascii=False).encode()[:-1], b', "state": ', _json_object(sections), b', "changed": [', changed, b"]}"))
+        responses[since, changed_sections] = {"etag": hashlib.sha256(body).hexdigest()[:24], "body": body}
+    return responses[since, changed_sections]
 
 
-def state_body(since=None):
+def state_body(since=None, changed_sections=False, fresh=False):
     """Serialized /api/state, rebuilt only when one of its input files changed.
 
     The revision is a hash of the content, so a rewrite that changes nothing a
     client sees (same projects, same index) does not make clients refetch."""
     global _STATE
+    arrived = time.monotonic()
+    current = _STATE
+    if not fresh and current and not _STATE_ERROR and current["started"] > max(_DELETED.values(), default=0) and _only_background_changes(current["sig"], _state_signature()):
+        data_revision()  # starts one rebuild; the client sees the new revision when it is ready
+        return _state_response(current, since, changed_sections)
     with STATE_LOCK:
-        sig = _state_signature()  # taken after the wait, so a queued caller reuses a newer build
-        if _STATE.get("sig") != sig:
+        started, sig = time.monotonic(), _state_signature()
+        # A build that started after this caller arrived already holds everything the caller
+        # wrote, so a queue of callers shares it even when the index has changed again since.
+        if _STATE.get("started", 0) < arrived and _STATE.get("sig") != sig:
             if _STATE_ERROR and time.time() - _STATE_ERROR["at"] < STATE_RETRY_S:
                 raise RuntimeError(_STATE_ERROR["message"])  # still failing; do not rebuild yet
             try:
-                payload = build_state()
-                body = json.dumps(payload, ensure_ascii=False).encode()
+                if not _STATE:
+                    _STATE_HISTORY.clear()
+                snapshot = {"sig": sig, "started": started, **_state_snapshot(build_state())}
             except Exception as exc:
                 message = f"{type(exc).__name__}: {exc}"[:300]
                 if _STATE_ERROR.get("message") != message:  # log once per distinct error
@@ -406,15 +462,8 @@ def state_body(since=None):
                 _STATE_ERROR.update(message=message, at=time.time())
                 raise
             _STATE_ERROR.clear()
-            etag = hashlib.sha256(body).hexdigest()[:24]
-            # "revision" stays the last key, as before
-            body = body[:-1] + b', "revision": "' + etag.encode() + b'"}'
-            if not _STATE:
-                _STATE_HISTORY.clear()
-            snapshot = {"sig": sig, "etag": etag, "body": body, "payload": payload}
-            _remember_state_rows(snapshot)
             _STATE = snapshot  # Publish only after every derived field is ready.
-        return _state_response(_STATE, since)
+        return _state_response(_STATE, since, changed_sections)
 
 
 def gzipped_state(state):
@@ -448,7 +497,7 @@ def data_revision():
 
 def _rebuild_quietly():
     try:
-        state_body()
+        state_body(fresh=True)
     except Exception:
         pass  # recorded in _STATE_ERROR and logged by state_body
 
@@ -636,7 +685,7 @@ def resume_chat(meta, message, model="", effort=""):
 def delete_chat(key):
     """Permanently remove a chat: every source transcript copy + cleaned copy + records."""
     with LOCK:
-        index = jload("index", {})
+        index = dict(saved_index())
         meta = index.get(key)
         if not meta:
             return {"ok": False, "error": "unknown chat"}
@@ -649,7 +698,8 @@ def delete_chat(key):
         if os.path.exists(cpath):
             os.remove(cpath)
         index.pop(key, None)
-        jsave("index", index)
+        _DELETED[key] = time.monotonic()  # also when a later step here fails: the transcripts are gone
+        live_refresh.save_index(FILES["index"], index)
         for name in ("enrich", "views"):
             d = jload(name, {})
             if key in d:
@@ -670,7 +720,20 @@ def delete_chat(key):
             changed = True
         if changed:
             jsave("flags", flags)
+        _DELETED[key] = time.monotonic()
         return {"ok": True, "removed": removed}
+
+
+def _delete_again(keys):
+    """Drop chats an index writer put back because it had read the index before the delete."""
+    with _DELETING, open(os.path.join(DATA, "archive-write.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # that writer has finished, and the next one starts from this copy
+        with LOCK:
+            index = saved_index()
+            if keys & index.keys():
+                live_refresh.save_index(FILES["index"], {k: m for k, m in index.items() if k not in keys})
+    for key in keys:
+        Path(CHATS, key + ".json").unlink(missing_ok=True)
 
 
 def open_in_editor(path):
@@ -794,6 +857,18 @@ def calendar_day(date):
                        for item in feed.get("errors", [])]}
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # the default of 5 refuses connections during a short stall
+
+
+# Reads that may wait at once. Each waiting read holds a thread and a socket, and clients
+# retry after 20 s, so without a limit one slow lock fills the server. Event streams stay
+# open by design, /api/revision never waits, and writes are never refused.
+MAX_WAITING_READS = 48
+UNLIMITED_READS = {"/api/run/events", "/api/revision"}
+_READ_SLOTS = threading.BoundedSemaphore(MAX_WAITING_READS)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -886,6 +961,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._trusted_request():
             return
+        if urllib.parse.urlparse(self.path).path in UNLIMITED_READS:
+            return self._get()
+        if not _READ_SLOTS.acquire(blocking=False):
+            thread_report.report(f"{MAX_WAITING_READS} reads waiting")
+            return self._json({"ok": False, "code": "server_busy", "error": "The Library server is busy. Try again in a few seconds."}, 503)
+        try:
+            return self._get()
+        finally:
+            _READ_SLOTS.release()
+
+    def _get(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path == "/" or u.path == "/index.html":
@@ -896,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(u.path[len("/static/"):])
         if u.path == "/api/state":
             try:
-                state = state_body((q.get("since") or [None])[0])
+                state = state_body((q.get("since") or [None])[0], q.get("sections") == ["changed"])
             except Exception:
                 return self._json({"ok": False, "error": "Library state could not be built: " + _STATE_ERROR.get("message", "unknown error")}, 500)
             return self._send_state(state)
@@ -1016,7 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
                     keys = body.get("keys", [])
                     if not isinstance(keys, list) or any(not isinstance(key, str) or not key for key in keys) or len(set(keys)) != len(keys):
                         raise ValueError("keys must be a list of unique conversation IDs")
-                    index = jload("index", {})
+                    index = saved_index()
                     if any(key not in index for key in keys):
                         raise ValueError("conversation not found")
                     pid = re.sub(r"[^a-z0-9]+", "-", body["name"].lower()).strip("-") or "p"
@@ -1046,7 +1132,7 @@ class Handler(BaseHTTPRequestHandler):
                     order = {pid: i for i, pid in enumerate(body["order"])}
                     proj["projects"].sort(key=lambda x: order.get(x["id"], 999))
                 projects_store.save(DATA, proj)
-            return self._json({"ok": True, **({"id": pid} if act == "create" else {}), "projects": effective_projects(jload("index", {}), jload("projects", default_projects()))})
+            return self._json({"ok": True, **({"id": pid} if act == "create" else {}), "projects": effective_projects(saved_index(), jload("projects", default_projects()))})
 
         if p == "/api/assign":
             with LOCK, projects_store.locked(DATA):
@@ -1072,7 +1158,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(key, str) or not isinstance(title, str) or not title.strip() or len(title) > 200 or any(ord(c) < 32 for c in title):
                     return self._json({"ok": False, "error": "Enter a title between 1 and 200 characters"}, 400)
                 with LOCK:
-                    if key not in jload("index", {}):
+                    if key not in saved_index():
                         return self._json({"ok": False, "error": "Conversation not found"}, 404)
                     flags = jload("flags", default_flags())
                     flags["titles"] = dict(flags.get("titles") or {}, **{key: title.strip()})
@@ -1081,7 +1167,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "reset_title":  # drop the manual rename; the generated title shows again
                 key = body.get("key")
                 with LOCK:
-                    index = jload("index", {})
+                    index = saved_index()
                     if not isinstance(key, str) or key not in index:
                         return self._json({"ok": False, "error": "Conversation not found"}, 404)
                     flags = jload("flags", default_flags())
@@ -1122,6 +1208,14 @@ class Handler(BaseHTTPRequestHandler):
                                "results": results})
 
         if p == "/api/config":
+            if "agent_session_parents" in body:
+                links = body["agent_session_parents"]
+                index = saved_index()
+                if not isinstance(links, dict) or any(
+                    not isinstance(parent, str) or child == parent or child not in index or parent not in index
+                    for child, parent in links.items()
+                ):
+                    raise ValueError("agent_session_parents must link distinct indexed chats")
             if "excluded_cwds" in body and (not isinstance(body["excluded_cwds"], list) or
                     any(not isinstance(value, str) or not value.strip() for value in body["excluded_cwds"])):
                 raise ValueError("excluded_cwds must be a list of nonempty paths")
@@ -1130,6 +1224,9 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = cfg if isinstance(cfg, dict) else {}
                 if "excluded_cwds" in body:
                     cfg["excluded_cwds"] = body["excluded_cwds"]
+                cfg.pop("sidebar_chat_keys", None)
+                if "agent_session_parents" in body:
+                    cfg["agent_session_parents"] = {**cfg.get("agent_session_parents", {}), **body["agent_session_parents"]}
                 if body.get("freshness_window") in ("live", "1d", "3d", "7d"):
                     cfg["freshness_window"] = body["freshness_window"]
                 for key in ("auto_approve_tools", "attention_sound"):  # Settings > Agents
@@ -1162,7 +1259,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(open_in_editor(body.get("path", "")))
 
         if p == "/api/send":
-            index = jload("index", {})
+            index = saved_index()
             meta = index.get(body.get("key", ""))
             if not meta:
                 return self._json({"ok": False, "error": "unknown chat"}, 404)
@@ -1197,7 +1294,7 @@ class Handler(BaseHTTPRequestHandler):
 # Each optional module exposes ROUTES {(method, path): handler} and
 # BACKGROUND [(fn, interval_seconds)]. Missing or broken modules are skipped
 # so the core library keeps serving. Contracts: docs/V2-CONTRACTS.md.
-PLUGIN_MODULES = ("live", "accounts", "stream", "usage_history", "remote_sync", "projects", "hosts", "broker", "session_lineage", "commands", "file_service", "preview_server", "search_api", "open_destinations", "conversation_settings", "settings_insights", "session_reference", "host_models", "project_suggestions", "model_updates", "notifications", "sidebar", "task_ledger", "remote_task_observer")
+PLUGIN_MODULES = ("live", "accounts", "stream", "usage_history", "remote_sync", "projects", "hosts", "broker", "session_lineage", "commands", "file_service", "preview_server", "search_api", "open_destinations", "conversation_settings", "settings_insights", "session_reference", "host_models", "project_suggestions", "model_updates", "notifications", "sidebar", "task_ledger", "remote_task_observer", "ui_events")
 PLUGIN_ROUTES = {}
 PLUGIN_BACKGROUND = []
 
@@ -1232,7 +1329,11 @@ def main():
     cfg = cfg if isinstance(cfg, dict) else {}
     port = int(cfg.get("port", 8744))
     # A duplicate launch must fail before any plugin opens the execution store.
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as srv:
+    with Server(("127.0.0.1", port), Handler) as srv:
+        thread_report.install(os.path.join(DATA, "thread-stacks.log"))
+        # launchd allows 256 open files; the server logged "Too many open files" on 2026-12-31
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
         load_plugins()
         run_background()
         light_sync("server-start")

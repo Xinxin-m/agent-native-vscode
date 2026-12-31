@@ -50,7 +50,7 @@ function watch(id:string){if(!id)return()=>{};const old=watchers.get(id);if(old)
   w.reconnect=setTimeout(()=>{w.reconnect=undefined;connect()},retryDelay);
   retryDelay=Math.min(5000,retryDelay*2);
  }};
- const poll=async()=>{if(w.closed||w.busy)return;w.busy=true;try{await refreshRun(id);if(terminal(get(id).run.status)){w.source?.close();w.source=undefined}else if(!w.source&&!w.reconnect)connect()}catch{}finally{w.busy=false;if(!w.closed&&!terminal(get(id).run.status))w.timer=setTimeout(poll,get(id).error?3500:w.source?.readyState===1?15000:1700)}};void poll();return()=>release(id);
+ const poll=async()=>{if(w.closed||w.busy)return;w.busy=true;try{await refreshRun(id);if(terminal(get(id).run.status)){w.source?.close();w.source=undefined}else if(!w.source&&!w.reconnect)connect()}catch{}finally{w.busy=false;const ended=terminal(get(id).run.status),failed=get(id).error;/* a finished run still retries a failed read, or its notice would stay */if(!w.closed&&(!ended||failed))w.timer=setTimeout(poll,failed?(ended?10000:3500):w.source?.readyState===1?15000:1700)}};void poll();return()=>release(id);
 }
 function release(id:string){const w=watchers.get(id);if(!w)return;if(--w.refs<=0){w.closed=true;clearTimeout(w.timer);clearTimeout(w.reconnect);w.source?.close();watchers.delete(id)}}
 export function useRun(id?:string){const subscribe=useCallback((fn:()=>void)=>{const key=id||'',unsubscribe=subscribeRun(key,fn),unwatch=watch(key);return()=>{unsubscribe();unwatch()}},[id]);return useSyncExternalStore(subscribe,()=>get(id||''))}

@@ -40,6 +40,27 @@ class RoutingTests(unittest.TestCase):
                                'windows': [{'kind': '5h', 'percent': pct}, {'kind': '7d_opus', 'percent': 99}]}
                           for aid, pct in [('claude-default', 94), ('claude-alt', 20)]}}
 
+    def test_priority_tier_beats_the_configured_account_while_a_better_tier_has_room(self):
+        d = self.data()
+        d['cache']['claude-default'].update(email='gmail@example.invalid', windows=[{'kind': '5h', 'percent': 40}])
+        d['cache']['claude-alt'].update(email='first@example.invalid')
+        tiers = [['first@example.invalid'], ['gmail@example.invalid']]
+        picked = self.resolve(d, auto={'enabled': True, 'threshold': 90, 'priority': tiers})
+        self.assertEqual((picked['account_id'], picked['reason']), ('claude-alt', 'priority_tier'))
+        d['cache']['claude-alt']['windows'] = [{'kind': '5h', 'percent': 95}]  # first tier used up
+        self.assertEqual(self.resolve(d, auto={'enabled': True, 'threshold': 90, 'priority': tiers})['account_id'], 'claude-default')
+        self.assertEqual(self.resolve(d, account_id='claude-alt', auto={'enabled': True, 'priority': tiers})['account_id'], 'claude-alt')
+
+    def test_free_choice_takes_the_weekly_quota_that_ends_soonest(self):
+        d = self.data()
+        for aid, percent, reset in (('claude-default', 10, 9000), ('claude-alt', 60, 5000)):
+            d['cache'][aid]['windows'] = [{'kind': '7d', 'percent': percent, 'resets_at': reset}]
+        self.assertEqual((self.resolve(d)['account_id'], self.resolve(d)['reason']), ('claude-alt', 'earliest_reset'))
+        self.assertEqual(self.resolve(d, auto={'pools': True})['account_id'], 'claude-default')
+        self.assertEqual(self.resolve(d, session_account_id='claude-default')['account_id'], 'claude-default')
+        d['cache']['claude-alt']['windows'][0]['percent'] = 95
+        self.assertEqual(self.resolve(d)['account_id'], 'claude-default')
+
     def resolve(self, data=None, **kwargs):
         return c.resolve_account(data or self.data(), 'claude', model='sonnet', now=1100, **kwargs)
 

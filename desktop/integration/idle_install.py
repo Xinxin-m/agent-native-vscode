@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
+import urllib.parse
 import urllib.request
 
 import install
@@ -33,10 +33,32 @@ def api(path):
         return json.load(response)
 
 
+def survives_restart(run):
+    """A local run owned by provider_host.py, which a restarted backend reattaches.
+
+    Mirrors the preconditions of broker.Broker._reattach_control; any other
+    non-terminal run would be interrupted by a backend restart.
+    """
+    host = run.get('process_host') or {}
+    folder = JOURNALS / str(run.get('id')) / 'host'
+    if (run.get('host_id', 'mac') not in ('mac', 'local') or run.get('process_transport') == 'ssh'
+            or host.get('dir') != str(folder) or not (folder / 'out.jsonl').is_file()):
+        return False
+    try:
+        if json.loads((folder / 'provider.json').read_text())['pid'] != run.get('process_pid'):
+            return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    from broker import observe_process
+    return observe_process(run)['state'] != 'unknown'
+
+
 def check_runs(rows):
-    if not isinstance(rows, list) or any(row.get('status') not in TERMINAL for row in rows):
-        raise Busy('Library has active or unverified runs.')
+    if not isinstance(rows, list):
+        raise Busy('Run inventory unavailable.')
     for row in rows:
+        if row.get('status') not in TERMINAL and not survives_restart(row):
+            raise Busy(f"Run {row.get('id')} would be interrupted by a backend restart.")
         if row.get('recovery_blocked'):
             if row.get('host_id', 'mac') in ('mac', 'local') and row.get('process_transport') != 'ssh':
                 from broker import observe_process
@@ -45,27 +67,10 @@ def check_runs(rows):
             raise Busy('Waiting for a previously interrupted provider process to exit.')
 
 
-def session_idle(row):
-    if row.get('alive') is False or row.get('live_status') == 'idle':
-        return True
-    # Desktop Codex can retain an app-server after every chat has finished.
-    # Inspect the rollouts actually held by that process, never the most
-    # recent chat in its cwd. Standalone processes of unknown purpose defer.
-    pid = row.get('pid')
-    if not (row.get('tool') == 'codex' and row.get('node') == 'mac' and
-            row.get('process_only') and isinstance(pid, int) and pid > 1 and
-            row.get('activity_note', '').startswith('Shared app service;')):
-        return False
-    files = subprocess.run(['/usr/sbin/lsof', '-nP', '-p', str(pid), '-Fnc'],
-                           timeout=8, text=True, capture_output=True)
-    records = files.stdout.splitlines()
-    if files.returncode or 'ccodex' not in records:
-        return False
-    from sessions_cli import transcript_state
-    rollouts = [Path(line[1:]) for line in records if line.startswith('n/') and
-                '/sessions/' in line and '/rollout-' in line and line.endswith('.jsonl')]
-    return bool(rollouts) and all(path.is_file() and transcript_state('codex', str(path))['state'] in
-               {'complete', 'aborted', 'error'} for path in rollouts)
+def open_runs():
+    runs = [json.loads((folder / 'run.json').read_bytes()) for folder in JOURNALS.iterdir()
+            if (folder / 'run.json').is_file()]
+    return [run for run in runs if run.get('status') not in TERMINAL]
 
 
 def frontmost_bundle_id():
@@ -76,21 +81,24 @@ def frontmost_bundle_id():
 
 
 def require_idle():
+    """Nothing a backend restart or a client swap would interrupt is running.
+
+    Agents outside the Library (Claude Desktop, the Codex apps, terminals) are
+    unaffected by either; the client's own children are checked by install.py.
+    """
     check_runs(api('runs').get('runs'))
-    live = api('live')
-    age = time.time() - (live.get('fetched_at') or 0)
-    if not 0 <= age <= 120 or not any(node.get('name') == 'mac' and node.get('ok') is True
-                                      for node in live.get('nodes', [])):
-        raise Busy('Waiting for a fresh Mac process inventory.')
-    sessions = live.get('sessions')
-    if not isinstance(sessions, list) or any(not session_idle(row) for row in sessions):
-        raise Busy('Waiting for active, waiting, or unattributed agents to stop.')
     # /api/runs on older backends is limited to the newest 100 records.
     if not JOURNALS.is_dir():
         raise Busy('Run inventory unavailable.')
-    for folder in JOURNALS.iterdir():
-        if folder.is_dir():
-            check_runs([json.loads((folder / 'run.json').read_bytes())])
+    runs = open_runs()
+    check_runs(runs)
+    hosts = {(run.get('process_host') or {}).get('pid') for run in runs}
+    server = backend_pid(f'gui/{os.getuid()}/com.chatdashboard.server')
+    # Short polls (ssh to SC, ps) may die with the old backend and are simply rerun; a provider may not.
+    providers = sorted(pid for pid, row in install.processes().items() if row['parent'] == server and pid not in hosts
+                       and Path(row['command']).name in ('claude', 'codex'))
+    if providers:
+        raise Busy(f'Backend child providers {providers} would be interrupted by a backend restart.')
     if frontmost_bundle_id() == 'local.library.code':
         raise Busy('Waiting for Library Code to leave the foreground before updating.')
 
@@ -151,13 +159,18 @@ def refresh_backend(job, path):
     if 'refresh_requested_pid' not in job:
         require_idle()
         job['refresh_requested_pid'] = pid
+        job['open_runs'] = {run['id']: run.get('process_identity') for run in open_runs()}
         save(path, job)
         subprocess.run(['/bin/launchctl', 'kill', 'SIGTERM', service], check=True)
     # KeepAlive starts the replacement. A crash here resumes verification on
     # the next tick without sending another termination signal.
     if backend_pid(service) == job['refresh_requested_pid']:
         raise Busy('Waiting for the updated Library backend to start.')
-    check_runs(api('runs').get('runs'))
+    for rid, identity in job.get('open_runs', {}).items():
+        run = api('run?' + urllib.parse.urlencode({'id': rid, 'after': 10**12}))['run']
+        if run.get('recovery_blocked') or run.get('status') == 'interrupted' or (
+                run.get('status') not in TERMINAL and run.get('process_identity') != identity):
+            raise install.GuardError(f'Hosted run {rid} was not reattached after the backend restart.')
     job['backend_ready'] = True
     save(path, job)
 
@@ -172,15 +185,29 @@ def poll(job, path):
         if job.get('waiting') != reason:
             save(path, dict(job, waiting=reason))
         return
-    if install.bundle_hash(install.APP) != job['previous']:
+    current = install.bundle_hash(install.APP)
+    if current == job['sha256']:
+        reason = 'Release is already in place; the check after its swap did not finish.'
+        save(STATE / 'last-install.json', dict(job, result={'ok': False, 'installed': True, 'error': reason}))
+        raise install.GuardError(reason)
+    if current != job['previous']:
         raise install.GuardError('Daily bundle changed since this release was queued.')
     if job.get('backend') and not job.get('backend_ready'):
         refresh_backend(job, path)
         require_idle()
-    result = install.install(Path(job['candidate']), job['sha256'], job['extension'],
-                             restart=not closed_only, before_replace=check_ready, expected_previous=job['previous'])
+    try:
+        result = install.install(Path(job['candidate']), job['sha256'], job['extension'],
+                                 restart=not closed_only, before_replace=check_ready, expected_previous=job['previous'])
+    except Exception as exc:
+        # A check after the swap (window restore, drafts, runs) can fail with the new bundle already in place.
+        if install.bundle_hash(install.APP) == job['sha256']:
+            save(STATE / 'last-install.json', dict(job, result={'ok': False, 'installed': True, 'error': str(exc)}))
+        raise
     save(STATE / 'last-install.json', dict(job, result=result))
     path.unlink()
+    result['retired'] = install.retire_obsolete()
+    result['receipts'] = install.retire_receipts()
+    save(STATE / 'last-install.json', dict(job, result=result))
 
 
 def main():
@@ -229,7 +256,7 @@ def main():
                 # These guards run before closing the client. Preserve the
                 # queued release until the open client can be replaced safely.
                 reason = str(exc)
-                if reason.startswith(('Dirty native editor', 'Client owns external processes', 'New agent activity')):
+                if reason.startswith(('Dirty native editor', 'Client owns external processes', 'Client has no open window')):
                     save(path, dict(job, waiting=reason))
                 elif (job.get('when_app_closed') and reason.startswith(('Client is running;', 'Client reopened'))) or reason in (
                     'The daily client must use the verified 19342 debugging endpoint for preservation checks',
@@ -240,6 +267,9 @@ def main():
                 else:
                     save(path, dict(job, error=str(exc)))
                     raise
+            except Exception as exc:
+                save(path, dict(job, error=str(exc)))
+                raise
 
 
 if __name__ == '__main__':

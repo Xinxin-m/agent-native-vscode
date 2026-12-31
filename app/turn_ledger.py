@@ -81,6 +81,9 @@ def receipt_rows(records, index, host="mac", include_cancelled=False):
                 session_title=explicit_title,
                 host_id=host, provider=record["provider"], owner=meta.get("agent_label") or record["provider"],
                 turn_id=record.get("turn_id"), run_id=None, updated_at=at, live=False, availability="recorded")
+            for field in ("path", "task_id"):
+                if isinstance(item.get(field), str) and item[field]:
+                    latest[identity][field] = item[field]
             waiting = item.get("waiting_on")
             scheduled = item.get("scheduled_for")
             basis = item.get("schedule_evidence")
@@ -220,8 +223,35 @@ def thread_links():
     return links
 
 
+SESSION_REF = re.compile(r"(claude|codex)-(" + NATIVE_ID.pattern + r")\.json", re.I)
+
+
+def recorded_sessions():
+    """{chat key: [(project, thread id), ...]}, one entry per sessions.tsv row or record Sessions-table link."""
+    root = Path(os.environ.get("LIBRARY_THREAD_REGISTRY", REGISTRY))
+    threads = root / "threads.tsv"
+    sessions = root / "sessions.tsv"
+    recorded = {}
+    for row in _read(sessions, _stamp(sessions)):
+        session, tool, tid = row.get("session"), row.get("tool"), row.get("thread")
+        if session and tid and tool in {"codex", "claude"}:
+            recorded.setdefault(tool + "-" + session, []).append((row.get("project") or "", tid))
+    for row in _read(threads, _stamp(threads)):
+        path = Path(row.get("path") or "")
+        if row.get("id") and path.is_absolute() and path.is_file():
+            for key in _record_sessions(path, _stamp(path)):
+                recorded.setdefault(key, []).append((row.get("project") or "", row["id"]))
+    return recorded
+
+
+@lru_cache(maxsize=256)
+def _record_sessions(path, stamp):
+    section = re.search(r"^## Sessions$(.*?)(?=^## |\Z)", path.read_text(errors="replace"), re.M | re.S)
+    return tuple(sorted({f"{tool.lower()}-{sid.lower()}" for tool, sid in SESSION_REF.findall(section[1])})) if section else ()
+
+
 def registered_threads():
     root = Path(os.environ.get("LIBRARY_THREAD_REGISTRY", REGISTRY))
     path = root / "threads.tsv"
-    return [{k: row.get(k, "") for k in ("id","project","title","status","stage","next_action","touched_at")}
+    return [{k: row.get(k, "") for k in ("id","project","title","status","stage","next_action","touched_at","keywords")}
             for row in _read(path, _stamp(path)) if row.get("id")]

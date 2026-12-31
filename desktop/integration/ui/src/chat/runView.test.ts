@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {runView,runThinking,liveSegments,mergeCodexMessages} from './runView';
+import {runView,runThinking,liveSegments,lastPromptSeq,mergeCodexMessages} from './runView';
 import {submittedMessages} from './sharedRuns';
 import {runOutput} from '../state/runs';
 const e=(seq:number,event:string,data:any)=>({seq,event,data});
@@ -72,17 +72,41 @@ describe('live answer split at each steered prompt',()=>{
  const layout=(events:any[])=>{const submitted=submittedMessages([],[],run,events),answer=runOutput({id:'r',run,events,cursor:0} as any);
   return liveSegments(events,answer,submitted)?.map(p=>'text' in p?'T:'+p.text:'P:'+submitted[p.prompt].text)};
  for(const [shape,steer] of [['old broker (id only)',oldSteer],['new broker (item)',newSteer]] as const){
-  it(`${shape}: before Claude reads it, the steered prompt follows all text so far`,()=>{
-   expect(layout([e(1,'delta',{text:'Before. '}),enqueue,steer,e(4,'delta',{text:'Still before. '})])).toEqual(['P:Audit the table.','T:Before. Still before. ','P:Also check B']);
-  });
-  it(`${shape}: after the receipt, text streamed later goes below it`,()=>{
-   expect(layout([e(1,'delta',{text:'Before. '}),enqueue,steer,e(4,'delta',{text:'Still before. '}),e(5,'steered',{message:'Also check B'}),e(6,'delta',{text:'\n\nAfter.'})])).toEqual(['P:Audit the table.','T:Before. Still before. ','P:Also check B','T:\n\nAfter.']);
+  it(`${shape}: text that arrives after she sends goes below her prompt, before and after Claude reads it`,()=>{
+   const sent=[e(1,'delta',{text:'Before.'}),enqueue,steer,e(4,'delta',{text:'\n\nAfter. '})];
+   const expected=['P:Audit the table.','T:Before.','P:Also check B'];
+   expect(layout(sent)).toEqual([...expected,'T:\n\nAfter. ']);
+   expect(layout([...sent,e(5,'steered',{message:'Also check B'}),e(6,'delta',{text:'Later.'})])).toEqual([...expected,'T:\n\nAfter. Later.']);
   });
  }
- it('two steers in one turn each sit at their own receipt',()=>{
+ it('two steers in one turn each sit where she sent them',()=>{
   const two={id:'q2',text:'And C',state:'queued'};
-  expect(layout([e(1,'delta',{text:'One. '}),enqueue,newSteer,e(4,'steered',{message:'Also check B'}),e(5,'delta',{text:'Two. '}),queue(6,{action:'enqueue',item_id:'q2',state:'queued'},[two]),queue(7,{action:'steer',item_id:'q2',state:'steered'},[]),e(8,'steered',{message:'And C'}),e(9,'delta',{text:'Three.'})]))
-   .toEqual(['P:Audit the table.','T:One. ','P:Also check B','T:Two. ','P:And C','T:Three.']);
+  expect(layout([e(1,'delta',{text:'One. '}),enqueue,newSteer,e(4,'steered',{message:'Also check B'}),e(5,'delta',{text:'\n\nTwo. '}),queue(6,{action:'enqueue',item_id:'q2',state:'queued'},[two]),queue(7,{action:'steer',item_id:'q2',state:'steered'},[]),e(8,'steered',{message:'And C'}),e(9,'delta',{text:'\n\nThree.'})]))
+   .toEqual(['P:Audit the table.','T:One. ','P:Also check B','T:\n\nTwo. ','P:And C','T:\n\nThree.']);
+ });
+ it('a direct message sits where the answer was when she sent it, however late the receipt is',()=>{
+  const at=(second:number)=>`2026-11-23T10:00:${String(second).padStart(2,'0')}Z`;
+  const events=[{...e(1,'delta',{text:'One.'}),ts:at(1)},{...e(4,'delta',{text:'\n\nTwo.'}),ts:at(9)},{...e(5,'steered',{message:'Also check B',request_id:'x',sent_at:at(5)}),ts:at(40)},{...e(6,'delta',{text:'\n\nThree.'}),ts:at(41)}];
+  const expected=['P:Audit the table.','T:One.','P:Also check B','T:\n\nTwo.\n\nThree.'];
+  expect(layout(events)).toEqual(expected);
+  const sent=[{text:'Also check B',runId:'r',operation:'steer',requestId:'x',cursor:1,ts:at(5),sentAt:at(5)}];
+  for(const shown of [events.slice(0,2),events]){
+   const submitted=submittedMessages([],sent,run,shown),answer=runOutput({id:'r',run,events:shown,cursor:0} as any);
+   expect(liveSegments(shown,answer,submitted)?.map(p=>'text' in p?'T':'P:'+submitted[p.prompt].text)).toEqual(['P:Audit the table.','T','P:Also check B','T']);
+  }
+ });
+ it('never splits a paragraph or a code block around her prompt',()=>{
+  const cut=(first:string,second:string)=>liveSegments([e(1,'delta',{text:first}),e(3,'delta',{text:second})],first+second,[{text:'x',operation:'steer',cursor:2}]);
+  expect(cut('One.\n\nThe check fou','nd it.')).toEqual([{text:'One.\n\n'},{prompt:0},{text:'The check found it.'}]);
+  expect(cut('One.\n\n```\na\n\nb','\n```')).toEqual([{text:'One.\n\n'},{prompt:0},{text:'```\na\n\nb\n```'}]);
+ });
+ it('keeps a finished message above her prompt when the next one starts without a blank line',()=>{
+  const stop=e(2,'provider_event',{event:{type:'stream_event',event:{type:'content_block_stop'}}});
+  expect(liveSegments([e(1,'delta',{text:'Done.'}),stop,e(4,'delta',{text:'Next.'})],'Done.Next.',[{text:'x',operation:'steer',cursor:3}])).toEqual([{text:'Done.'},{prompt:0},{text:'Next.'}]);
+ });
+ it('gives the place of her last mid-run prompt, so later progress is shown below it',()=>{
+  expect(lastPromptSeq([e(1,'delta',{text:'a'})],[{text:'go'}])).toBeUndefined();
+  expect(lastPromptSeq([e(1,'delta',{text:'a'})],[{text:'go'},{text:'x',operation:'steer',cursor:4}])).toBe(4);
  });
  it('keeps one block when the streamed text does not add up to the shown answer',()=>{
   expect(liveSegments([e(1,'delta',{text:'Part'}),e(2,'done',{text:'Different final text'})],'Different final text',[{text:'x'}])).toBeNull();
@@ -134,4 +158,32 @@ it('matches individual Codex messages in a combined transcript row once each',()
  expect(merged.map(turn=>turn.text)).toEqual([
   turns[0].text,turns[1].text,'Checking.','second paragraph.'
  ]);
+});
+
+it('removes saved replies from an aggregate that also contains unindexed text',()=>{
+ const turns=[
+  {role:'user',text:'Check the import.'},
+  {role:'assistant',channel:'commentary',text:'Checking the import.\n\nThe indexed progress has extra detail.'},
+  {role:'assistant',channel:'commentary',text:'The import reached the final step.'},
+  {role:'assistant',channel:'final_answer',text:'The import completed.\n\nAll rows were retained.'},
+ ];
+ const output='Checking the import.\n\n    log_preview()\n\nThe import reached the final step.\n\nThe import completed.\n\nAll rows were retained.';
+ expect(runView(turns,[],output).answer).toBe('\n\n    log_preview()');
+});
+
+it('retains an identical reply from a subsequent prompt until that occurrence is indexed',()=>{
+ const start='2026-10-01T10:00:00Z';
+ const turns=[
+  {role:'user',text:'Check the import.',ts:start},
+  {role:'assistant',text:'The import completed.',ts:'2026-10-01T10:00:01Z'},
+  {role:'user',text:'Check again.',ts:'2026-10-01T10:00:02Z'},
+ ];
+ const output='Unindexed progress.\n\nThe import completed.\n\nThe import completed.';
+ expect(runView(turns,[],output,start).answer).toBe('Unindexed progress.\n\nThe import completed.');
+});
+
+it('keeps live text that only quotes a saved answer within a paragraph',()=>{
+ const turns=[{role:'user',text:'Explain.'},{role:'assistant',text:'The import completed.'}];
+ const output='The log says: The import completed. Now checking a second file.';
+ expect(runView(turns,[],output).answer).toBe(output);
 });

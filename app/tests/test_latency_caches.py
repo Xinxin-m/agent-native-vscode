@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # sibling helpers under either runner
 import broker
 import server
+from test_read_caches import wait_for
 
 
 def write(path, value):
@@ -83,6 +85,8 @@ class StateCacheTests(unittest.TestCase):
         self.assertEqual(server.state_body()['etag'], before)
         self.assertEqual(self.builds, 2)
         write(self.files['index'], {'claude-a': chat('claude-a', '2026-11-15T11:00:00Z')})
+        self.assertEqual(server.state_body()['etag'], before)  # an index change never makes a client wait
+        self.assertTrue(wait_for(lambda: server.data_revision() != before))
         self.assertNotEqual(server.state_body()['etag'], before)
 
     def test_http_304_gzip_and_plain_clients(self):
@@ -108,6 +112,7 @@ class StateCacheTests(unittest.TestCase):
         same, empty = get(**{'If-None-Match': plain.getheader('ETag')})
         self.assertEqual((same.status, empty), (304, b''))
         write(self.files['index'], {})
+        self.assertTrue(wait_for(lambda: server.data_revision() != plain.getheader('ETag').strip('"')))
         changed, fresh = get(**{'If-None-Match': plain.getheader('ETag')})
         self.assertEqual(changed.status, 200)
         self.assertEqual(json.loads(fresh)['chats'], [])

@@ -1,2 +1,44 @@
 const assert=require("node:assert/strict");const {pathToFileURL}=require("node:url"),path=require("node:path"),{chromium}=require("../../../../vscode/node_modules/playwright");
-(async()=>{const root=path.resolve(__dirname,"../.."),{createServer}=await import(pathToFileURL(path.join(root,"node_modules/vite/dist/node/index.js")).href);const server=await createServer({root,configFile:path.join(root,"vite.config.ts"),server:{host:"127.0.0.1",port:0},logLevel:"error",plugins:[{name:"fixture",configureServer(s){s.middlewares.use((req,res,next)=>{if(req.url==="/nav-fixture"){res.setHeader("Content-Type","text/html");res.end("<div id=root></div><script type=module>import R from \"/@react-refresh\";R.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true;await import(\"/src/navigation/sidebar-navigation-fixture.tsx\");</script>");return}next()})}}]});await server.listen();const browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:480,height:800}});page.setDefaultTimeout(5000);try{await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/nav-fixture");await page.getByRole("button",{name:"Codex",exact:true}).click();assert.match(await page.locator(".project-open").innerText(),/Project\s*3/);assert.equal(await page.locator(".project-block [data-chat-key]").count(),3);await page.getByRole("button",{name:"Actions for project Project"}).click();await page.getByRole("menuitem",{name:"Pin project"}).click();await page.waitForFunction(()=>window.calls.some(c=>c[1]?.action==="pin"));await page.getByRole("button",{name:"Actions for project Project"}).click();await page.getByRole("menuitem",{name:"Dissolve project…"}).click();await page.waitForFunction(()=>window.calls.some(c=>c[1]?.action==="dissolve"&&c[1]?.preview_revision==="r1"));await page.getByRole("button",{name:"Actions for Chat 0"}).first().click();await page.getByRole("menuitem",{name:"Delete conversation…"}).click();await page.locator("[data-chat-key=c0]").first().waitFor({state:"detached"});await page.evaluate(()=>window.rejectDelete(Error("failed fixture")));await page.locator("[data-chat-key=c0]").first().waitFor();assert.match(await page.evaluate(()=>window.notice),/failed fixture/);await page.getByRole("tab",{name:"Live"}).click();await page.getByText("Chat 0",{exact:true}).first().waitFor();await page.evaluate(()=>window.holdLive=true);await page.getByRole("tab",{name:"Chats"}).click();await page.getByRole("tab",{name:"Live"}).click();await page.getByText("Chat 0",{exact:true}).first().waitFor();console.log("PASS fixture: provider counts/rows, pin, dissolve preview and commit, delete rollback, Live remount");}finally{await browser.close();await server.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{const root=path.resolve(__dirname,"../.."),{createServer}=await import(pathToFileURL(path.join(root,"node_modules/vite/dist/node/index.js")).href);const server=await createServer({root,configFile:path.join(root,"vite.config.ts"),server:{host:"127.0.0.1",port:0},logLevel:"error",plugins:[{name:"fixture",configureServer(s){s.middlewares.use((req,res,next)=>{if(req.url.startsWith("/nav-fixture")){res.setHeader("Content-Type","text/html");res.end("<div id=root></div><script type=module>import R from \"/@react-refresh\";R.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true;await import(\"/src/navigation/sidebar-navigation-fixture.tsx\");</script>");return}next()})}}]});await server.listen();const browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:480,height:800}});page.setDefaultTimeout(5000);try{await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/nav-fixture");await page.getByRole("button",{name:"List options"}).click();await page.getByRole("menuitemradio",{name:"Codex",exact:true}).click();assert.match(await page.locator(".project-row").innerText(),/Project\s*3/);assert.equal(await page.locator(".project-block [data-chat-key]").count(),3);await page.getByRole("button",{name:"Actions for project Project"}).click();await page.getByRole("menuitem",{name:"Unpin project"}).click();await page.waitForFunction(()=>window.calls.some(c=>c[1]?.action==="unpin"));await page.getByRole("button",{name:"Actions for project Project"}).click();await page.getByRole("menuitem",{name:"Dissolve project…"}).click();await page.waitForFunction(()=>window.calls.some(c=>c[1]?.action==="dissolve"&&c[1]?.preview_revision==="r1"));await page.getByRole("button",{name:"Actions for Chat 0"}).first().click();await page.getByRole("menuitem",{name:"Delete conversation…"}).click();await page.locator("[data-chat-key=c0]").first().waitFor({state:"detached"});await page.evaluate(()=>window.rejectDelete(Error("failed fixture")));await page.locator("[data-chat-key=c0]").first().waitFor();assert.match(await page.evaluate(()=>window.notice),/failed fixture/);await page.getByRole("button",{name:"List options"}).click();await page.getByRole("menuitem",{name:"Live sessions"}).click();await page.getByText("Chat 0",{exact:true}).first().waitFor();await page.evaluate(()=>window.holdLive=true);await page.getByRole("button",{name:"Back to chats"}).click();await page.getByRole("button",{name:"List options"}).click();await page.getByRole("menuitem",{name:"Live sessions"}).click();await page.getByText("Chat 0",{exact:true}).first().waitFor();
+await page.evaluate(()=>localStorage.removeItem('workbench-projects'));
+await page.goto(page.url()+'?nested');
+const rootRow=page.locator('[data-project="root"] .project-row'),child=page.locator('[data-project="p"] .project-row');
+await rootRow.waitFor();
+assert.equal(await child.count(),0);
+await rootRow.click();
+await child.click();
+assert.equal(await page.locator('.project-block [data-chat-key]').count(),6);
+await rootRow.click();
+assert.equal(await child.count(),0);
+await page.reload();
+await rootRow.click();
+await child.waitFor();
+assert.equal(await page.locator('.project-block [data-chat-key]').count(),6);
+await rootRow.click();
+const search=page.getByLabel('Search conversations',{exact:true});
+await search.fill('Chat 2');
+assert.equal(await page.locator('[data-chat-key]').count(),1);
+await search.fill('');
+assert.equal(await page.locator('.sidebar-modes,.library-search-scope,.sidebar-footer').count(),0);
+await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+await page.mouse.move(0,0);
+for(const width of [280,390]){
+ if(width===390)await rootRow.click();
+ await page.setViewportSize({width,height:690});
+ assert.equal(await page.locator('aside.sidebar').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+ if(process.env.SIDEBAR_QA_DIR)await page.screenshot({path:process.env.SIDEBAR_QA_DIR+'/'+width+'.png'});
+}
+
+await page.goto(page.url().split('?')[0]+'?bell');
+const title=page.getByRole('button',{name:'Allow this command?',exact:true});
+await title.click();
+assert.deepEqual(await page.evaluate(()=>[window.opened.key,window.opened.runId]),['codex-test','r1']);
+assert.equal(await page.locator('.ncard').count(),1);
+await page.evaluate(()=>{window.offline=true;return window.reloadFeed()});
+await page.getByText('Unable to verify pending approvals.').waitFor();
+assert.equal(await page.locator('.ncard').count(),0);
+await page.evaluate(()=>{window.offline=false;return window.reloadFeed()});
+await page.getByRole('button',{name:'Deny',exact:true}).click();
+await page.getByText('No pending approvals.').waitFor();
+assert.deepEqual(await page.evaluate(()=>window.calls.filter(([,b])=>b?.action==='answer').map(([,b])=>[b.id,b.choice])),[['broker:r1:17','Deny']]);
+console.log("PASS fixture: provider counts/rows, unpin, dissolve preview and commit, delete rollback, Live remount");}finally{await browser.close();await server.close()}})().catch(e=>{console.error(e);process.exitCode=1});

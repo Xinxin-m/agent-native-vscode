@@ -1,0 +1,1 @@
+import{t as e}from"./start-Dz_XLmWj.js";var t=acquireVsCodeApi();e(e=>t.postMessage({type:`ui-events`,events:e}),`project-map`);

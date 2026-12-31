@@ -1,0 +1,20 @@
+.library-select-tabs { display: flex; flex-direction: column; width: min(380px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 90px)); padding: 6px; background: var(--vscode-menu-background); color: var(--vscode-menu-foreground); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent)); border-radius: 8px; box-shadow: 0 6px 22px var(--vscode-widget-shadow); font-size: 13px; -webkit-app-region: no-drag; }
+.library-select-heading { padding: 4px 8px 6px; font-weight: 600; }
+.library-select-filter { margin: 0 2px 4px; padding: 5px 8px; border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit; }
+.library-select-list { flex: 1; min-height: 60px; overflow-y: auto; overscroll-behavior: contain; }
+.library-select-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px; border-radius: 4px; cursor: pointer; user-select: none; }
+.library-select-row:hover, .library-select-row:focus-visible { background: var(--vscode-list-hoverBackground); }
+.library-select-row:focus-visible, .library-select-filter:focus-visible, .library-select-footer button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.library-select-all { flex: none; border-bottom: 1px solid var(--vscode-menu-separatorBackground); border-radius: 4px 4px 0 0; margin-bottom: 4px; }
+.library-select-box { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--vscode-checkbox-border, var(--vscode-descriptionForeground)); border-radius: 3px; background: var(--vscode-checkbox-background); }
+.library-select-box.codicon::before { font-size: 12px; }
+.library-select-label { flex: 1; min-width: 0; }
+.library-select-label .monaco-icon-label { line-height: 22px; }
+.library-select-note { flex: none; color: var(--vscode-descriptionForeground); font-size: 11px; }
+.library-select-empty { padding: 8px; color: var(--vscode-descriptionForeground); }
+.library-select-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 8px 2px 2px; margin-top: 4px; border-top: 1px solid var(--vscode-menu-separatorBackground); }
+.library-select-footer button { flex: 1 1 auto; min-height: 28px; padding: 0 10px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
+.library-select-keep { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.library-select-close { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.library-select-footer button:disabled { opacity: .45; cursor: default; }
+.library-select-hint { padding: 4px 8px 0; color: var(--vscode-descriptionForeground); font-size: 11px; }

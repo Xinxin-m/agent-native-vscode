@@ -22,6 +22,8 @@ export function accountLabel(account:any,accounts:any[]=[]){
 export function executionDefaults(state:any,defaults:any){
  const changes:any={...(defaults.nativeAccount?{nativeAccount:defaults.nativeAccount}:{}),...(defaults.selectedAccount?{selectedAccount:defaults.selectedAccount}:{})};
  for(const key of ['provider','model','effort','account','host_id','cwd'])if(defaults[key]!==undefined&&!state.executionOverrides?.[key])changes[key]=defaults[key];
+ // An account id names a login of one provider; a chat of another provider cannot lend it.
+ if(defaults.provider&&(changes.provider||state.provider)!==defaults.provider)delete changes.account;
  return changes;
 }
 
@@ -35,3 +37,4 @@ export function restoreNativeSelections(state:any,defaults:any,metadata:any={}){
 }
 export const nativeOwner=(state:any,meta:any)=>state.nativeAccount||nativeAccount(meta);
 export const needsHandoff=(state:any,key:string|undefined,provider:string,meta:any)=>{const host=meta.execution_host||meta.host_id||String(meta.node||'mac').split('+')[0];return Boolean(key&&((meta.is_child&&meta.native_resumable!==true)||state.provider!==provider||(state.account&&nativeOwner(state,meta)&&state.account!==nativeOwner(state,meta))||(meta.cwd&&state.cwd!==meta.cwd)||(state.host_id&&state.host_id!==host)))};
+export const needsRelocation=(state:any,key:string|undefined,meta:any)=>{const host=meta.execution_host||meta.host_id||String(meta.node||'mac').split('+')[0];return Boolean(key&&((meta.is_child&&meta.native_resumable!==true)||(meta.cwd&&state.cwd!==meta.cwd)||(state.host_id&&state.host_id!==host)))};

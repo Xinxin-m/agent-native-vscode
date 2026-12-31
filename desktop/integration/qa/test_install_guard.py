@@ -167,6 +167,13 @@ class InstallerGuardTests(unittest.TestCase):
   after={'windows':[window('a','b','c')],'views':[{'kind':'chat'}],'activeRuns':[]}
   with patch.object(installer,'snapshot',return_value=after),patch.object(installer.time,'sleep'):
    self.assertEqual(installer.wait_restored(Path('/fixture'),before,attempts=2),after)
+ def test_group_hints_in_tab_labels_do_not_change_window_identity(self):
+  before={'windows':[window('Example, Editor Group 1','Notes, Editor Group 2','Draft, Editor Group 1',groups=2)]}
+  restored={'windows':[window('Example','Notes','Draft',groups=2)]}
+  reordered={'windows':[window('Draft','Notes','Example',groups=2)]}
+  self.assertEqual(installer.lost_windows(before,restored),[])
+  self.assertEqual(len(installer.lost_windows(before,reordered)),1)
+
  def test_restore_waits_for_windows_using_unique_snapshots(self):
   before={'windows':[window('one')],'views':[{'kind':'chat'}],'activeRuns':[]}
   incomplete={'windows':[],'views':[],'activeRuns':[]}
@@ -178,7 +185,7 @@ class InstallerGuardTests(unittest.TestCase):
   with patch.object(installer,'snapshot',return_value={'windows':[],'views':[],'activeRuns':[]}),patch.object(installer.time,'sleep'):
    with self.assertRaisesRegex(installer.GuardError,'pending'):installer.wait_restored(Path('/fixture'),before,attempts=2)
  def test_restore_checks_every_window_not_the_first(self):
-  # 2026-12-13: the inventory window (14 tabs) came back as empty windows plus analysis.md.
+  # 2026-12-13: her example-project window (14 tabs) came back as empty windows plus analysis.md.
   notes,inventory=window('notes.md'),window('a.py','b.py',groups=2)
   before={'windows':[notes,inventory],'views':[],'activeRuns':[]}
   lost={'windows':[notes,window(),window()],'views':[],'activeRuns':[]}
@@ -192,11 +199,11 @@ class InstallerGuardTests(unittest.TestCase):
 
  def test_a_window_is_back_only_on_its_own_workspace(self):
   # A folder window with no tabs that returns untitled, or a README.md window on another folder, is not restored.
-  before={'windows':[window(workspace='inventory'),window('README.md',workspace='paper')],'views':[],'activeRuns':[]}
+  before={'windows':[window(workspace='example-project'),window('README.md',workspace='paper')],'views':[],'activeRuns':[]}
   after={'windows':[window(),window('README.md',workspace='chat-dashboard')],'views':[],'activeRuns':[]}
   with patch.object(installer,'snapshot',return_value=after),patch.object(installer.time,'sleep'):
    with self.assertRaisesRegex(installer.GuardError,'pending: 2 window\\(s\\) with 1 tabs not back'):installer.wait_restored(Path('/fixture'),before,attempts=2)
-  same={'windows':[window('README.md',workspace='paper'),window(workspace='inventory')],'views':[],'activeRuns':[]}
+  same={'windows':[window('README.md',workspace='paper'),window(workspace='example-project')],'views':[],'activeRuns':[]}
   with patch.object(installer,'snapshot',return_value=same),patch.object(installer.time,'sleep'):
    self.assertEqual(installer.wait_restored(Path('/fixture'),before,attempts=2),same)
 

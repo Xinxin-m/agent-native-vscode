@@ -2,7 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ArrowUpRight,Check,ChevronRight,Circle,CircleAlert,CircleDot,Folder,GitBranch,MessageSquare,UserRound,X,Clock3,MoreHorizontal,Plus,RotateCcw,Archive} from 'lucide-react';
 import type {IndexedTask,RegisteredThread} from '../chat/taskIndex';
 
-export type CenterView='board'|'canvas'|'tree'|'daily'|'calendar'|'ledger';
+export type CenterView='board'|'canvas'|'tree'|'daily'|'calendar'|'ledger'|'harness';
 export type OwnerRow={id:string;key?:string;title:string;owner?:string;host?:string;status:string;runId?:string};
 export type ThreadRow={title:string;host?:string;tasks:IndexedTask[];owners:OwnerRow[];registry?:RegisteredThread;decisions?:CenterCard[]};
 export type CenterProject={id:string;name:string;threads:Map<string,ThreadRow>};
@@ -21,7 +21,7 @@ function readSaved(localKey:string,nativeKey:string,mapProject?:string):Saved{
  const win=window as any;
  let saved=win.__LIBRARY_BOOT__?.storage?.[nativeKey];
  try{saved||=JSON.parse(localStorage.getItem(localKey)||'null');}catch{}
- const current=saved&&['board','canvas','tree','daily','calendar','ledger'].includes(saved.view)?{...defaults,...saved}:defaults;
+ const current=saved&&['board','canvas','tree','daily','calendar','ledger','harness'].includes(saved.view)?{...defaults,...saved}:defaults;
  return mapProject?{...current,view:current.view==='tree'?'tree':'canvas',scope:mapProject}:current;
 }
 function keep<T>(items:Record<string,T>,key:string,value:T){
@@ -36,6 +36,7 @@ export function useCenterSettings(ready:boolean,mapProject?:string):CenterSettin
  const saved=useRef(state);
  const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const pendingRestore=useRef(false);
+ useEffect(()=>{window.dispatchEvent(new CustomEvent('library-usage',{detail:{type:'view',surface:mapProject?'project-canvas':'command-center',control:state.view}}));},[state.view,mapProject]);
  const navigationKey=JSON.stringify([state.view,state.scope]);
  const flush=()=>{
   clearTimeout(timer.current);
@@ -82,7 +83,7 @@ export function useCenterSettings(ready:boolean,mapProject?:string):CenterSettin
 }
 
 const states={
- board:'Board',canvas:'Canvas',tree:'Tree',daily:'Daily',calendar:'Calendar',ledger:'History',
+ board:'Board',canvas:'Canvas',tree:'Tree',daily:'Daily',calendar:'Calendar',ledger:'History',harness:'Harness map',
 } as const;
 export function CenterControls({settings,projects,onCreate,pinned}:{settings:CenterSettings;projects:CenterProject[];onCreate?:()=>void;pinned?:boolean}){
  const {view,scope}=settings.state;
@@ -90,7 +91,7 @@ export function CenterControls({settings,projects,onCreate,pinned}:{settings:Cen
   <div role="group" aria-label="Command center view" className="cc-view-picker">
    {Object.entries(states).filter(([id])=>!pinned||id==='canvas'||id==='tree').map(([id,label])=><button type="button" key={id} aria-pressed={view===id} onClick={()=>settings.setView(id as CenterView)}>{label}</button>)}
   </div>
-  <div className="cc-toolbar-actions">{!pinned&&projects.length>0&&<label className="cc-scope"><span>Project</span>
+  <div className="cc-toolbar-actions">{!pinned&&view!=='harness'&&projects.length>0&&<label className="cc-scope"><span>Project</span>
    <select aria-label="Project scope" value={projects.some(p=>p.id===scope)?scope:'*'} onChange={event=>settings.setScope(event.target.value)}>
     <option value="*">All projects</option>
     {projects.map(project=><option key={project.id} value={project.id}>{project.name}</option>)}
@@ -137,7 +138,7 @@ export function CardList({rows,limitKey,settings,initial=8}:{rows:CenterCard[];l
 
 export type ThreadLane='doing'|'waiting'|'blocked';
 export type ThreadChange='rename'|'move'|'merge'|'cancel'|'archive';
-export type CanvasThread={id:string;title:string;locality:string;cards:CenterCard[];note?:string;parentId?:string;section?:string;edit?:(mode:ThreadChange)=>void};
+export type CanvasThread={id:string;updatedAt?:number;title:string;locality:string;cards:CenterCard[];note?:string;parentId?:string;section?:string;collapsed?:boolean;edit?:(mode:ThreadChange)=>void};
 export type BoardThread=CanvasThread&{context?:string;lane:ThreadLane;state:string;live?:boolean;scheduled?:boolean;request?:CenterCard};
 
 export function ThreadMenu({title,edit}:{title:string;edit?:CanvasThread['edit']}){
@@ -172,7 +173,7 @@ export function CenterBoard({threads,settings}:{threads:BoardThread[];settings:C
       <div className="cc-board-thread-head">
        <button type="button" className="cc-thread-toggle" aria-expanded={show} disabled={!visibleCards.length&&!thread.note} onClick={()=>settings.toggle(stateKey,!show)}>
         <Icon size={15} className="cc-thread-state" aria-hidden="true"/>
-        <span><strong>{thread.title}</strong><small>{[thread.context,thread.state,thread.locality].filter(Boolean).join(' · ')}</small></span>
+        <span><strong>{thread.title}</strong><small>{[thread.collapsed&&`${thread.cards.length} requests`,thread.context,thread.state,thread.locality].filter(Boolean).join(' · ')}</small></span>
         {(visibleCards.length>0||thread.note)&&<ChevronRight size={13} aria-hidden="true"/>}
        </button>
        {thread.request?.action&&<button type="button" className="cc-mini" title="Open decision chat" aria-label={'Open decision chat for '+thread.title} onClick={thread.request.action}><ArrowUpRight size={14}/></button>}

@@ -46,3 +46,9 @@ test('redesign routes: reads are GET only, writes are POST only, near misses are
  for(const bad of ['/api/notifications/other','/api/live/stop_all','/api/accounts/pickers','/api/seen/x','/api/placements/x'])assert.throws(()=>bridge.route(bad,'POST'),bad);
  assert.throws(()=>bridge.route('/api/notifications/act'));
 });
+
+test('an open cluster chat may ask for its mirror to refresh',()=>{
+ for(const route of ['/api/remote_sync/activity','/api/remote_sync/run'])assert.equal(bridge.route(route,'POST'),route);
+ assert.equal(bridge.route('/api/remote_sync'),'/api/remote_sync');
+ assert.throws(()=>bridge.route('/api/remote_sync/other','POST'));
+});

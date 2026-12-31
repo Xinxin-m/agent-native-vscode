@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Archive,ArrowUpRight,Check,Clock3,RotateCcw,X} from 'lucide-react';
+import {Archive,ArrowUpRight,Check,Clock3,Moon,RotateCcw,X} from 'lucide-react';
 import type {IndexedTask,RegisteredThread,TaskIndex} from '../chat/taskIndex';
 import './command-center-history.css';
 
@@ -16,6 +16,7 @@ export function historyRows(index:TaskIndex,projects:Map<string,string>,inScope:
  const seen=new Set<string>();
  for(const task of [...index.tasks,...index.dropped_tasks||[]]){
   if(!inScope(task.project_id)||seen.has(task.id))continue;seen.add(task.id);
+  if(task.session_stale&&!taskIsTerminal(task))continue;
   const at=stamp(task.triaged_at,task.closed_at,task.updated_at);
   const group:Group|undefined=task.triage==='dropped'?'dropped':task.status==='done'||task.triage==='completed'?'completed':task.status==='cancelled'?'cancelled':undefined;
   if(!group&&!taskIsTerminal(task)&&taskIsCurrent(task,now))continue;
@@ -38,13 +39,26 @@ export function historyRows(index:TaskIndex,projects:Map<string,string>,inScope:
  return rows.sort((a,b)=>(b.at||0)-(a.at||0)||a.title.localeCompare(b.title));
 }
 
+// Sessions idle three days with open rows: listed once here instead of row by row.
+export type StaleRow={key:string;title:string;project?:string;at?:number;count:number};
+export function staleSessionRows(index:TaskIndex,projects:Map<string,string>,inScope:(id:string|undefined)=>boolean):StaleRow[]{
+ return (index.stale_sessions||[]).filter(entry=>inScope(entry.project_id)).map(entry=>({key:entry.session_key,title:entry.session_title||'Untitled session',
+  project:projects.get(entry.project_id||'')||entry.project_label,at:stamp(entry.idle_since),count:entry.task_ids.length}));
+}
+
 const shortDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'});
-export function CommandCenterHistory({rows,open,revive,busy}:{rows:HistoryRow[];open:(key:string,title:string)=>void;revive?:(row:HistoryRow)=>void;busy:boolean}){
+export function CommandCenterHistory({rows,stale=[],open,revive,closeStale,busy}:{rows:HistoryRow[];stale?:StaleRow[];open:(key:string,title:string)=>void;revive?:(row:HistoryRow)=>void;closeStale?:()=>void;busy:boolean}){
  const [shown,setShown]=useState<Partial<Record<Group,number>>>({});
  return <section className="cc-history" aria-label="History">
   <div className="cc-history-heading"><h2>History</h2><span>Completed and older work</span></div>
-  {!rows.length&&<p>No history yet.</p>}
-  <div className="cc-history-groups">{[...Object.entries(groups),['older',{name:'Older or inactive',icon:Clock3}] as const].map(([id,{name,icon:Icon}])=>{
+  {!rows.length&&!stale.length&&<p>No history yet.</p>}
+  <div className="cc-history-groups">{stale.length>0&&<section className="cc-history-group" data-history="stale" aria-label="Stale sessions">
+   <h3><Moon size={14} aria-hidden="true"/>Stale sessions<span>{stale.length}</span>{closeStale&&<button type="button" className="cc-history-close-stale" disabled={busy} onClick={closeStale}>Close all stale</button>}</h3>
+   <ul>{stale.map(row=><li className="cc-history-row" key={row.key}>
+    <div className="cc-history-top"><button type="button" className="cc-history-open" onClick={()=>open(row.key,row.title)}><strong>{row.title}</strong><ArrowUpRight size={13} aria-hidden="true"/></button></div>
+    <small>{[row.project,row.at?'Idle since '+shortDate.format(row.at):undefined,row.count+(row.count===1?' open task':' open tasks')].filter(Boolean).join(' · ')}</small>
+   </li>)}</ul>
+  </section>}{[...Object.entries(groups),['older',{name:'Older or inactive',icon:Clock3}] as const].map(([id,{name,icon:Icon}])=>{
    const items=rows.filter(row=>row.group===id);
    if(!items.length)return null;
    const limit=shown[id as Group]||8;

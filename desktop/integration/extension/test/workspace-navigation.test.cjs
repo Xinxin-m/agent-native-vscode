@@ -1,12 +1,12 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {showInitialChats,revealWorkspaceFolder,createWorkspaceChoice,canBrowseFilesHost}=require('../workspace-navigation.cjs');
+const {showInitialChats,revealWorkspaceFolder,transcriptWorkspace,createWorkspaceChoice,canBrowseFilesHost}=require('../workspace-navigation.cjs');
 
 function harness(folders=[],tabs=[],workspaceFile){
  const calls=[],values=new Map();
  const state={get:(key,fallback)=>values.get(key)??fallback,update:async(key,value)=>{values.set(key,value)}};
- const vscode={workspace:{workspaceFolders:folders,workspaceFile,updateWorkspaceFolders:(index,remove,folder)=>{calls.push(['add',index,remove,folder]);return true}},
+ const vscode={Uri:{from:({scheme,authority,path})=>new URL(scheme+'://'+authority+path),file:path=>new URL('file://'+path)},workspace:{workspaceFolders:folders,workspaceFile,updateWorkspaceFolders:(index,remove,folder)=>{calls.push(['add',index,remove,folder]);return true}},
   window:{tabGroups:{all:[{tabs}]}},commands:{executeCommand:async(...args)=>{calls.push(args)}}};
  return {vscode,state,calls,values};
 }
@@ -54,4 +54,39 @@ test('the old implicit added-workspaces default becomes All chats once; later ch
  assert.equal(choice.get(),'entire');
  await choice.set('added');
  assert.equal(createWorkspaceChoice(h.state,()=>{}).get(),'added');
+});
+
+test('a transcript directory uses its existing workspace without changing or replacing editor tabs',async()=>{
+ const h=harness([],['draft','file','chat']);
+ const root={id:'work',host_id:'sc',path:'/remote/work',label:'work',access:'read'};
+ const api=async route=>{assert.equal(route,'/api/files/roots?host_id=sc');return {roots:[root]};};
+ const selected=await transcriptWorkspace(h.vscode,api,h.state,{host_id:'sc',path:root.path,meta:{chat_key:'claude-test'}});
+ assert.equal(selected,root);
+ assert.deepEqual(h.calls,[['workbench.view.explorer'],['_library.revealFolder','library-file://work/','work']]);
+ assert.deepEqual(h.vscode.window.tabGroups.all[0].tabs,['draft','file','chat']);
+});
+
+test('a clicked remote folder outside an open root registers read-only, and regular files retain their file opener',async()=>{
+ const h=harness(),root={id:'work',host_id:'sc',path:'/remote/work',label:'work',access:'read'};
+ const api=async (route,body)=>{
+  if(route.includes('?'))return {roots:[]};
+  assert.equal(body.access,'read');
+  if(body.path===root.path)return {root};
+  throw Object.assign(Error('Workspace directory does not exist'),{status:404});
+ };
+ const resource={host_id:'sc',path:root.path,meta:{chat_key:'claude-test'}};
+ assert.equal(await transcriptWorkspace(h.vscode,api,h.state,resource),root);
+ assert.equal(await transcriptWorkspace(h.vscode,api,h.state,{...resource,path:root.path+'/readme.md'}),undefined);
+ assert.equal(await transcriptWorkspace(h.vscode,api,h.state,{...resource,line:12}),undefined);
+});
+
+test('local session folder selects Explorer and a notebook keeps its file opener',async()=>{
+ const h=harness([],['chat']);
+ const root={id:'report',host_id:'mac',path:__dirname,label:'report'};
+ const api=async()=>({roots:[root]});
+ const resource={host_id:'mac',path:__dirname,meta:{sessionFolder:true}};
+ assert.equal(await transcriptWorkspace(h.vscode,api,h.state,resource),root);
+ assert.deepEqual(h.calls,[['workbench.view.explorer'],['_library.revealFolder',h.vscode.Uri.file(__dirname).toString(),'report']]);
+ assert.equal(await transcriptWorkspace(h.vscode,api,h.state,{path:__filename,meta:{chat_key:'codex-example'}}),undefined);
+ assert.equal(h.values.has('library.pendingWorkspace'),false);
 });

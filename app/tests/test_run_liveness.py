@@ -21,7 +21,7 @@ class RunLivenessTests(unittest.TestCase):
 
     def test_port_collision_starts_no_background_work(self):
         with patch.object(server, 'jload', return_value={}), \
-                patch.object(server, 'ThreadingHTTPServer', side_effect=OSError('address in use')), \
+                patch.object(server, 'Server', side_effect=OSError('address in use')), \
                 patch.object(server, 'load_plugins'), patch.object(server, 'run_background') as background, \
                 patch.object(server, 'light_sync') as sync:
             with self.assertRaisesRegex(OSError, 'address in use'):

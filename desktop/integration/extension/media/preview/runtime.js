@@ -77,6 +77,13 @@
   if (!event.relatedTarget && paragraph) { paragraph = null; reportReview(); }
  });
  addEventListener('scroll', () => { paragraph = null; reportReview(); }, true);
+ // App shortcuts pressed in the report: name them to the host, which runs them (extension/shortcuts.cjs).
+ document.addEventListener('keydown', event => {
+  const name = (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
+  if (!reviewOrigin || !event.isTrusted || event.repeat || event.altKey || !(event.metaKey || event.ctrlKey && !/Mac/.test(navigator.platform)) || !['b','l','t','n','j','w','p','shift+p'].includes(name)) return;
+  event.preventDefault();
+  parent.postMessage({type: 'library-preview-shortcut', name}, reviewOrigin);
+ }, true);
  document.addEventListener('keydown', event => {
   if (!reviewOrigin || event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey || event.metaKey || event.target.closest?.('input,textarea,select')) return;
   const selected = document.getSelection();

@@ -74,21 +74,22 @@ export async function api<T = any>(path: string, body?: any, signal?: AbortSigna
 let stateCache:{etag:string;path:string;value:any}|undefined;
 // Unchanged rows and sections stay the same objects: a copy that an old render still holds then shares them.
 export function mergeStateDelta(previous:any,value:any){
-  if(value?.delta&&(!previous||value.since!==previous.revision||!Array.isArray(value.changed)||!Array.isArray(value.removed)||!value.state))throw Error('Invalid Library delta revision');
+  if(value?.delta&&(!previous||value.since!==previous.revision||!Array.isArray(value.changed)||!Array.isArray(value.removed)||!value.state||value.same?.some((key:string)=>!(key in previous))))throw Error('Invalid Library delta revision');
   if(!previous)return value;
   const old=new Map<string,any>((previous.chats||[]).map((row:any)=>[row.key,row]));
   let chats;
   if(value.delta){const rows=new Map(old);for(const key of value.removed)rows.delete(key);for(const row of value.changed)rows.set(row.key,reuseSnapshot(old.get(row.key),row));chats=[...rows.values()];}
   else chats=(value.chats||[]).map((row:any)=>reuseSnapshot(old.get(row.key),row));
-  const sections=value.delta?value.state:value;
+  // A server that knows sections=changed names the sections it left out; an older one sends them all.
+  const sections=value.delta?{...Object.fromEntries((value.same||[]).map((key:string)=>[key,previous[key]])),...value.state}:value;
   return {...Object.fromEntries(Object.entries(sections).filter(([key])=>key!=='chats').map(([key,section])=>[key,reuseSnapshot(previous[key],section)])),revision:value.revision,chats};
 }
 // One request at a time: two overlapping deltas from the same revision made the second fail and reload in full.
 let stateRequest:Promise<any>|undefined;
 export function getState():Promise<any>{return stateRequest??=loadState().finally(()=>{stateRequest=undefined})}
 async function loadState(forceFull=false): Promise<any> {
-  const path='/api/state'+(!forceFull&&stateCache?.value?.revision?'?since='+encodeURIComponent(stateCache.value.revision):'');
-  const response = await fetch(path, {cache:'no-store', headers: stateCache?.path===path&&stateCache.etag ? {'If-None-Match': stateCache.etag} : {}});
+  const path='/api/state'+(!forceFull&&stateCache?.value?.revision?'?sections=changed&since='+encodeURIComponent(stateCache.value.revision):'');
+  const response = await fetch(path, {cache:'no-store', signal:AbortSignal.timeout(45000), headers: stateCache?.path===path&&stateCache.etag ? {'If-None-Match': stateCache.etag} : {}});
   if (response.status === 304 && stateCache) return stateCache.value;
   const data = await response.json().catch(() => ({error:`HTTP ${response.status}`}));
   if (!response.ok || data.ok === false || data.error) throw new ApiError(data.error || `HTTP ${response.status}`,response.status,data.code,data);

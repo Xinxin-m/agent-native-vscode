@@ -1,4 +1,4 @@
-"""One status mark per chat (user request 2026-11-23): failed > waiting > working > new; latest event wins."""
+"""One status mark per chat (user request 2026-11-23): failed > waiting > stalled > working > new; latest event wins."""
 import json
 import tempfile
 import time
@@ -59,9 +59,9 @@ class LiveStateCheck(unittest.TestCase):
         if not chats or 'status_mark' not in chats[0]:
             self.skipTest('running server predates status_mark')
         for c in chats:
-            want = 'failed' if c['failed'] else c['live_status'] if c['live_status'] in ('waiting', 'working') else 'new' if c['unseen'] else None
+            want = 'failed' if c['failed'] else c['live_status'] if c['live_status'] in ('waiting', 'stalled', 'working') else 'new' if c['unseen'] else None
             self.assertEqual(c['status_mark'], want, c['key'])
-            self.assertFalse(c['failed'] and c['live_status'] in ('working', 'waiting'), c['key'])
+            self.assertFalse(c['failed'] and c['live_status'] in ('working', 'waiting', 'stalled'), c['key'])
 
 
 if __name__ == '__main__':

@@ -1,17 +1,17 @@
 import {useEffect,useRef,useState} from 'react';
 import {Bug} from 'lucide-react';
 import {useWorkbench} from '../state/context';
-import {useFeed,actMany,act,includeArchived,isWaiting,isFailed,debugActive,historyRows,byDay,type Item,type HistoryTab} from './feed';
-import {NotificationCard} from './NotificationCard';
+import {approvals,approvalUnavailable,useFeed,actMany,act,includeArchived,debugActive,historyRows,byDay,openGroups,type DailyJob,type Item,type HistoryTab} from './feed';
+import {NotificationCard,ago} from './NotificationCard';
 import {openItemChat} from './open';
 import './notifications.css';
 
 // While a surface shows the open items, they count as seen.
-function useMarkSeen(visible:boolean){
+function useMarkSeen(visible:boolean,onlyApprovals=false){
  const feed=useFeed(),sent=useRef(new Set<string>());
  useEffect(()=>{
   if(!visible)return;
-  const ids=feed.items.filter(i=>i.state==='open'&&!i.seen&&!sent.current.has(i.id)).map(i=>i.id);
+  const ids=(onlyApprovals?approvals(feed):feed.items).filter(i=>i.state==='open'&&!i.seen&&!sent.current.has(i.id)).map(i=>i.id);
   if(!ids.length)return;
   ids.forEach(id=>sent.current.add(id));
   actMany(ids,'seen').catch(()=>ids.forEach(id=>sent.current.delete(id)));
@@ -35,27 +35,36 @@ function DebugAll({rows,label}:{rows:Item[];label:string}){
   {error&&<span className="ngroup-error" role="alert">{error}</span>}</>;
 }
 
-// Open items in groups: the Notifications pane and the secondary sidebar show this same list.
-function OpenGroups({onOpenChat}:{onOpenChat:(i:Item)=>void}){
- const feed=useFeed(),items=feed.items.filter(i=>i.state==='open');
- const groups:[string,Item[],boolean][]=[['Waiting for your decision',items.filter(isWaiting),true],['Failed',items.filter(isFailed),true],['Other',items.filter(i=>!isWaiting(i)&&!isFailed(i)),false]];
+// Open items in groups (openGroups): the bell's pane and the Notifications tab show this same list.
+function DailyRow({job}:{job:DailyJob}){
+ return <div className="ncard ndaily" role="group" aria-label={'Daily job: '+job.job} data-id={job.item.id} data-kind="daily_report">
+  <div className="ncard-top"><div className="ncard-title">{job.job}</div></div>
+  <div className="ncard-meta">{ago(job.at)}</div>
+  <ul className="ndaily-bullets">{job.bullets.map((b,n)=><li key={n}>{b}</li>)}</ul>
+ </div>;
+}
+
+function OpenGroups({onOpenChat,approvalsOnly=false}:{onOpenChat:(i:Item)=>void;approvalsOnly?:boolean}){
+ const feed=useFeed(),groups=openGroups(approvalsOnly?approvals(feed):feed.items);
+ if(approvalsOnly&&approvalUnavailable(feed))return <p className="notifications-note" role="status">Unable to verify pending approvals.</p>;
  return <>
   {feed.error&&<p className="notifications-note" role="status">Can't reach the Library server. Showing the last list.</p>}
-  {feed.warnings.length>0&&<p className="notifications-note" role="status">Some sources could not be read: {feed.warnings.join('; ')}</p>}
-  {groups.filter(g=>g[1].length).map(([label,rows,debug])=><section key={label} className="ngroup" aria-label={label}>
-   <div className="ngroup-head"><h3>{label}</h3><span className="notifications-count">{rows.length}</span>{debug&&<DebugAll rows={rows} label={label}/>}</div>
-   {rows.map(i=><NotificationCard key={i.id} item={i} variant="page" onOpenChat={onOpenChat}/>)}
+  {!approvalsOnly&&feed.warnings.length>0&&<p className="notifications-note" role="status">Some sources could not be read: {feed.warnings.join('; ')}</p>}
+  {groups.map(({label,items,jobs})=><section key={label} className="ngroup" aria-label={label}>
+   <div className="ngroup-head"><h3>{label}</h3><span className="notifications-count">{items.length+jobs.length}</span>{label!=='Other'&&<DebugAll rows={items} label={label}/>}</div>
+   {jobs.map(j=><DailyRow key={j.job} job={j}/>)}
+   {items.map(i=><NotificationCard key={i.id} item={i} variant="page" onOpenChat={onOpenChat}/>)}
   </section>)}
-  {!items.length&&feed.mode!=='loading'&&<p className="notifications-empty">Nothing needs you.</p>}
+  {!groups.length&&feed.mode!=='loading'&&<p className="notifications-empty">{approvalsOnly?'No pending approvals.':'Nothing needs you.'}</p>}
  </>;
 }
 
-// The secondary side bar (Cmd+L): a webview view the extension contributes to the auxiliary bar. Code-OSS draws its title.
+// The bell beside Chats and Tasks (Cmd+L): a webview view the extension contributes to the activity bar. Code-OSS draws its title.
 export function NotificationsSidebar({visible=true}:{visible?:boolean}){
  const wb=useWorkbench();
- useMarkSeen(visible);
+ useMarkSeen(visible,true);
  return <aside className="notifications-panel" aria-label="Notifications">
-  <div className="npanel-list"><OpenGroups onOpenChat={i=>openItemChat(wb,i)}/></div>
+  <div className="npanel-list"><OpenGroups approvalsOnly onOpenChat={i=>openItemChat(wb,i)}/></div>
   <div className="npanel-foot"><button type="button" className="npanel-history" onClick={()=>wb.open({kind:'notifications',title:'History',meta:{view:'history'}},'tab')}>History</button></div>
  </aside>;
 }

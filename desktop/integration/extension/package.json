@@ -10,6 +10,8 @@
   "main": "./extension.cjs",
   "activationEvents": [
     "onStartupFinished",
+    "onUri",
+    "onCommand:_library.openLocalSelection",
     "onWebviewPanel:library.conversation",
     "onFileSystem:library-file",
     "onWebviewPanel:library.projectMap",
@@ -94,6 +96,11 @@
         "icon": "$(split-vertical)"
       },
       {
+        "command": "library.openFolder",
+        "title": "Library: Open Folder…",
+        "icon": "$(folder-opened)"
+      },
+      {
         "command": "library.search",
         "title": "Search Conversations",
         "icon": "$(search)"
@@ -112,6 +119,16 @@
         "title": "Notifications",
         "category": "Library",
         "icon": "$(bell)"
+      },
+      {
+        "command": "library.newTerminal",
+        "title": "New Terminal",
+        "category": "Library"
+      },
+      {
+        "command": "library.toggleChatPanel",
+        "title": "Toggle Chat Tasks and Files",
+        "category": "Library"
       },
       {
         "command": "library.toggleNotificationsSidebar",
@@ -208,9 +225,7 @@
           "id": "library-tasks",
           "title": "Tasks",
           "icon": "$(tasklist)"
-        }
-      ],
-      "secondarySidebar": [
+        },
         {
           "id": "library-notifications",
           "title": "Notifications",
@@ -596,17 +611,35 @@
     ],
     "keybindings": [
       {
-        "command": "workbench.action.terminal.toggleTerminal",
+        "command": "library.newTerminal",
         "key": "ctrl+t",
         "mac": "cmd+t"
       },
       {
-        "command": "library.search",
+        "command": "library.new",
+        "key": "ctrl+n",
+        "mac": "cmd+n",
+        "args": {
+          "immediate": true
+        }
+      },
+      {
+        "command": "workbench.action.toggleSidebarVisibility",
+        "key": "ctrl+b",
+        "mac": "cmd+b"
+      },
+      {
+        "command": "library.openFolder",
         "key": "ctrl+shift+g",
         "mac": "cmd+shift+g"
       },
       {
-        "command": "library.toggleNotificationsSidebar",
+        "command": "library.search",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
+      },
+      {
+        "command": "library.toggleChatPanel",
         "key": "ctrl+l",
         "mac": "cmd+l"
       },

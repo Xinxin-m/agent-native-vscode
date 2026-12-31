@@ -26,3 +26,7 @@ Never restart a shared Library backend while provider runs are active. Before a 
 `python3 integration/export_source.py OUTPUT.tar.gz` creates an explicit source allowlist, upstream patch, new native source files and hash manifest. It excludes the private experiment docs, backend data, screenshots, logs and user profiles. Reconstruct the fork by checking out the recorded upstream base, applying `upstream.patch`, then copying `native-additions/` into the upstream checkout and running the build steps above. The current local checkout retains full upstream history.
 
 This fork retains upstream licenses and notices. Proprietary Microsoft Marketplace, Settings Sync and remote extensions are not implied by a Code-OSS build. Library's built-in remote file connector currently supplies browsing and read access; remote writes remain unavailable. Native remote filename/content search requires the matching shared-service implementation.
+
+## Resources
+
+Machine-local paths for this checkout are kept in `README.local.md`, which is not in git.

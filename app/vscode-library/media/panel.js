@@ -8,6 +8,11 @@ md.renderer.rules.table_open=(tokens,i,options,env,renderer)=>
   '<div class="chat-table-scroll" role="region" aria-label="Table" tabindex="0">'+renderer.renderToken(tokens,i,options);
 md.renderer.rules.table_close=(tokens,i,options,env,renderer)=>
   renderer.renderToken(tokens,i,options)+'</div>';
+md.renderer.rules.link_open=(tokens,index,options,env,renderer)=>{
+ const token=tokens[index],match=token.attrGet('href')?.match(/^library-code:\/\/library\.library-code\/chat\/((?:claude|codex)-[A-Za-z0-9_-]{1,160})$/);
+ if(match)token.attrSet('href','/workbench?chat='+match[1]);
+ return renderer.renderToken(tokens,index,options);
+};
 function renderMarkdown(text){const div=element('div');div.className='markdown';div.innerHTML=DOMPurify.sanitize(md.render(String(text||'')),{FORBID_TAGS:['img','iframe','style','input','form'],FORBID_ATTR:['style']});div.querySelectorAll('a').forEach(a=>{a.addEventListener('click',e=>{e.preventDefault();post('openFile',{href:a.getAttribute('href')});});});return div;}
 const recoveryRequests=new Map();
 function recoveryRequest(route,body){const requestId=crypto.randomUUID();return new Promise((resolve,reject)=>{recoveryRequests.set(requestId,{resolve,reject});post(route==='/clipboard'?'referenceCopy':route.startsWith('/api/session/reference')?'referenceRequest':'recoveryRequest',{requestId,route,body});setTimeout(()=>{if(recoveryRequests.delete(requestId))reject(Error('Recovery is taking longer than expected. Your draft is retained.'))},45000)})}
@@ -51,8 +56,18 @@ LibraryNotifications.mount(noticeButton, {
  request:recoveryRequest, accounts:()=>state.accounts||[], disabled:()=>!state.trusted, allowText:false,
  onAccounts:()=>post('refresh'), canOpenChat:row=>Boolean(row.chat_key), openChat:row=>{if(row.chat_key)post('select',{key:row.chat_key});}
 });
+const writerRecovery=element('p');
+writerRecovery.hidden=true;
+$('authRecovery').after(writerRecovery);
 function renderRecovery(){
  renderAccounts();
+ const failed=state.run?.run;
+ writerRecovery.hidden=!(failed?.status==='failed'&&failed.operation==='message'&&failed.codex_resume_locked);
+ if(!writerRecovery.hidden&&!writerRecovery.hasChildNodes()){
+  const review=element('button','Review continuation in Workbench');
+  review.onclick=()=>post('reviewWriterHandoff');
+  writerRecovery.append('Another Codex client is still writing to this session. ',review);
+ }
  const run=state.run?.run?.failure?state.run.run:state.chat?.failure?{key:state.key,failure:state.chat.failure}:null;
  if(run)LibraryRecovery.mount($('authRecovery'),{run,accounts:state.accounts||[],disabled:!state.trusted,request:recoveryRequest,onRun:()=>post('refresh'),onAccounts:()=>post('refresh')});
  else $('authRecovery').hidden=true;
@@ -65,7 +80,7 @@ function rowMark(c){const kind=c.status_mark!==undefined?c.status_mark||'':c.fai
 // A session ID, full or prefix (6+ hex or dash characters), with or without the claude-/codex- prefix, finds its chat.
 function sessionIdMatch(c,q){q=String(q||'').trim().toLowerCase().replace(/^(claude|codex)-/,'');return q.length>=6&&/^[0-9a-f-]+$/.test(q)&&[c.key,c.id].some(v=>String(v||'').toLowerCase().replace(/^(claude|codex)-/,'').startsWith(q))}
 function recent(iso){const time=Date.parse(iso);if(!Number.isFinite(time))return '';const s=Math.max(0,(Date.now()-time)/1000);return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':s<86400?Math.floor(s/3600)+' h ago':new Date(time).toLocaleDateString(undefined,{month:'short',day:'numeric'})}
-function renderPicker(){const q=$('search').value.toLowerCase(),select=$('chats');select.replaceChildren();const placeholder=element('option','Choose a conversation');placeholder.value='';select.append(placeholder);for(const c of state.chats||[]){if(c.key!==selected&&!sessionIdMatch(c,q)&&!`${c.title} ${c.source} ${c.project}`.toLowerCase().includes(q))continue;const mark=rowMark(c),o=element('option',`${c.failure&&!mark?'● ':''}${mark?mark[0]+' ':''}${c.flagged?'⚑ ':''}${c.title} · ${c.source||''}${c.project?' · '+c.project:''}${c.ts_last?' · '+recent(c.ts_last):''}${mark?' · '+mark[1].toLowerCase():''}`);if(mark){o.style.color=mark[2];o.title=mark[1]}o.value=c.key;select.append(o);}select.value=selected;}
+function renderPicker(){const q=$('search').value.toLowerCase(),select=$('chats');select.replaceChildren();const placeholder=element('option','Choose a conversation');placeholder.value='';select.append(placeholder);for(const c of state.chats||[]){if(c.key!==selected&&!sessionIdMatch(c,q)&&!`${c.title} ${c.source} ${c.project}`.toLowerCase().includes(q))continue;const mark=rowMark(c),o=element('option',`${c.failure&&!mark?'● ':''}${mark?mark[0]+' ':''}${c.flagged?'⚑ ':''}${c.title} · ${c.sidebar_model_label||c.source||''}${c.project?' · '+c.project:''}${c.ts_last?' · '+recent(c.ts_last):''}${mark?' · '+mark[1].toLowerCase():''}`);if(mark){o.style.color=mark[2];o.title=mark[1]}o.value=c.key;select.append(o);}select.value=selected;}
 // The flag button shows only for a chosen chat on a server that reports flags (2026-12-03 or later).
 function renderFlag(){const chat=(state.chats||[]).find(c=>c.key===selected),button=$('flag'),on=Boolean(chat?.flagged);button.hidden=!chat||!('flagged' in chat);button.setAttribute('aria-pressed',String(on));button.title=on?'Unflag':'Flag';button.setAttribute('aria-label',button.title);}
 $('flag').onclick=()=>post('flag',{flagged:$('flag').getAttribute('aria-pressed')!=='true'});

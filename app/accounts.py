@@ -387,6 +387,15 @@ def _claude_creds(d, a):
     return None, "not logged in"
 
 
+def _idle_token(a):
+    """Why a valid sign-in has no usage: its access token (hours long) ran out while the profile sat unused."""
+    stored = (_kc_read(a['keychain_service']) or {}).get('claudeAiOauth') if a.get('keychain_service') else None
+    expires = (stored or {}).get('expiresAt', 0) / 1000
+    if 0 < expires < time.time():
+        return time.strftime('profile idle since %b %d; its next chat renews access', time.localtime(expires))
+    return None
+
+
 def _claude_refresh_via_cli(d, a):
     """Run `claude auth status --json` as that profile once; Claude Code refreshes
     an expired token while answering. Output is discarded (may name the account)."""
@@ -485,7 +494,7 @@ def _fetch_claude(d, a):
                     and os.path.realpath(status['configDirectory']) == os.path.realpath(expected_dir)):
                 rec['logged_in'] = True
                 rec['loginExpiresAt'] = _expiry_iso(status.get('loginExpiresAt'))
-                rec['error'] = 'usage unavailable: credential lookup failed'
+                rec['error'] = 'usage unavailable: ' + (_idle_token(a) or 'credential lookup failed')
                 return rec
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             pass
@@ -950,7 +959,7 @@ def resolve_launch(tool, model=None, account_id=None, session_account_id=None, h
     """Read-only model-aware decision shared with the standalone connector."""
     from host_connector import resolve_account
     return resolve_account(d or load(), tool, model, account_id, session_account_id,
-                           host_id=host_id, auto=_auto_cfg())
+                           host_id=host_id, auto=dict(_auto_cfg(), priority=pools.read_priority().get(pools.POOL_OF[tool])))
 
 
 def pick(tool, model=None, account_id=None, session_account_id=None):
@@ -1223,7 +1232,7 @@ def _browser_login(d, a):
             buf += os.read(master, 8192)
         except OSError:
             break
-        expression = rb'https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]+' if a['tool'] == 'claude' else rb'https://auth\.openai\.com/(?:oauth/authorize|authorize)\?[^\s\x1b\x07]+'
+        expression = rb'https://claude\.(?:com/cai|ai)/oauth/authorize\?[^\s\x1b\x07]+' if a['tool'] == 'claude' else rb'https://auth\.openai\.com/(?:oauth/authorize|authorize)\?[^\s\x1b\x07]+'
         match = re.search(expression, buf)
         if match and (b'Paste code here' in buf or b'\n' in buf[match.end():]):
             url = match.group().decode('ascii')
@@ -1411,7 +1420,7 @@ def submit_login_code(aid, login_id, code):
     return {'ok': True, 'id': aid, 'message': 'Sign-in completed. Check the account to verify it.'}
 
 
-REMOTE_AUTH_URL = re.compile(r'^https://claude\.com/cai/oauth/authorize\?[^\s]+$')
+REMOTE_AUTH_URL = re.compile(r'^https://claude\.(?:com/cai|ai)/oauth/authorize\?[^\s]+$')
 
 
 def start_remote_login(host_id, account_id, tool):
@@ -2001,7 +2010,8 @@ ROUTES = {
     ("POST", "/api/notices"): _h_notices,
 }
 def poll_pools():
-    pools.poll(os.path.join(DATA, "notices.json"), float(_auto_cfg().get("threshold") or 90))
+    pools.poll(os.path.join(DATA, "notices.json"), float(_auto_cfg().get("threshold") or 90),
+               priority=pools.read_priority())
 
 
 BACKGROUND = [(background, 30), (poll_pools, pools.POLL_SECONDS)]

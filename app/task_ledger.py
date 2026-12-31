@@ -253,15 +253,18 @@ def snapshot_tasks(session=None):
         remote_receipts=[]
         local_threads=[]
         session_observations=[]
+        recorded={}
     else:
         index=turn_ledger.enriched_index(index,broker.DATA)
         turn_entries=turn_ledger.entries(index,runs)
         links=turn_ledger.thread_links()
         local_threads=turn_ledger.registered_threads()
+        recorded=turn_ledger.recorded_sessions()
         remote_receipts=turn_ledger.receipt_rows(observed['receipts'],index,observed['host_id'],include_cancelled=True) if observed['receipts'] else []
         session_observations=turn_ledger.observations(index,projects,observed,links,session)
     payload=build(index,projects,runs,session,active,turn_entries,links)
     payload['observed_sessions']=session_observations
+    payload['recorded_sessions']=recorded
     return merge_observations(payload,observed,session,projects,remote_receipts,local_threads,links,index), projects
 
 

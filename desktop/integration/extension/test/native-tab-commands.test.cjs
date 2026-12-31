@@ -155,3 +155,36 @@ test('groups all tabs from the invoked pane or a pane chosen by name',async()=>{
  assert.equal(model.groups('21').length,0);
  assert.deepEqual(Array.from(model.groups('22')[0].keys),['file:right-file','file:right-chat']);
 });
+
+test('Open New Window makes an editor window and starts a new chat in it',async()=>{
+ const calls=[],groups={createAuxiliaryEditorPart:async()=>({activeGroup:{id:42}})},commands={executeCommand:async(...args)=>calls.push(args)};
+ await registered['_library.newWindow']({get:service=>service===groupService?groups:commands});
+ assert.equal(JSON.stringify(calls),JSON.stringify([['_library.paneAdd',{groupId:42}]]));
+});
+
+test('the pane menu offers the current chat in a new window right below Open New Window, for a chat only',async()=>{
+ let options;const calls=[];
+ const any=()=>new Proxy(class{},{get:(target,key)=>key in target?target[key]:()=>undefined});
+ const label=(_key,text)=>text;
+ const menu=compile('libraryTabGroups.ts',id=>{
+  if(id.endsWith('nls.js'))return {localize:label};
+  if(id.endsWith('actions.js'))return {toAction:value=>value,Separator:class{static ID='separator'},SubmenuAction:class{}};
+  if(id.endsWith('dropdownActionViewItem.js'))return {DropdownMenuActionViewItem:class{constructor(_a,value){options=value}}};
+  if(id.endsWith('libraryChatIdentity.js'))return {libraryChatIdentity:editor=>({isChat:editor.chat})};
+  if(id.endsWith('libraryTabGroupModel.js'))return {TabGroupModel};
+  if(id.endsWith('commands.js'))return {CommandsRegistry:{registerCommand(){}},ICommandService:'commands'};
+  if(id.endsWith('editorGroupsService.js'))return {IEditorGroupsService:'groups',GroupsOrder:{}};
+  if(id.endsWith('storage.js'))return {IStorageService:'storage',StorageScope:{},StorageTarget:{}};
+  if(id.endsWith('editor.js'))return {EditorsOrder:{},EditorExtensions:{},EditorInputCapabilities:{}};
+  return new Proxy({},{get:any});
+ });
+ const target={id:7,windowId:1,activeEditor:{chat:true},getEditors:()=>[1],contains:()=>true,getIndexOfEditor:()=>3,focus(){}};
+ const services={storage:{get(){},store(){}},groups:{getGroups:()=>[target],getGroup:()=>target,getPart:()=>({count:1,hasMaximizedGroup:()=>false})},commands:{executeCommand:async(...args)=>calls.push(args)}};
+ menu.createLibraryPaneMenu({},target,{invokeFunction:fn=>fn({get:id=>services[id]})},{});
+ const items=options.getActions(),at=items.findIndex(item=>item.label==='Open New Window');
+ assert.equal(items[at+1].label,'Open Current Chat in a New Window');assert.equal(items[at+1].enabled,true);
+ await items[at+1].run();
+ assert.equal(JSON.stringify(calls),JSON.stringify([['workbench.action.moveEditorToNewWindow',{groupId:7,editorIndex:3}]]));
+ target.activeEditor={chat:false};
+ assert.equal(options.getActions().find(item=>item.label==='Open Current Chat in a New Window').enabled,false);
+});

@@ -139,7 +139,7 @@ export function ProjectThreadTree({projects,settings,save,scopeId,canCreate,canA
      {selecting&&node.edit&&<input type="checkbox" checked={isSelected(project.id,node.id)} aria-label={'Select '+node.title}
       onChange={event=>{const checked=event.currentTarget.checked;setSelected(rows=>checked?[...rows,{thread_id:node.id,project_id:project.id}]:rows.filter(row=>row.project_id!==project.id||row.thread_id!==node.id));}}/>}
      <button className="cc-branch-label" type="button" aria-expanded={opened} onClick={()=>settings.toggle(branchKey,!opened)}>
-      <ChevronRight size={13}/><span>{node.title}</span>
+      <ChevronRight size={13}/><span>{node.title}{node.collapsed&&<small> · {node.cards.length}</small>}</span>
       {active.has(node.id)&&<span className="cc-branch-live" role="img" aria-label="Agent running" title="Agent running"/>}
      </button>
      {canCreate&&node.edit&&!selecting&&<button type="button" className="cc-mini cc-add-subthread" title="Add subthread" aria-label={'Add subthread under '+node.title}

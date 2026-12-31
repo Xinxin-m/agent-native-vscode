@@ -229,3 +229,13 @@ dialog .cc-surface{border-radius:inherit}
 .cc-coverage dt{font-weight:600}.cc-coverage dd{margin:2px 0 0}.cc-coverage small{display:block;color:var(--muted)}
 
 .cc-foot.cc-corner{position:absolute;bottom:3px;right:28px;border:0;padding:0;border-radius:4px;background:var(--panel)}
+
+.cc-view-picker{flex-wrap:wrap;max-width:100%}
+
+.cc-head h1 { margin-right:auto }
+.cc-head button.cc-reference { display:flex; align-items:center; justify-content:center; width:auto; gap:6px; padding:5px 9px; font-size:12px; color:var(--muted); border-radius:8px }
+.cc-head .cc-reference:hover { color:var(--ink); background:var(--hover) }
+@container(max-width:540px) {
+ .cc-head button.cc-reference { width:32px; padding:0 }
+ .cc-head .cc-reference span { display:none }
+}

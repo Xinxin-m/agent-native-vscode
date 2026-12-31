@@ -16,6 +16,82 @@ CONTINUE = ('[Automatic account continuation] Continue the unfinished objective 
             'state first, use recorded tool results as evidence, and perform only the remaining work. '
             'If an action has an uncertain outcome, stop and report that uncertainty instead of repeating it.')
 
+NEW_SESSION = ('[Automatic account continuation] The Claude account that owned the earlier session is unavailable, so this chat continues here in a '
+               'new session. Finish the interrupted work and answer the latest request below. Do not repeat completed actions. Background agents and '
+               'commands from the earlier session may have stopped or may still be running: check their outputs, files and processes before relaunching any. '
+               'If an action has an uncertain outcome, check it before acting again.')
+
+
+def account_blocked(raw):
+    """Claude ties a session to the organization that served it. This session's own account refused
+    or cannot serve it, while another account may have room for a new session."""
+    text = str(raw or '').casefold().replace('\u2019', "'")
+    return "can't be continued in this organization" in text or 'original claude account is unavailable' in text
+
+
+def new_session_eligible(run, ctrl):
+    """A pooled Claude run whose session cannot move accounts; the same chat can continue in a new session."""
+    failure = run.get('failure') or {}
+    return (not ctrl.get('stop') and run.get('provider') == 'claude' and run.get('host_id', 'mac') in ('mac', 'local')
+            and (run.get('operation') or 'message') == 'message'
+            and (run.get('account_pool') or {}).get('status') == 'pooled'
+            and account_blocked(failure.get('raw'))
+            and (run.get('new_session_attempts') or 0) < 2)
+
+
+def saved_progress(run, path):
+    """(whether the provider answered anything during this run, the last compaction summary) from the
+    saved native transcript. Cleaned chats leave the summary out, and it holds the work before it."""
+    since = auth_failure.instant(run['created_at'])
+    worked, summary = False, ''
+    with open(path, errors='replace') as lines:
+        for line in lines:
+            if '"assistant"' not in line and '"isCompactSummary"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get('isSidechain'):
+                continue
+            message = event.get('message') or {}
+            if event.get('isCompactSummary'):
+                summary = auth_failure._text(message.get('content')) or summary
+            elif (event.get('type') == 'assistant' and not event.get('isApiErrorMessage') and event.get('timestamp')
+                    and message.get('model') != '<synthetic>' and auth_failure.instant(event['timestamp']) >= since):
+                worked = True
+    return worked, summary
+
+
+def continue_new_session(obj, rid, ctrl):
+    """Continue the same chat in a new session, which the account pool can give to any account with
+    room. Called once the provider process is reaped. Returns the successor run or None."""
+    import auth_recovery
+    import pools
+    run = obj.store.get(rid)
+    if not new_session_eligible(run, ctrl):
+        return None
+    marker = dict(status='switching', mode='linked_handoff', from_account_id=run.get('account_id'))
+
+    def publish(**fields):
+        marker.update(fields)
+        obj.store.update(rid, quota_failover=marker)
+        obj.store.emit(rid, 'account_switch', dict(marker))
+    try:
+        proc = ctrl.get('proc')
+        if not proc or proc.poll() is None:
+            raise ValueError('The prior local provider process has not been verified exited.')
+        ready = [a for a in pools.read_ccs()['accounts'].values() if a['state'] == 'available' and not a.get('needs_signin')]
+        if not ready:
+            raise ValueError('No other signed-in Claude account has room right now.')
+        if ctrl.get('stop'):
+            raise ValueError('Stopped before the switch. The message is kept here.')
+        successor = auth_recovery.recover(obj, {'id': rid, 'action': 'new_session', 'request_id': 'quota-handoff-' + rid})['run']
+    except Exception as exc:
+        publish(status='blocked', reason=str(exc))
+        return None
+    return successor
+
 
 def eligible(run, ctrl):
     return (ctrl.get('quota_failure_confirmed') is True and not ctrl.get('stop')
@@ -310,7 +386,8 @@ def provider_switch(run, ctrl):
     """The offer to continue on the other provider when every account of the run's provider reached
     its limit: a pooled run already went through the whole pool; a direct run has no other account
     with known headroom. None otherwise."""
-    if (ctrl.get('stop') or (run.get('failure') or {}).get('kind') != 'limit_reached'
+    failure = run.get('failure') or {}
+    if (ctrl.get('stop') or failure.get('kind') != 'limit_reached' and not account_blocked(failure.get('raw'))
             or run.get('host_id', 'mac') not in ('mac', 'local') or (run.get('operation') or 'message') != 'message'):
         return None
     provider = run['provider']
@@ -321,7 +398,8 @@ def provider_switch(run, ctrl):
     import accounts
     return {'status': 'offered', 'from': provider, 'to': 'codex' if provider == 'claude' else 'claude',
             'automatic': accounts._auto_cfg().get('cross_provider') == 'automatic',
-            'reason': f'Every {NAMES[provider]} account has reached its usage limit.'}
+            'reason': (f'Every {NAMES[provider]} account has reached its usage limit.' if failure.get('kind') == 'limit_reached'
+                       else 'This chat\u2019s Claude account is unavailable and no other Claude account could continue it.')}
 
 
 def offer_provider_switch(obj, rid, ctrl):

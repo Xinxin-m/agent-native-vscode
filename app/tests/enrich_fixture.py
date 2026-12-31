@@ -4,7 +4,7 @@ import io
 import json
 import os
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import enrich
 import label_model
@@ -31,10 +31,12 @@ class Env:
                      "assignments": {}, "workspace_seeds": {}, "manual_assignments": []}
         self.flags = {}
         self.reply = lambda kind, n: []
+        self.resolve_tier = Mock(return_value="gpt-current-luna")
         self.patches = [patch.object(enrich, n, os.path.join(t, f)) for n, f in
                         [("INDEX", "index.json"), ("CHATS", "chats"), ("OUT", "enrich.json"), ("PROJECTS", "projects.json"),
                          ("FLAGS", "flags.json"), ("SUGGESTIONS", "sugg.json"), ("STATE", "state.json")]]
         self.patches += [patch.object(label_model, "BACKOFF_FILE", os.path.join(t, "backoff.json")),
+                         patch.object(label_model.clis, "codex_tier_model", self.resolve_tier),
                          patch.object(label_model, "ask", self._ask),
                          patch.object(enrich, "_config", lambda: self.cfg),
                          patch.object(enrich.subprocess, "run", side_effect=AssertionError("provider called directly"))]

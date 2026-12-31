@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -28,6 +29,9 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path.home() / 'Applications/Library Code.app'
 PACKAGE = ROOT / 'VSCode-darwin-arm64/Library Code.app'
+RELEASES = ROOT / 'output/releases'
+PENDING = ROOT / 'output/idle-install/pending.json'
+LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 NODE = ROOT / 'output/toolchain/node-v24.22.1-darwin-arm64/bin/node'
 if not NODE.is_file():
     NODE = Path(shutil.which('node') or 'node')
@@ -157,7 +161,14 @@ def check_snapshot(snapshot):
 
 def window_key(window):
     """The window's workspace id (None for an empty window) and the tabs of each editor group."""
-    tabs=tuple(tuple((tab.get('name'),bool(tab.get('dirty'))) for tab in group.get('tabs',[])) for group in window['groups'])
+    def tab_key(tab):
+        name=tab.get('name')
+        # Code-OSS can omit the editor-group hint in otherwise identical tab labels.
+        if name is not None:
+            name=re.sub(r', Editor Group \d+$','',name)
+        return name,bool(tab.get('dirty'))
+
+    tabs=tuple(tuple(map(tab_key,group.get('tabs',[]))) for group in window['groups'])
     return window.get('workspace'),tabs
 
 def lost_windows(before, after):
@@ -231,6 +242,55 @@ def check_report(app=APP):
     except (OSError,ValueError,KeyError,GuardError,subprocess.SubprocessError) as exc:
         return {'ok':False,'error':str(exc)}
 
+def build_id(bundle):
+    info = resources(bundle) / 'extensions/library-code/build-info.json'
+    return json.loads(info.read_text()).get('id') if info.is_file() else None
+
+def obsolete_bundles(releases=RELEASES, rollbacks=APP.parent, pending=PENDING):
+    """App bundles superseded once an install is verified (2026-12-13: "delete all the obsolete versions").
+
+    Kept: release bundles of an installed build, the pending candidate, and the newest rollback previous.app.
+    Only .app directories are listed, never receipts, drafts, logs or screenshots, and never through a symlink.
+    """
+    installed = {build_id(app) for app in (variants.paths(v)['app'] for v in variants.VARIANTS) if app.is_dir()} - {None}
+    keep = {Path(json.loads(pending.read_text())['candidate']).resolve()} if pending.exists() else set()
+    found = [bundle for pattern in ('*/Library Code.app', '*/package/Library Code.app') for bundle in sorted(releases.glob(pattern))
+             if not bundle.is_symlink() and bundle.resolve() not in keep and build_id(bundle) not in installed]
+    receipts = sorted((d for d in rollbacks.glob('library-install-*') if d.is_dir() and not d.is_symlink()),
+                      key=lambda d: d.stat().st_birthtime, reverse=True)
+    newest = next((d/'previous.app' for d in receipts if (d/'previous.app').is_dir()), None)
+    found += [bundle for d in receipts for name in ('previous.app', 'candidate.app', 'failed-candidate.app')
+              if (bundle := d/name) != newest and bundle.is_dir() and not bundle.is_symlink()]
+    return found
+
+def retire_obsolete(**where):
+    """Unregister and delete each obsolete bundle; a failure is recorded and the rest continue."""
+    deleted, failed = [], {}
+    for bundle in obsolete_bundles(**where):
+        # lsregister exits nonzero for a bundle LaunchServices never saw; that is not a reason to keep it.
+        subprocess.run([LSREGISTER, '-u', str(bundle)], capture_output=True)
+        try:
+            shutil.rmtree(bundle); deleted.append(str(bundle))
+        except OSError as exc:
+            failed[str(bundle)] = str(exc)
+    return {'deleted': deleted, 'failed': failed}
+
+def retire_receipts(rollbacks=APP.parent):
+    """Remove each receipt that holds no app bundle once live storage has every draft it captured (2026-12-13).
+
+    A receipt whose drafts are not all live is kept, with its missing count.
+    """
+    removed, kept = [], {}
+    for receipt in sorted(rollbacks.glob('library-install-*')):
+        if receipt.is_symlink() or not receipt.is_dir() or any(receipt.glob('*.app')):
+            continue
+        missing = draft_capture(receipt, 'contained')['missing'] if (receipt/'drafts.json').is_file() else 0
+        if missing:
+            kept[str(receipt)] = missing
+            continue
+        shutil.rmtree(receipt); removed.append(str(receipt))
+    return {'removed': removed, 'kept': kept}
+
 def install(candidate, expected_hash, expected_extension, restart=False, app=APP, bundle_id='local.library.code', before_replace=None, expected_previous=None):
     candidate=Path(candidate); app=Path(app)
     if candidate.resolve()==app.resolve(): raise GuardError('Candidate and installed app must be distinct')
@@ -255,15 +315,14 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
             raw=run(['ps','-p',str(pid),'-o','args=']).strip()
             executable=str(app/'Contents/MacOS/Library Code')
             if not raw.startswith(executable): raise GuardError('Cannot preserve launch arguments')
-            # Reopen the saved session without positional paths, which suppress window restore.
-            requested_args=shlex.split(raw[len(executable):])
-            if any(a in ('--user-data-dir','--profile','--profile-name') or a.startswith(('--user-data-dir=','--profile=','--profile-name=')) for a in requested_args):
+            # Paths stay off the relaunch: Code-OSS restores last-session windows only when started without them.
+            launch_args=[a for a in shlex.split(raw[len(executable):]) if a.startswith('-')]
+            if any(a in ('--user-data-dir','--profile','--profile-name') or a.startswith(('--user-data-dir=','--profile=','--profile-name=')) for a in launch_args):
                 raise GuardError('A custom profile cannot be verified by the daily preservation helpers')
-            debug_ports=[a.split('=',1)[1] for a in requested_args if a.startswith('--remote-debugging-port=')]
-            debug_ports += [requested_args[i+1] for i,a in enumerate(requested_args[:-1]) if a=='--remote-debugging-port']
-            if debug_ports!=['19342']:
+            ports=[a.split('=',1)[1] for a in launch_args if a.startswith('--remote-debugging-port=')]
+            ports += [launch_args[i+1] for i,a in enumerate(launch_args[:-1]) if a=='--remote-debugging-port']
+            if ports!=['19342']:
                 raise GuardError('The daily client must use the verified 19342 debugging endpoint for preservation checks')
-            launch_args=['--remote-debugging-port=19342']
             check_debug_endpoint(identity)
             before=client_snapshot(receipt,'before')
         if before_replace: before_replace()
@@ -277,8 +336,6 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
             check_debug_endpoint(identity)
             if before_replace:
                 before = client_snapshot(receipt, 'before-close')
-                if before['activeRuns']:
-                    raise GuardError('New agent activity appeared before client close.')
                 draft_capture(receipt, 'capture')
                 before_replace()
             close_attempted=True
@@ -327,7 +384,7 @@ def install(candidate, expected_hash, expected_extension, restart=False, app=APP
         if before_replace and not close_attempted and staged.is_dir() and not backup.exists():
             # A deferred idle check needs the receipt, not another full staging copy.
             shutil.rmtree(staged)
-        # Keep evidence and any backup. A refusal before capture leaves no receipt.
+        # Keep the unique receipt, evidence and any backup for inspection; a refusal before any capture left none.
         if not any(receipt.iterdir()): receipt.rmdir()
         raise
 
@@ -337,6 +394,7 @@ def main(argv=None):
     mode.add_argument('--check',action='store_true',help='inspect installed app without changes (default)')
     mode.add_argument('--install',action='store_true',help='install a reviewed pre-signed candidate')
     mode.add_argument('--candidate-hash',action='store_true',help='print the candidate whole-bundle SHA-256')
+    mode.add_argument('--dry-run',action='store_true',help='list the obsolete app bundles a verified install deletes, deleting nothing')
     parser.add_argument('--candidate',type=Path,default=PACKAGE)
     parser.add_argument('--expected-sha256')
     parser.add_argument('--expected-extension-hash')
@@ -350,12 +408,18 @@ def main(argv=None):
         parser.error('--install requires --expected-sha256 and --expected-extension-hash')
     try:
         if args.candidate_hash: print(bundle_hash(args.candidate));return 0
+        if args.dry_run:
+            for bundle in obsolete_bundles(): print(bundle)
+            return 0
         if args.install and args.variant=='official':
             variants.validate_official_runtime(args.candidate, ROOT.parent/'chat-dashboard')
         result=install(args.candidate,args.expected_sha256,args.expected_extension_hash,args.restart,app,variants.VARIANTS[args.variant]['bundle_id']) if args.install else check_report(app)
         if args.install and args.variant=='official':
             result['extensions']=variants.install_official_extensions(variants.paths(args.variant)['extensions'])
             result['official_runtime']=variants.install_official_runtime(app, ROOT.parent/'chat-dashboard')
+        if args.install and result.get('ok'):
+            result['retired']=retire_obsolete()
+            result['receipts']=retire_receipts()
         print(json.dumps(result));return 0 if result.get('ok') else 1
     except (GuardError,OSError,ValueError,KeyError,subprocess.SubprocessError) as exc:
         print(json.dumps({'ok':False,'error':str(exc)}),file=sys.stderr);return 1

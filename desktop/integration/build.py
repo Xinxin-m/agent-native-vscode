@@ -14,6 +14,9 @@ repo=root/'vscode'
 classifier=root.parent/'chat-dashboard/auth_failure.py'
 if classifier.is_file():
  shutil.copy2(classifier,root/'integration/auth_failure.py')
+capture=root.parent/'chat-dashboard/web/ui-capture.js'
+if capture.is_file():
+ shutil.copy2(capture,root/'integration/ui/src/usage/capture.js')
 preview_source=root.parent/'chat-dashboard/vscode-library/artifact-preview.cjs'
 if preview_source.is_file():
  shutil.copy2(preview_source,root/'integration/extension/artifact-preview.cjs')
@@ -55,6 +58,8 @@ for raw in sorted(subprocess.check_output(['git','ls-files','--others','--exclud
  if raw:
   source_hash.update(raw);source_hash.update((repo/raw.decode()).read_bytes())
 (root/'integration/extension/build-info.json').write_text(json.dumps({'id':datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'),'sourceHash':source_hash.hexdigest()})+'\n')
+# This machine's event file; the source export leaves this out.
+(root/'integration/extension/local-paths.json').write_text(json.dumps({'events':str(root/'output/ui-events')})+'\n')
 target=repo/'extensions/library-code'
 shutil.copytree(root/'integration/extension',target,dirs_exist_ok=True,ignore=shutil.ignore_patterns('test','node_modules'))
 # Each UI build adds a new hashed main-*.js; keep only the bundles the entries still load.

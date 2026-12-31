@@ -49,6 +49,31 @@ for line in sys.stdin:
 (here/'eof').write_text('eof')
 '''
 
+# Fake Codex app-server for a new chat: the first turn waits for `go`; later
+# messages each get a turn; EOF ends it.
+FAKE_CODEX = '''import json,sys,time,pathlib
+here = pathlib.Path(sys.argv[1])
+def send(x): print(json.dumps(x), flush=True)
+def turn(n, text, wait=False):
+    send({'method':'turn/started','params':{'threadId':'t','turn':{'id':n}}})
+    while wait and not (here/'go').exists():
+        time.sleep(.02)
+    send({'method':'item/agentMessage/delta','params':{'threadId':'t','turnId':n,'itemId':'m'+n,'delta':text}})
+    send({'method':'turn/completed','params':{'threadId':'t','turn':{'id':n,'status':'completed'}}})
+for line in sys.stdin:
+    m = json.loads(line)
+    method, rid = m.get('method'), m.get('id')
+    with open(here/'asked', 'a') as f: f.write(str(method)+chr(10))
+    if method == 'initialize': send({'id':rid,'result':{}})
+    elif method == 'permissionProfile/list': send({'id':rid,'result':{'data':[]}})
+    elif method == 'thread/start': send({'id':rid,'result':{'thread':{'id':'t'}}})
+    elif method == 'turn/start':
+        n = 'turn'+str(rid)
+        send({'id':rid,'result':{'turn':{'id':n}}})
+        turn(n, 'FIRST' if rid == 3 else 'echo: '+m['params']['input'][0]['text'], rid == 3)
+(here/'eof').write_text('eof')
+'''
+
 # The old service: start (or reattach to) the run, then wait to be killed.
 SERVER = '''import os,sys,time
 from unittest.mock import patch
@@ -60,7 +85,7 @@ with patch.object(broker.stream, 'INDEX', os.path.join(tmp, 'index')), patch.obj
         patch.object(broker.Broker, '_launch', return_value=launch), patch.object(broker.Broker, '_persist'):
     obj = broker.Broker(broker.RunStore(os.path.join(tmp, 'store')))
     if {start!r}:
-        obj.start({{'provider': 'claude', 'cwd': tmp, 'host_id': 'mac', 'session_id': '', 'prompt': 'hello',
+        obj.start({{'provider': {provider!r}, 'cwd': tmp, 'host_id': 'mac', 'session_id': '', 'prompt': 'hello',
                    'message': 'hello', 'key': ''}})
     while True:
         time.sleep(1)
@@ -74,6 +99,7 @@ class ProviderHostRestartTests(unittest.TestCase):
         (self.dir / 'fake.py').write_text(FAKE)
         self.launch = {'argv': [sys.executable, str(self.dir / 'fake.py'), self.tmp], 'cwd': self.tmp,
                        'env': os.environ.copy(), 'protocol': 'claude-stream'}
+        self.provider = 'claude'
         self.servers = []
         self.controllers = []
         for name in ('INDEX', 'CHATS'):
@@ -121,7 +147,7 @@ class ProviderHostRestartTests(unittest.TestCase):
         return [e['data'].get('text', '').strip() for e in self.journal(rid) if e['event'] == 'delta']
 
     def old_server(self, start):
-        code = SERVER.format(root=str(ROOT), tmp=self.tmp, launch=self.launch, start=start)
+        code = SERVER.format(root=str(ROOT), tmp=self.tmp, launch=self.launch, start=start, provider=self.provider)
         server = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.DEVNULL)
         self.servers.append(server)
         return server
@@ -209,6 +235,41 @@ class ProviderHostRestartTests(unittest.TestCase):
         self.assertEqual(final['text'], 'STARTED\n\nBACKGROUND FINISHED')
         self.assertEqual(self.deltas(rid), ['STARTED', 'BACKGROUND FINISHED'])
         self.assert_each_line_journaled_once(rid)
+
+    def new_codex_chat(self):
+        (self.dir / 'fake.py').write_text(FAKE_CODEX)
+        self.launch = dict(self.launch, protocol='app-server')
+        self.provider = 'codex'
+        server = self.old_server(start=True)
+        self.assertTrue(self.until(lambda: any(
+            (e['data'].get('event') or {}).get('method') == 'turn/started'
+            for e in self.journal(self.read_runs()[0]['id']) if e['event'] == 'provider_event')))
+        return server, self.read_runs()[0]['id']
+
+    def test_new_codex_chat_restarted_mid_turn_accepts_messages_and_finishes(self):
+        """A new chat never asked for a native goal, though its run now has a session id."""
+        server, rid = self.new_codex_chat()
+        self.kill(server)
+        controller = self.new_server()
+        (self.dir / 'go').write_text('go')
+        self.assertTrue(self.until(lambda: 'FIRST' in self.deltas(rid)))
+        controller.control(rid, {'action': 'steer', 'message': 'next'})
+        self.assertTrue(self.until(lambda: 'echo: next' in self.deltas(rid)))
+        self.assertTrue(self.until(lambda: controller.store.get(rid)['status'] == 'completed'),
+                        controller.store.get(rid))
+        self.assertNotIn('thread/goal/get', (self.dir / 'asked').read_text())
+        self.assert_each_line_journaled_once(rid)
+
+    def test_new_codex_chat_that_finished_before_a_second_restart_closes(self):
+        """The state a run was left in by the old service: turn done, run still open."""
+        server, rid = self.new_codex_chat()
+        (self.dir / 'go').write_text('go')
+        self.assertTrue(self.until(lambda: 'FIRST' in self.deltas(rid)))
+        self.kill(server)
+        controller = self.new_server()
+        self.assertTrue(self.until(lambda: controller.store.get(rid)['status'] == 'completed'),
+                        controller.store.get(rid))
+        self.assertFalse(controller.store.get(rid).get('stalled'))
 
     def test_two_restarts_in_a_row_converge(self):
         rid = self.start_and_kill_after_first_turn()

@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {X} from 'lucide-react';
 import {useWorkbench} from '../state/context';
-import {useFeed,actMany,usePanel,type Item} from './feed';
+import {approvals,useFeed,actMany,usePanel,type Item} from './feed';
 import {NotificationCard} from './NotificationCard';
 import {openItemChat} from './open';
 import {startPopupTimer} from './popupTimer';
@@ -23,8 +23,15 @@ function TimedPopup({seconds,onExpire,children}:{seconds:number;onExpire:()=>voi
  return <div ref={element}>{children}</div>;
 }
 
+export interface StatusPopup {
+ text:string;
+ id:number;
+ hostId?:string;
+ action?:{label:string;run:()=>void};
+}
+
 // Mounted once in App. Also owns the tab title count. Hidden while the secondary sidebar is open (its items are there).
-export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>void;status:{text:string;id:number}|null;dismissStatus:()=>void}){
+export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>void;status:StatusPopup|null;dismissStatus:()=>void}){
  const wb=useWorkbench(),feed=useFeed(),panel=usePanel();
  const [hidden,setHidden]=useState(()=>read('library-popup-hidden')),[mine,setMine]=useState(()=>read('library-popup-mine'));
  const tried=useRef(new Set<string>()),[phone,setPhone]=useState(narrow);
@@ -35,7 +42,7 @@ export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>v
  // Claim each new pop-up once; another client holding the claim keeps it, so only one window shows it.
  useEffect(()=>{
   if(feed.mode!=='live')return;
-  const fresh=feed.items.filter(i=>i.state==='open'&&(i.needs_answer||(i.source==='app'&&!i.shown))&&!tried.current.has(i.id)&&!hidden.has(i.id)).map(i=>i.id);
+  const fresh=approvals(feed).filter(i=>i.state==='open'&&(i.needs_answer||(i.source==='app'&&!i.shown))&&!tried.current.has(i.id)&&!hidden.has(i.id)).map(i=>i.id);
   if(!fresh.length)return;
   fresh.forEach(id=>tried.current.add(id));
   actMany(fresh,'shown').then((r:any)=>{
@@ -43,7 +50,7 @@ export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>v
    if(got.length)setMine(prev=>{const next=new Set(prev);got.forEach(id=>next.add(id));write('library-popup-mine',next);return next});
   }).catch(()=>fresh.forEach(id=>tried.current.delete(id)));
  },[feed.revision,feed.mode]);
- const candidates=panel?[]:feed.items.filter(i=>i.state==='open'&&mine.has(i.id)&&!hidden.has(i.id)).sort((a,b)=>b.at-a.at);
+ const candidates=panel?[]:approvals(feed).filter(i=>i.state==='open'&&mine.has(i.id)&&!hidden.has(i.id)).sort((a,b)=>b.at-a.at);
  const shown=candidates.slice(0,phone?1:3),more=candidates.length-shown.length;
  function hide(items:Item[]){
   setHidden(prev=>{const next=new Set(prev);items.forEach(item=>next.add(item.id));write('library-popup-hidden',next);return next});
@@ -90,11 +97,13 @@ export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>v
  });
  useEffect(()=>()=>{document.documentElement.style.removeProperty('--npopup-bar');document.documentElement.style.removeProperty('--npopup-reserve')},[]);
  if(!shown.length&&!status)return null;
+ const action=status?.action;
+ const statusAction=action?<button type="button" className="npopup-status-action" onClick={()=>{dismissStatus();action.run();}}>{action.label}</button>:null;
  const dismiss=<button type="button" className="npopup-dismiss" onClick={dismissAll}>Dismiss all notifications</button>;
  if(phone){
   const n=Math.max(feed.counts.open,candidates.length);
   return <div className="npopup-bar" ref={ref} role="region" aria-label="Notifications">
-   {status?<TimedPopup key={'status'+status.id} seconds={seconds} onExpire={dismissStatus}><span role="status">{status.text}</span></TimedPopup>:
+   {status?<TimedPopup key={'status'+status.id} seconds={seconds} onExpire={dismissStatus}><span role="status">{status.text}</span>{statusAction}</TimedPopup>:
     <TimedPopup key={shown[0].id} seconds={seconds} onExpire={()=>hide(candidates)}>
      <button type="button" className="npopup-bar-open" onClick={openPane}><i className="mk wait" aria-hidden="true"/>{n} {n===1?'notification needs':'notifications need'} you</button>
     </TimedPopup>}
@@ -103,7 +112,7 @@ export function NotificationHost({openPane,status,dismissStatus}:{openPane:()=>v
  }
  return <div className="npopup-stack" ref={ref} role="region" aria-label="Notifications">
   {dismiss}
-  {status&&<TimedPopup key={'status'+status.id} seconds={seconds} onExpire={dismissStatus}><div role="status" className="npopup-status">{status.text}<button type="button" aria-label="Dismiss notification" onClick={dismissStatus}><X size={14}/></button></div></TimedPopup>}
+  {status&&<TimedPopup key={'status'+status.id} seconds={seconds} onExpire={dismissStatus}><div className="npopup-status"><span role="status">{status.text}</span>{statusAction}<button type="button" aria-label="Dismiss notification" onClick={dismissStatus}><X size={14}/></button></div></TimedPopup>}
   {shown.map(i=><TimedPopup key={i.id} seconds={seconds} onExpire={()=>hide([i])}><NotificationCard item={i} variant="popup" onOpenChat={x=>openItemChat(wb,x)} onHide={item=>hide([item])}/></TimedPopup>)}
   {more>0&&<button type="button" className="npopup-more" onClick={openPane}>{more} more</button>}
  </div>;

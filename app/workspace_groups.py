@@ -37,6 +37,9 @@ def refine_workspace_seeds(projects):
 
 
 SCRATCH = (os.path.expanduser('~/Documents/Codex'), '/tmp', '/private/tmp', '/private/var/folders', '/var/folders')
+# Home folders hold unrelated chats: only the folder itself is skipped, never the projects below it.
+HOMES = (os.path.expanduser('~'),)
+
 
 
 def _within(path, root):
@@ -62,7 +65,7 @@ def seed_projects(index, projects):
         if not cwd or cwd == '/':
             continue
         cwd = str(PurePosixPath(cwd))
-        if any(_within(cwd, root) for root in SCRATCH):
+        if cwd in HOMES or any(_within(cwd, root) for root in SCRATCH):
             continue
         # Full path identity keeps same-named folders separate. Provider is
         # deliberately absent: Claude and Codex share a workspace project.

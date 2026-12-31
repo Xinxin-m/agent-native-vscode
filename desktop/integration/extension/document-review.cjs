@@ -51,7 +51,7 @@ function localReviewStore(folder, uri) {
 const activeFlushes=new Set();
 async function flushEditors(){await Promise.allSettled([...activeFlushes].map(flush=>flush()));}
 
-async function resolveReviewEditor(vscode,context,document,panel,services) {
+async function resolveReviewEditor(vscode,context,document,panel,services,usage) {
  const uri=document.uri;
  let target, metadata;
  try {
@@ -164,9 +164,14 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
    }
    case 'open':{
     const r=m.resource;
-    if (r?.kind==='url' && /^https?:\/\//i.test(r.url)) return vscode.env.openExternal(vscode.Uri.parse(r.url));
+    const link={surface:'document',how:m.how||'click'};
+    if (r?.kind==='url' && /^https?:\/\//i.test(r.url)) {
+      const opened=await vscode.env.openExternal(vscode.Uri.parse(r.url));
+      usage?.link(r,{...link,destination:'browser'});
+      return opened;
+    }
     if (r?.kind==='file' && r.host_id===file.host_id && typeof r.path==='string' && path.isAbsolute(r.path))
-      return vscode.commands.executeCommand('library.openResource',{kind:'file',path:r.path,host_id:r.host_id});
+      return vscode.commands.executeCommand('library.openResource',{kind:'file',path:r.path,host_id:r.host_id},undefined,undefined,link);
     throw Error('Unsupported document link');
    }
    case 'recover':{
@@ -237,7 +242,9 @@ async function resolveReviewEditor(vscode,context,document,panel,services) {
   else scheduleRefresh();
  });
  const receive=panel.webview.onDidReceiveMessage(m=>{
+  if(m?.type==='ui-events'){usage?.receive(m.events,'document');return;}
   if(m?.type!=='document-review'||typeof m.id!=='string')return;
+  if(m.action==='shortcut'){void require('./shortcuts.cjs').run(vscode,m.name);return;}
   if(m.action==='stage'){
    if(readOnly||typeof m.text!=='string'||!Number.isSafeInteger(m.revision)||Buffer.byteLength(m.text)>5*1024*1024)return;
    try{

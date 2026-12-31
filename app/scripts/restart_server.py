@@ -2,7 +2,7 @@
 
     python3 scripts/restart_server.py [--timeout HOURS] [--remove PATH ...] [--log FILE]
 
-Wait for active runs to finish before restarting the server and the attention
+Wait for runs a restart would interrupt (remote, direct-child or unverifiable providers) to finish before restarting the server and the attention
 watcher. Verify that previously blocked hosted runs reattach or finish.
 --remove deletes files right before the restart (each is logged to
 DELETED_<date>.md beside --log).
@@ -17,8 +17,11 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent / 'library-code-oss' / 'integration'))
+from idle_install import survives_restart  # noqa: E402  one owner of the hosted-run rule
 RUNS = ROOT / 'data' / 'execution' / 'runs'
 SERVER = f'gui/{os.getuid()}/com.chatdashboard.server'
 ATTENTION = f'gui/{os.getuid()}/com.chatdashboard.attention'
@@ -51,13 +54,18 @@ def active_runs():
     return runs
 
 
-def restart_blockers():
+def open_runs():
     # The API includes in-memory states. Check the complete journal inventory
     # as well because /api/runs returns only the newest 100 rows.
     rows = api('/api/runs')['runs']
     if not isinstance(rows, list):
         raise ValueError('Invalid Library run inventory')
     return {r['id']: r for r in (*rows, *active_runs()) if r['status'] not in TERMINAL}
+
+
+def restart_blockers():
+    """Open runs a restart would interrupt; provider-hosted local runs are reattached."""
+    return {rid: r for rid, r in open_runs().items() if not survives_restart(r)}
 
 
 def alive(pid):
@@ -118,6 +126,7 @@ def main():
         time.sleep(2)
 
     hosted = [r for r in api('/api/runs')['runs'] if r.get('process_host') and r.get('recovery_blocked')]
+    hosted += [r for r in open_runs().values() if r['id'] not in {h['id'] for h in hosted}]
     for path in map(Path, args.remove):
         if path.exists():
             path.unlink()

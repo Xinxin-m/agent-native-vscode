@@ -36,7 +36,10 @@ class CommandTests(unittest.TestCase):
             spec = broker.prepare_run({'key': 'codex-old', 'operation': 'compact'}, idx, lambda _: {})
             self.assertEqual(spec['operation'], 'compact')
             self.assertEqual(spec['prompt'], '/compact')
-            for extra in [{'handoff': True}, {'attachments': ['a']}, {'message': 'discard me'}]:
+            # Superseded 2026-12-13 (continue any chat on any provider): compact with handoff builds a compacted handoff.
+            self.assertEqual(broker.prepare_run({'key': 'codex-old', 'operation': 'compact', 'handoff': True}, idx,
+                                                lambda _: {})['continuation']['mode'], 'compacted_handoff')
+            for extra in [{'attachments': ['a']}, {'message': 'discard me'}]:
                 with self.assertRaises(ValueError):
                     broker.prepare_run(dict(key='codex-old', operation='compact', **extra), idx, lambda _: {})
             with self.assertRaises(ValueError):

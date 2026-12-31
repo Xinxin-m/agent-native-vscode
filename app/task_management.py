@@ -17,6 +17,12 @@ DAILY_ACTIONS = {'daily_add', 'daily_check', 'daily_carry'}
 NATIVE_KEY = re.compile(r'(?:claude|codex)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-agent-[0-9a-f]+)?', re.I)
 TASK_ACTIONS = {'complete': 'completed', 'drop': 'dropped', 'undo': None, 'reopen': None}
 TASK_CONTINUE = 'task_continue'
+UNFILED_ID, UNFILED_TITLE = 'one-off-requests', 'One-off requests'
+FINISHED_CHAT_AFTER = timedelta(hours=24)
+# Words too common in request titles to say which thread a chat belongs to.
+TOPIC_STOP = frozenset(('a about add all an and are as at be before by chat chats check code command fix for from how in into is it its '
+    'make my new no not of on one or out page per plan project remove report request review rules run show task tasks test that the '
+    'thread threads to up update use view what when why with work workspace').split())
 THREAD_ACTIONS = {'thread_create', 'thread_rename', 'thread_move', 'thread_archive', 'thread_restore', 'thread_cancel', 'thread_merge', 'thread_revive', 'thread_merge_many', 'project_place'}
 
 
@@ -60,6 +66,63 @@ def day(value):
         except ValueError:
             pass
     raise Rejected('Enter a valid calendar date.')
+
+
+def topic_words(text):
+    return [word[:-1] if len(word) > 3 and word.endswith('s') and not word.endswith('ss') else word
+            for word in re.findall(r'[a-z0-9]+', str(text or '').casefold())]
+
+
+def topic_index(rows):
+    """(key, declared keywords, distinctive words) per thread. A word shared by three or more threads picks none."""
+    index = []
+    for key, row in rows:
+        phrases = [topic_words(phrase) for phrase in str(row.get('keywords') or '').split(',')]
+        words = {word for phrase in [*phrases, topic_words(row.get('title'))] for word in phrase
+                 if word not in TOPIC_STOP and len(word) > 2}
+        keywords = {' '+' '.join(phrase)+' ' for phrase in phrases
+                    if len(phrase) > 1 or (phrase and phrase[0] not in TOPIC_STOP)}
+        index.append((key, keywords, words))
+    seen = {}
+    for _, _, words in index:
+        for word in words:
+            seen[word] = seen.get(word, 0) + 1
+    return [(key, phrases, {word for word in words if seen[word] < 3}) for key, phrases, words in index]
+
+
+def topic_thread(text, index, project):
+    """The one thread this text is clearly about (a keyword phrase or two distinctive words), else None."""
+    words = topic_words(text)
+    joined, present = ' '+' '.join(words)+' ', set(words)
+    scores = []
+    for key, keywords, vocabulary in index:
+        hits = [keyword for keyword in keywords if keyword in joined]
+        word_hits = len(vocabulary & present)
+        if word_hits > 1 or any(len(keyword.split()) > 1 for keyword in hits):
+            scores.append(((2*len(hits)+word_hits, key[0] == project), key))
+    scores.sort(reverse=True)
+    if not scores or (len(scores) > 1 and scores[0][0] == scores[1][0]):
+        return None
+    return scores[0][1]
+
+
+def close_finished_chats(rows, observed, now=None):
+    """One-off chats that have ended: their unfinished rows are done items, unless one waits on her or is blocked."""
+    rows = list(rows)
+    cutoff = (now or datetime.now(timezone.utc)) - FINISHED_CHAT_AFTER
+    running = {row.get('session_key') for row in observed if row.get('status') == 'reported'}
+    running.update(row.get('session_key') for row in rows if row.get('live') is True)
+    last = {}
+    for row in rows:
+        key = row.get('session_key')
+        last[key] = max(last.get(key, cutoff-timedelta(days=3650)), _task_timestamp(row.get('updated_at')))
+    for row in rows:
+        key = row.get('session_key')
+        if (row.get('thread_id') == UNFILED_ID and row.get('status') in {'todo','doing'} and row.get('triage') is None
+                and row.get('waiting_on') != 'user' and not future_schedule(row.get('scheduled_for'))
+                and key not in running and last[key] < cutoff):
+            row.update(status='done', chat_ended=True, evidence='Chat ended; result not verified')
+            row.pop('activity', None)
 
 
 def folder_aliases(projects, allowed, aliases, registry):
@@ -264,6 +327,7 @@ class Management:
             if key in threads:
                 configured_links.setdefault(session_key.lower(),set()).add(key)
         links.update(configured_links)
+        pinned = set(configured_links)
 
         decisions = {}
         continuations = {}
@@ -307,6 +371,7 @@ class Management:
                 managed.add(key)
                 for session_key in row.get('session_keys', ()):
                     links[session_key.lower()] = {key}
+                    pinned.add(session_key.lower())
                 if event['action'] == 'thread_cancel':
                     cancelled_tasks.update((task_id, event['at']) for task_id in event.get('cancelled_task_ids', ()))
                 if merging:
@@ -352,6 +417,53 @@ class Management:
             return False
 
         exact = {session:next(iter(values)) for session,values in links.items() if len(values) == 1}
+        by_id = {}
+        for key, row in threads.items():
+            by_id.setdefault(key[1], []).append(key)
+
+        def is_open(key):
+            row = threads[key]
+            return row.get('section') == 'active' and not row.get('archived') and not row.get('cancelled')
+
+        recorded = {}
+        for session_key, pairs in (payload.get('recorded_sessions') or {}).items():
+            for project, thread_id in pairs:
+                key = canonical_thread(project, thread_id)
+                if key not in threads and len(by_id.get(key[1], ())) == 1:
+                    key = by_id[key[1]][0]
+                if key in threads:
+                    counts = recorded.setdefault(session_key.lower(), {})
+                    counts[key] = counts.get(key, 0) + 1
+        topics = topic_index((key, row) for key, row in threads.items()
+                             if key[0] in allowed and is_open(key) and row.get('source') != 'session-evidence')
+
+        def home(row, scope, origin):
+            """The thread a chat's row belongs under: her own link, the recorded session, then a clear topic match."""
+            if scope in pinned and scope in exact:
+                return exact[scope]
+            project = canonical_project(row.get('project_id'))
+            # A filing in another project than the chat's own is not trusted: a topic match must say so too.
+            filed = recorded.get(scope, {})
+            counts = {key: n for key, n in filed.items() if not project or key[0] == project}
+            live = {key: n for key, n in counts.items() if is_open(key)}
+            sole = None
+            if len(filed) < 2:
+                sole = origin if origin in threads else exact.get(scope) or next(iter(counts), None)
+                if sole and is_open(sole):
+                    return sole
+            matched = (topic_thread(row.get('session_title'), topics, project)
+                       or topic_thread(row.get('title'), topics, project))
+            if matched:
+                return matched
+            if live:
+                top = max(filed.values())
+                best = [key for key, n in filed.items() if n == top]
+                if len(best) == 1 and best[0] in live:
+                    return best[0]
+            # Recorded only on finished threads: it stays with the finished one, not among open one-offs.
+            return sole or (max(counts, key=counts.get) if counts and not live else None)
+
+        placed = {}
         if curated:
             threshold = datetime.now(timezone.utc) - timedelta(days=7)
             for row in [*payload.get('observed_sessions', ()), *payload.get('tasks', ())]:
@@ -360,8 +472,6 @@ class Management:
                     continue
                 session_key = session_key.lower()
                 project_id = canonical_project(row.get('project_id'))
-                if project_id not in allowed:
-                    continue
                 if row.get('status') == 'reported':
                     fresh = True
                 else:
@@ -369,24 +479,25 @@ class Management:
                     fresh = manual not in {'drop', 'complete'} and (
                         row.get('live') is True or row.get('status') in {'todo','doing','blocked'}
                         and recent(row.get('updated_at'), threshold))
-                label = row.get('session_title')
-                if not fresh or not substantive_title(label):
+                if not fresh or not substantive_title(row.get('session_title')):
                     continue
-                key = exact.get(session_key)
-                if key:
-                    if key in threads and threads[key].get('section') == 'active':
-                        managed.add(key)
-                    continue
-                if session_key in links:
-                    continue
-                key = (project_id, 'session-' + session_key)
-                threads.setdefault(key, {'id':key[1], 'project_id':project_id, 'title':label.strip(),
-                                         'section':'active','source':'session-evidence'})
-                exact[session_key] = key
-                managed.add(key)
+                key = home(row, session_key, canonical_thread(row.get('project_id'), row.get('thread_id')))
+                if key is None:
+                    if project_id not in allowed or session_key in links:
+                        continue
+                    # A chat is one request, never a thread: what matches nothing shares one row per project.
+                    key = (project_id, UNFILED_ID)
+                    threads.setdefault(key, {'id':UNFILED_ID, 'project_id':project_id, 'title':UNFILED_TITLE,
+                                             'section':'active', 'source':'session-evidence', 'collapsed':True})
+                if key in threads and threads[key].get('section') == 'active':
+                    managed.add(key)
+                    placed.setdefault(session_key, set()).add(key)
+        for session_key, key in exact.items():
+            placed.setdefault(session_key, set()).add(key)
         by_thread = {}
-        for session_key, thread in exact.items():
-            by_thread.setdefault(thread, []).append(session_key)
+        for session_key, keys in placed.items():
+            for key in keys:
+                by_thread.setdefault(key, []).append(session_key)
         for key, row in threads.items():
             row['managed'] = key in managed or not curated
             row['parent_id'] = row.get('parent_id')
@@ -436,9 +547,11 @@ class Management:
                     for field in ('activity','waiting_on','scheduled_for','dependency'):
                         row.pop(field, None)
                 continue
+            if event.get('stale') and newer(row.get('updated_at'), event['at']):
+                continue
             row.update(triage=triage, triaged_at=event['at'])
             if (row.get('status') != 'done' and not (triage == 'dropped' and row.get('status') == 'cancelled')) or not row.get('evidence'):
-                row['evidence'] = 'Dropped in Command Center' if triage == 'dropped' else 'Marked complete in Command Center'
+                row['evidence'] = event.get('evidence') or ('Dropped in Command Center' if triage == 'dropped' else 'Marked complete in Command Center')
             if triage == 'dropped':
                 dropped.append(task_rows.pop(task_id))
             else:
@@ -483,12 +596,14 @@ class Management:
             project_id, _ = origin
             session_key = row.get('session_key')
             scope = session_key.lower() if isinstance(session_key,str) else None
-            key = exact.get(scope,origin)
+            key = (home(row, scope, origin) if curated and scope else exact.get(scope)) or origin
             seen = set()
             while key in redirects and key not in seen:
                 seen.add(key)
                 key = redirects[key]
             thread = threads.get(key)
+            if thread is None and curated and canonical_project(source) in allowed and scope:
+                row.update(thread_id=UNFILED_ID, thread_label=UNFILED_TITLE)
             if thread is not None:
                 project_id = thread['project_id']
                 row.update(thread_id=thread['id'], thread_label=thread['title'], thread_section=thread['section'])
@@ -513,8 +628,12 @@ class Management:
                     row['activity'] = 'stalled'
                 elif future_schedule(row.get('scheduled_for')):
                     row['activity'] = 'scheduled'
+        retire_superseded(task_rows.values())
+        if curated:
+            close_finished_chats(task_rows.values(), payload.get('observed_sessions', ()))
+        stale = stale_sessions(task_rows.values(), payload.get('observed_sessions', ()))
         thread_rows = sorted(threads.values(), key=lambda row: (
-            not row['active'], row['historical'],
+            not row['active'], row['historical'], row['id'] == UNFILED_ID,
             placement_rank(thread_ordering.get((row['project_id'],row['parent_id']), ()),row['id']) or 10**9,
             str(row.get('title') or '').casefold(), row['id']))
         project_activity = {}
@@ -537,8 +656,9 @@ class Management:
                 daily['daily_plan'] = self.daily_plan()
             except (Rejected, ValueError, OSError):
                 daily['daily_error'] = 'Daily checklist unavailable.'
+        payload = {key: value for key, value in payload.items() if key != 'recorded_sessions'}
         return {**payload, **daily, 'tasks': list(task_rows.values()), 'dropped_tasks': dropped,
-                'registered_threads': thread_rows,
+                'registered_threads': thread_rows, 'stale_sessions': stale,
                 'active_threads': [row for row in thread_rows if row['managed'] and row['active']
                                    and (not curated or row['project_id'] in allowed)],
                 'managed_projects': project_rows,
@@ -558,7 +678,7 @@ class Management:
                 return self.record_daily(action, body, current)
             except (json.JSONDecodeError, OSError) as error:
                 raise Rejected('Daily checklist unavailable.',409) from error
-        if not isinstance(action, str) or action not in TASK_ACTIONS.keys() | THREAD_ACTIONS | {TASK_CONTINUE}:
+        if not isinstance(action, str) or action not in TASK_ACTIONS.keys() | THREAD_ACTIONS | {TASK_CONTINUE, 'close_stale'}:
             raise Rejected('Unknown task or thread action.')
         supplied = body.get('mutation_id')
         mutation_id = identifier(supplied) if supplied is not None else uuid4().hex
@@ -604,6 +724,16 @@ class Management:
                     raise Rejected('Task is no longer available.', 404)
                 event['task'] = row
                 result = {'ok':True, 'task':{'id':task_id, 'triage':TASK_ACTIONS[action]}}
+            elif action == 'close_stale':
+                session_key = body.get('session_key')
+                entry = next((row for row in current['stale_sessions'] if row['session_key'] == session_key), None)
+                if entry is None:
+                    raise Rejected('This session has no stale tasks.', 404)
+                rows = {row['id']: row for row in current['tasks']}
+                evidence = 'Closed as stale: session idle since ' + entry['idle_since'][:10]
+                event['steps'] = [{'action':'drop', 'at':event['at'], 'task':rows[task_id], 'evidence':evidence, 'stale':True}
+                                  for task_id in entry['task_ids']]
+                result = {'ok':True, 'closed':entry['task_ids']}
             elif action == 'project_place':
                 event['project'] = self.place_project(body, current)
                 result = {'ok':True, 'project':event['project']}
@@ -753,6 +883,7 @@ class Management:
 def newer(value, earlier):
     if not isinstance(value,str) or not isinstance(earlier,str):
         return False
+    return _task_timestamp(value) > _task_timestamp(earlier)
 
 
 def _task_timestamp(value):
@@ -763,10 +894,83 @@ def _task_timestamp(value):
         return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
     except ValueError:
         return datetime.min.replace(tzinfo=timezone.utc)
-    try:
-        return datetime.fromisoformat(value) > datetime.fromisoformat(earlier)
-    except (ValueError, TypeError):
-        return False
+
+
+OPEN_TASK = {'todo', 'doing', 'blocked'}
+STALE_SESSION_AFTER = timedelta(days=3)
+REGISTRY_TASK = re.compile(r'T-\d+', re.I)
+
+
+def _work_identity(row):
+    """A registry task id, with the file path when the row names one; a bare path; or None."""
+    path = row.get('path') if isinstance(row.get('path'), str) and row.get('path') else None
+    task = next((str(value).upper() for value in (row.get('task_key'), row.get('task_id'))
+                 if isinstance(value, str) and REGISTRY_TASK.fullmatch(value)), None)
+    if task:
+        return ('task', task, path)
+    return ('path', path) if path else None
+
+
+def _same_line_of_work(open_row, done):
+    """A path alone is a coarse identity, so it counts only inside one session or one thread."""
+    if _work_identity(open_row)[0] == 'task':
+        return True
+    return open_row.get('session_key') == done['session_key'] or (
+        open_row.get('thread_id') is not None and open_row.get('thread_id') == done.get('thread_id'))
+
+
+def retire_superseded(rows):
+    """Close an open row when later work in the same project finished the same registry task (and file), or the same
+    file in the same session or thread.
+
+    Title similarity never closes a row.
+    """
+    rows = list(rows)
+    finished = {}
+    for row in rows:
+        ident = _work_identity(row)
+        if row.get('status') == 'done' and row.get('project_id') and row.get('session_key') and ident:
+            finished.setdefault((row['project_id'], ident), []).append(row)
+    for row in rows:
+        ident = _work_identity(row)
+        if row.get('status') not in OPEN_TASK or row.get('triage') is not None or not ident:
+            continue
+        later = [done for done in finished.get((row.get('project_id'), ident), ())
+                 if _same_line_of_work(row, done) and _task_timestamp(done.get('updated_at')) > _task_timestamp(row.get('updated_at'))]
+        if later:
+            done = max(later, key=lambda done: _task_timestamp(done.get('updated_at')))
+            row.update(status='done', superseded_by={'session_key':done['session_key'], 'task_id':done['id']},
+                       evidence='Finished in session ' + (done.get('session_title') or done['session_key']))
+            row.pop('activity', None)
+
+
+def stale_sessions(rows, observed, now=None):
+    """Sessions idle three days with no live run: their doing rows, one entry per session, for History's "Close all stale"."""
+    cutoff = (now or datetime.now(timezone.utc)) - STALE_SESSION_AFTER
+    rows = list(rows)
+    last, live = {}, set()
+    for row in (*rows, *observed):
+        key = row.get('session_key')
+        stamp = _task_timestamp(row.get('updated_at') or row.get('observed_at'))
+        if key not in last or stamp > last[key]:
+            last[key] = stamp
+        if row.get('live') is True:
+            live.add(key)
+    groups = {}
+    for row in rows:
+        key = row.get('session_key')
+        if (key and key not in live and last[key] < cutoff and row.get('status') == 'doing'
+                and row.get('triage') is None and not future_schedule(row.get('scheduled_for'))):
+            groups.setdefault(key, []).append(row)
+    result = []
+    for key, members in groups.items():
+        for row in members:
+            row['session_stale'] = True
+        first = members[0]
+        result.append({'session_key':key, 'session_title':first.get('session_title'), 'project_id':first.get('project_id'),
+                       'project_label':first.get('project_label'), 'idle_since':last[key].isoformat(),
+                       'task_ids':sorted(row['id'] for row in members)})
+    return sorted(result, key=lambda entry: entry['idle_since'], reverse=True)
 
 
 def place_before(siblings, item, anchor):

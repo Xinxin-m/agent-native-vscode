@@ -6,6 +6,16 @@ const activeStatuses=new Set(['running','starting','waiting','interrupting']);
 const terminal=new Set(['completed','complete','failed','error','interrupted','cancelled','canceled','stopped']);
 const time=(value:unknown)=>{if(typeof value!=='string'&&typeof value!=='number')return undefined;const n=typeof value==='number'?(value<1e12?value*1000:value):Date.parse(value);return Number.isFinite(n)?n:undefined};
 export function formatElapsed(ms:number){const seconds=Math.max(0,Math.floor(ms/1000)),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60),rest=seconds%60;return hours?`${hours}h ${minutes}m ${rest}s`:minutes?`${minutes}m ${rest}s`:`${rest}s`}
+export function timeAgo(at:number,now=Date.now()){
+ const minutes=Math.floor((now-at)/60000),hours=Math.floor(minutes/60),days=Math.floor(hours/24),say=(n:number,unit:string)=>`${n} ${unit}${n===1?'':'s'} ago`;
+ return minutes<1?'just now':hours<1?say(minutes,'minute'):days<1?say(hours,'hour'):say(days,'day');
+}
+// When the agent finished: its last reply. A run's process can close, or the server restart, long after that.
+export function endedAt(phase:string,run:any,events:RunEvent[],lastReply?:string){
+ const reply=Math.max(0,time(lastReply)||0,time(events.filter(e=>e.event==='delta').at(-1)?.ts)||0),end=time(run?.finished_at)??time(events.filter(e=>e.event==='done').at(-1)?.ts);
+ if(['Finished','Compacted','Idle','Last reply'].includes(phase))return reply||end;
+ return ['Failed','Stopped'].includes(phase)?end??(reply||undefined):undefined;
+}
 function callPhase(data:any){
  const name=String(data?.name||'').toLowerCase(),input=data?.input||{};
  if(name==='skill'){const skill=typeof input.skill==='string'?input.skill.trim():'';return skill?`Running skill: ${skill}`:undefined}

@@ -167,6 +167,21 @@ def _quota_status(record, model, now, max_age):
     return (max(values), 'known') if values else (None, 'usage_unknown')
 
 
+def _weekly_reset(record, now):
+    """When the shared weekly quota ends, as epoch seconds; unknown or past sorts last."""
+    for window in record.get('windows') or []:
+        if window.get('kind') != '7d' or not window.get('resets_at'):
+            continue
+        reset = window['resets_at']
+        try:
+            at = float(reset) if isinstance(reset, (int, float)) else datetime.datetime.fromisoformat(reset.replace('Z', '+00:00')).timestamp()
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            continue
+        if at > now:
+            return at
+    return math.inf
+
+
 def resolve_account(data, tool, model=None, account_id=None, session_account_id=None,
                     host_id='mac', auto=None, now=None, max_age=USAGE_FRESH_S):
     """Pure shared launch resolver. Never switches, writes credentials or retries work.
@@ -186,9 +201,11 @@ def resolve_account(data, tool, model=None, account_id=None, session_account_id=
     wanted = session_account_id or account_id or active
     if not isinstance(wanted, str) or not PROFILE.fullmatch(wanted):
         raise ValueError('Invalid account identifier')
-    rows = []
+    rows, resets, emails = [], {}, {}
     for profile in profiles:
         rec = data.get('cache', {}).get(profile['id']) or profile.get('usage') or {}
+        resets[profile['id']] = _weekly_reset(rec, now) if tool == 'claude' else math.inf
+        emails[profile['id']] = str(rec.get('email') or profile.get('email') or '').casefold()
         models = profile.get('models')
         eligible = profile.get('eligible') is not False and not profile.get('disabled')
         if models is not None:
@@ -211,15 +228,29 @@ def resolve_account(data, tool, model=None, account_id=None, session_account_id=
             threshold = 90
         if not math.isfinite(threshold) or not 0 < threshold <= 100:
             threshold = 90
-        if current['percent'] is None:
+        tiers = auto.get('priority') or []
+
+        def tier(row):
+            return next((i for i, t in enumerate(tiers) if emails[row['account_id']] in t), len(tiers))
+
+        def order(row):  # the quota that ends soonest is spent first, then the most headroom
+            return tier(row), resets[row['account_id']], row['percent'], row['account_id']
+        usable = [r for r in rows if r['eligible'] and r['percent'] is not None and r['percent'] < threshold]
+        best = min(usable, key=order, default=None)
+        if best and tiers and tier(best) < tier(current):
+            selected, reason = best['account_id'], 'priority_tier'
+        elif current['percent'] is None:
             reason = current['status']
         elif current['percent'] >= threshold:
             alternatives = [r for r in rows if r['eligible'] and r['percent'] is not None and r['percent'] < threshold]
             if alternatives:
-                selected = min(alternatives, key=lambda r: (r['percent'], r['account_id']))['account_id']
+                selected = min(alternatives, key=order)['account_id']
                 reason = 'more_model_headroom'
             else:
                 reason = 'no_known_headroom'
+        elif not auto.get('pools') and resets[best['account_id']] < resets[wanted]:
+            # With a local pool on, the proxy picks the paying account (pools.rank), not the profile.
+            selected, reason = best['account_id'], 'earliest_reset'
     return {'account_id': selected, 'previous_account_id': active, 'host_id': host_id,
             'provider': tool, 'model': model or None, 'reason': reason,
             'changed': selected != active, 'at': now, 'candidates': rows}
@@ -256,10 +287,10 @@ def select_quota_failover(tool, model, source_account_id, attempted_account_ids=
             continue
         percent, status = _quota_status(rec, model, time.time(), USAGE_FRESH_S)
         if status == 'known' and percent < 100:
-            choices.append((percent, aid))
+            choices.append((_weekly_reset(rec, time.time()) if tool == 'claude' else math.inf, percent, aid))
     if not choices:
         return None
-    percent, aid = min(choices)
+    _, percent, aid = min(choices)
     return {'account_id': aid, 'reason': 'confirmed_quota_limit', 'percent': percent}
 
 
@@ -678,9 +709,13 @@ def build_cli_launch(host_id, tool, cwd, account_id=None, session_id=None, model
         current = next((a for a in routing['accounts'] if a.get('tool') == tool and a.get('id') == active), None)
         if not current or current.get('logged_in') is False or current.get('disabled') or current.get('eligible') is False:
             routing['state']['active'] = dict(routing['state']['active'], **{tool: catalog_account(host, tool, model)})
+    auto = host.get('auto_switch')
+    if tool == 'claude':
+        import pools
+        auto = dict(auto or {}, pools=False, priority=pools.read_priority().get(pools.POOL_OF[tool]))
     selection = resolve_account(routing, tool, model, account_id,
                                 account_id if session_id else None, host_id=host_id,
-                                auto=host.get('auto_switch'))
+                                auto=auto)
     wanted = selection['account_id']
     request = dict(host_id=host_id, machine_id=host['machine_id'], job_id=host.get('job_id'),
                    tool=tool, cwd=cwd, account_id=wanted, session_id=session_id, model=model,
@@ -1048,7 +1083,7 @@ def resolve_session_owner(request):
     return {'ok': True, 'account_id': selection['account_id'], 'ownership': selection.get('ownership') or 'transcript_owner'}
 
 
-CLAUDE_AUTH_URL = re.compile(rb'https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]+')
+CLAUDE_AUTH_URL = re.compile(rb'https://claude\.(?:com/cai|ai)/oauth/authorize\?[^\s\x1b\x07]+')
 
 
 def _account_executable(tool, env):

@@ -21,6 +21,16 @@ LISTS = ('recent', 'flagged', 'archive', 'unclassified')
 RUN_DONE = {'completed', 'failed', 'interrupted'}
 
 
+def model_label(provider, model):
+    provider_name = 'Claude' if provider == 'claude' else 'Codex' if provider == 'codex' else 'Unknown provider'
+    family_pattern = {
+        'claude': r'^(?:claude-)?(fable|opus|sonnet|haiku)\b',
+        'codex': r'^gpt-.*-(astra|sol|terra|luna)\b',
+    }.get(provider)
+    match = re.match(family_pattern, model, re.I) if model and family_pattern else None
+    return ' '.join(filter(None, (provider_name, match.group(1).title() if match else model)))
+
+
 def _iso(now=None):
     moment = dt.datetime.fromtimestamp(time.time() if now is None else now, dt.timezone.utc)
     return moment.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (moment.microsecond // 1000)

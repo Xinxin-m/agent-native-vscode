@@ -20,7 +20,7 @@ PORTABLE_FILES = (
     'integration/qa/draft-preservation.py', 'integration/qa/test_install_guard.py', 'integration/qa/test_idle_install.py',
     'integration/qa/test_export_source.py', 'integration/qa/agent-map-timeout.cjs',
 )
-UPSTREAM_PATHS = ('src', 'product.json', 'build/gulpfile.vscode.ts')
+UPSTREAM_PATHS = ('src', 'product.json', 'build/gulpfile.vscode.ts', 'build/lib/electron.ts')
 EXCLUDED = {'node_modules', 'dist', '.git', 'test-results', 'playwright-report', '__pycache__'}
 
 def collect(root):
@@ -56,7 +56,7 @@ def collect(root):
                 continue
             if path.is_symlink():
                 raise ValueError('Unexpected symlink: ' + str(path))
-            if path.is_file():
+            if path.is_file() and path.name != 'local-paths.json':
                 if path.parent == media and path.name in chunks and path.name not in reachable:
                     continue
                 add(path)

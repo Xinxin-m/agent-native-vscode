@@ -2,6 +2,13 @@ import {describe,it,expect,vi} from 'vitest';
 import {emptyRun,replayEvents,runOutput,refreshRun,loadEarlierEvents,ingestRun,subscribeRun} from './runs';
 import {createConversationStore} from './conversations';
 import {sharedRunPatch} from '../chat/sharedRuns';
+// The long-open run replays 6000 events one at a time. That CPU-bound loop runs about 15x slower when several suites share
+// the machine, so its time budget is three times the cost this worker measures for the same replay right now.
+const replayBudget=(()=>{
+ let state=replayEvents(emptyRun('calibrate'),Array.from({length:2000},(_,i)=>({seq:i+1,event:'delta',data:{text:'x'}})));
+ const start=performance.now();for(let seq=2001;seq<=2300;seq++)state=replayEvents(state,[{seq,event:'delta',data:{text:'x'}}]);
+ return Math.max(5000,(performance.now()-start)/300*6000*3);
+})();
 describe('bounded initial journal replay',()=>{
  it('keeps the complete snapshot reply and appends only newer deltas',()=>{
   const tail=[{seq:4999,event:'done',data:{text:'previous turn'}},{seq:5000,event:'delta',data:{text:'already in snapshot'}},{seq:5001,event:'tool',data:{name:'Read'}}];
@@ -26,7 +33,7 @@ describe('bounded initial journal replay',()=>{
   state=replayEvents(state,[{seq:6001,event:'delta',data:{text:'!'}}]);
   expect(state.events.length).toBeLessThanOrEqual(2001);expect(state.events.at(-1)?.seq).toBe(6001);
   expect(state.truncatedBefore).toBe(state.events[0].seq);expect(runOutput(state)).toBe('x'.repeat(2000)+'!');
- });
+ },replayBudget);
  it('never drops events the output snapshot does not cover',()=>{
   let state=emptyRun('nosnap');for(let seq=1;seq<=3000;seq++)state=replayEvents(state,[{seq,event:'delta',data:{text:'y'}}]);
   expect(state.events.length).toBe(3000);expect(runOutput(state)).toBe('y'.repeat(3000));

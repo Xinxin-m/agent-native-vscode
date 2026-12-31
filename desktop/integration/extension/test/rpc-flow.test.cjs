@@ -116,3 +116,38 @@ test('native pickers cannot block the clipboard or a durable chat send',async()=
   assert.equal(await choosing,'picker');
  }
 });
+
+test('a list view that can merge receives only the rows that changed; others still receive the whole list',()=>{
+ const a={key:'a',title:'A'},b={key:'b',title:'B'},c={key:'c',title:'C'};
+ const projects={v:1},first={revision:'d1',chats:[a,b],views:{},projects},second={revision:'d2',chats:[a,c],views:{v:2},projects};
+ assert.equal(flow.scopeState(first,undefined,undefined,true),first);
+ assert.deepEqual(flow.scopeState(second,undefined,'d1',true),{delta:true,since:'d1',revision:'d2',changed:[c],removed:['b'],same:['projects'],state:{views:{v:2}}});
+ assert.equal(flow.scopeState(second,undefined,'d1'),second);
+ assert.equal(flow.scopeState(second,undefined,'never-served',true),second);
+ assert.deepEqual(flow.scopeState(second,undefined,'d2',true),{unchanged:true,revision:'d2'});
+});
+
+test('cluster refreshes and image lookups do not hold the send lane',async()=>{
+ for(const path of ['/api/remote_sync/activity','/api/files/reference']){
+  const slow=deferred(),dispatch=flow.createDispatcher(async m=>{if(m.tag==='slow')await slow.promise;return m.tag});
+  const held=dispatch({action:'api',path,body:{},tag:'slow'});
+  assert.equal(await dispatch({action:'api',path:'/api/runs',body:{message:'m'},tag:'send'}),'send');
+  slow.resolve();assert.equal(await held,'slow');
+ }
+});
+
+test('sections a server leaves out as unchanged keep their objects; a server that sends them all still works',()=>{
+ const held={revision:'a',chats:[{key:'k'}],projects:{big:1},views:{v:1}},base={delta:true,since:'a',revision:'b',changed:[],removed:[]};
+ const light=flow.mergeStateDelta(held,{...base,same:['projects'],state:{views:{v:2}}});
+ assert.equal(light.projects,held.projects);assert.deepEqual(light.views,{v:2});assert.equal('same' in light,false);
+ assert.deepEqual(flow.mergeStateDelta(held,{...base,state:{views:{v:3}}}),{revision:'b',chats:held.chats,views:{v:3}});
+ assert.throws(()=>flow.mergeStateDelta(held,{...base,same:['never-held'],state:{}}),/delta/);
+});
+
+test('a chat pane receives only the runs of its own chats',()=>{
+ const runs=[{id:'1',key:'a'},{id:'2',conversation_key:'a',key:'draft'},{id:'3',key:'b'},{id:'4'}],value={ok:true,notice_center:2,runs};
+ assert.deepEqual(flow.scopeRuns(value,['a']),{ok:true,notice_center:2,runs:[runs[0],runs[1]]});
+ assert.deepEqual(flow.scopeRuns(value,['a','b'],'4').runs,runs);
+ assert.deepEqual(flow.scopeRuns(value,[],undefined).runs,[]);
+ assert.equal(value.runs.length,4);
+});

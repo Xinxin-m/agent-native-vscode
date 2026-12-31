@@ -27,4 +27,10 @@ export async function api<T = any>(path: string, body?: any, signal?: AbortSigna
   if(body!==undefined&&['/api/files/roots','/api/files/roots/remove'].includes(path.split('?')[0]))window.dispatchEvent(new Event('library-workspaces-changed'));
   return data as T;
 }
+// Runs fn now, every ms while the tab is visible, and once when it is shown again.
+export function pollWhileVisible(fn:()=>void, ms:number) {
+  const tick = () => { if (!document.hidden) fn(); };
+  fn(); const timer = setInterval(tick, ms); document.addEventListener('visibilitychange', tick);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+}
 export const query = (path:string, values:Record<string,any>) => path + '?' + new URLSearchParams(Object.entries(values).filter(([,v])=>v!==undefined && v!==null).map(([k,v])=>[k,String(v)])).toString();

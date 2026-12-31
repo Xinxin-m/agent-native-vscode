@@ -40,7 +40,7 @@ export function PlaceProblems({places}:{places:Place[]}){
 
 export function PlaceTags({row,disabled,onSignIn}:{row:PlaceRow;disabled:boolean;onSignIn:(row:PlaceRow,tag:PlaceTag)=>void}){
  return <div className="place-tags">{row.tags.map(tag=>['signed-out','attention'].includes(tag.state)
-  ?<button type="button" key={tag.place.id} className={'place-tag is-'+tag.state} title={tag.title} disabled={disabled} onClick={()=>onSignIn(row,tag)}><i/>{tag.place.label}</button>
+  ?<button type="button" key={tag.place.id} className={'place-tag is-'+tag.state} title={tag.title} aria-label={'Sign in to '+(row.email||row.name)+' on '+tag.place.label} disabled={disabled} onClick={()=>onSignIn(row,tag)}><i/>{tag.place.label}</button>
   :<span key={tag.place.id} className={'place-tag is-'+tag.state} title={tag.title}><i/>{tag.place.label}</span>)}</div>;
 }
 
@@ -69,7 +69,12 @@ export function useRemoteSignIn(){
  async function start(place:Place,rowKey:string,tool:string,accountId:string|undefined,label:string){
   setBusy(true);setFeedback(null);
   try{
-   const id=accountId||(await request(place.id,'add',{provider:tool,label})).account_id;
+   let id=accountId;
+   if(!id){
+    id=(await request(place.id,'add',{provider:tool,label})).account_id;
+    const fresh=await probeExecutionHost(place.id);
+    if(!fresh.can_execute||!fresh.accounts?.some(a=>a.id===id))throw Error('The account is not visible on '+place.label+' yet. Try signing in once the host check finishes.');
+   }
    const result=await request(place.id,'login',{account_id:id,provider:tool});
    setLogin({...result,account_id:id,place,rowKey});setCode('');
   }catch(error:any){setFeedback({rowKey,text:error.message});}

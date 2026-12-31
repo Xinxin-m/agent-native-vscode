@@ -1,6 +1,7 @@
 "use strict";
-const vscode=require('vscode');const {editMarkdown}=require('./markdown-source.cjs');const {randomBytes}=require('node:crypto');const {inspectHtml,editHtml,previewHtml,resolveHtmlAssets,markdownImageSources}=require('./html-source.cjs');const {createAssetLoader}=require('./document-assets.cjs');
-function register(context,services){
+const vscode=require('vscode');const {editMarkdown}=require('./markdown-source.cjs');const {randomBytes}=require('node:crypto');const pageFiles=require('./page-files.cjs');const {inspectHtml,editHtml,previewHtml,resolveHtmlAssets,markdownImageSources}=require('./html-source.cjs');const {createAssetLoader}=require('./document-assets.cjs');
+function register(context,services,usage){
+ const capture=(m,kind)=>m?.type==='ui-events'&&(usage?.receive(m.events,kind),true);
  const bridge=require('./bridge.cjs'),base=()=>bridge.endpoint(vscode.workspace.getConfiguration('library').get('endpoint'));
  const assets=services||{api:(p,b)=>bridge.request(base(),p,b),bytes:p=>bridge.requestBytes(base(),p)};
  context.subscriptions.push(vscode.window.registerCustomEditorProvider('library.pdf',{
@@ -20,22 +21,22 @@ function register(context,services){
      const data=Buffer.from(await vscode.workspace.fs.readFile(document.uri)).toString('base64');
      if(disposed)return;
      version=next;
-     const nonce=randomBytes(24).toString('base64'),uri=n=>panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri,'media',n)).with({query:'v='+encodeURIComponent(nonce)});
+     const nonce=randomBytes(24).toString('base64'),uri=pageFiles(vscode,panel.webview,vscode.Uri.joinPath(context.extensionUri,'media'));
      panel.webview.html=`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' ${panel.webview.cspSource}; worker-src blob: ${panel.webview.cspSource}; connect-src ${panel.webview.cspSource}; style-src ${panel.webview.cspSource} 'unsafe-inline';"><link rel="stylesheet" href="${uri('document.css')}"></head><body><div id="toolbar"><button id="renew">Renew</button><button id="previous">Previous page</button><button id="next">Next page</button><button id="zoomOut">Zoom out</button><button id="zoomIn">Zoom in</button><span id="status" role="status">Loading PDF…</span></div><div id="document"></div><script nonce="${nonce}">window.__PDF_BOOT__={data:'${data}'};</script><script nonce="${nonce}" type="module" src="${uri('pdf.js')}"></script></body></html>`;
     }finally{busy=false;}
    }
    await refresh();
    const timer=setInterval(()=>{if(panel.visible)void refresh().catch(()=>{});},3000);
    timer.unref();
-   const receive=panel.webview.onDidReceiveMessage(m=>{if(m?.type==='renew')void refresh(true).catch(e=>vscode.window.showErrorMessage(e.message));});
+   const receive=panel.webview.onDidReceiveMessage(m=>{if(capture(m,'pdf'))return;if(m?.type==='renew')void refresh(true).catch(e=>vscode.window.showErrorMessage(e.message));});
    panel.onDidDispose(()=>{disposed=true;clearInterval(timer);receive.dispose();});
   }
  },{webviewOptions:{retainContextWhenHidden:true}}));
  async function resolveCustomTextEditor(document,panel){
-  if(await require('./document-review.cjs').resolveReviewEditor(vscode,context,document,panel,assets))return;
+  if(await require('./document-review.cjs').resolveReviewEditor(vscode,context,document,panel,assets,usage))return;
   const format=/\.html?$/i.test(document.uri.path)?'html':'markdown';let original=document.getText(),model=format==='html'?inspectHtml(original):null,applying=false,queue=Promise.resolve();
   panel.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media'),document.uri]};
-  const nonce=randomBytes(24).toString('base64'),uri=n=>panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri,'media',n)).with({query:'v='+encodeURIComponent(nonce)});
+  const nonce=randomBytes(24).toString('base64'),uri=pageFiles(vscode,panel.webview,vscode.Uri.joinPath(context.extensionUri,'media'));
   async function snapshot(){
    const version=document.version,text=document.getText(),loader=await createAssetLoader({uri:document.uri,...assets});
    const imageAssets=Object.create(null);let preview=null;
@@ -46,7 +47,7 @@ function register(context,services){
   }
   const boot=await snapshot();original=boot.text;model=boot.model;
   panel.webview.html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' ${panel.webview.cspSource}; style-src ${panel.webview.cspSource} 'unsafe-inline' data:; font-src ${panel.webview.cspSource} data:; img-src ${panel.webview.cspSource} data:; frame-src 'self' about:; connect-src 'none';"><link rel="stylesheet" href="${uri('katex.css')}"><link rel="stylesheet" href="${uri('document.css')}"></head><body><div id="toolbar"><button id="save">Save</button><button id="recover" hidden>Recover draft as a copy</button><span id="status">${format==='markdown'?'Markdown':'HTML'} · Edit directly</span></div><div id="document"></div><script nonce="${nonce}">window.__DOCUMENT_BOOT__=${JSON.stringify(boot).replace(/</g,'\\u003c')};</script><script nonce="${nonce}" type="module" src="${uri('document.js')}"></script></body></html>`;
-  const receive=panel.webview.onDidReceiveMessage(m=>{queue=queue.then(async()=>{
+  const receive=panel.webview.onDidReceiveMessage(m=>{if(capture(m,'document'))return;queue=queue.then(async()=>{
    if(m.type==='save'){if(!await document.save())throw Error('Could not save the document');await panel.webview.postMessage({type:'diskSaved'});return;}
    if(m.type==='recover'){const text=m.draft?.text||JSON.stringify(m.draft,null,2);const copy=await vscode.workspace.openTextDocument({content:text,language:format==='markdown'?'markdown':'json'});await vscode.window.showTextDocument(copy);return;}
    if(m.type!=='edit')return;

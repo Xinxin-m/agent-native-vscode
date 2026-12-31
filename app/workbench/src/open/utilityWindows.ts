@@ -1,9 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
-import type {Destination,Resource,UtilityPlacement} from '../state/types';
+import type {Destination,LinkHow,Resource,UtilityPlacement} from '../state/types';
 import {encodeResource} from './links';
 
 type GroupChoice={id:string;label:string;saved:boolean;select:()=>void};
-type Open=(resource:Resource,destination?:Destination,groupId?:string)=>void;
+type Open=(resource:Resource,destination?:Destination,groupId?:string,how?:LinkHow)=>void;
 const query=new URLSearchParams(location.search);
 export const utilityWindow=query.get('utility')==='1';
 export const utilityKinds=new Set(['settings','notifications','recent','projects']);
@@ -23,7 +23,7 @@ export function useUtilityWindows(open:Open,choices:GroupChoice[],placement:Util
    if(!msg||typeof msg.type!=='string')return;
    if(child.current&&event.source===child.current){
     if(msg.type==='library-utility-ready')child.current.postMessage({type:'library-utility-groups',groups:JSON.parse(groupSignature)},location.origin);
-    if(msg.type==='library-utility-open')latest.current.open(msg.resource,msg.destination);
+    if(msg.type==='library-utility-open')latest.current.open(msg.resource,msg.destination,undefined,msg.how);
     if(msg.type==='library-utility-group')latest.current.choices.find(group=>group.id===msg.id)?.select();
    } else if(hasOwner()&&event.source===window.opener&&msg.type==='library-utility-groups')setRemoteGroups(msg.groups);
   };
@@ -32,10 +32,10 @@ export function useUtilityWindows(open:Open,choices:GroupChoice[],placement:Util
   if(hasOwner())window.opener.postMessage({type:'library-utility-ready'},location.origin);
   return ()=>window.removeEventListener('message',receive);
  },[groupSignature]);
- const openPage:Open=(resource,destination,groupId)=>{
+ const openPage:Open=(resource,destination,groupId,how)=>{
   const utility=utilityKinds.has(resource.kind);
   if(hasOwner()&&!utility&&(!destination||destination==='tab')){
-   window.opener.postMessage({type:'library-utility-open',resource,destination},location.origin);
+   window.opener.postMessage({type:'library-utility-open',resource,destination,how},location.origin);
    window.close();return;
   }
   if(popup)setPopup(null);
@@ -50,7 +50,7 @@ export function useUtilityWindows(open:Open,choices:GroupChoice[],placement:Util
     notify('Your browser blocked the new window. Opened in this pane.');
    }
   }
-  open(resource,destination,groupId);
+  open(resource,destination,groupId,how);
  };
  let tabGroups=choices;
  if(hasOwner())tabGroups=remoteGroups.map(group=>({...group,select:()=>{

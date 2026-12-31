@@ -57,12 +57,21 @@ DEFAULT_USER_CONTEXT = (
     "The user is a technical professional who uses AI assistants for work "
     "projects, research, and maintaining their own tools and infrastructure.")
 
+TITLE_GUIDANCE = """Name the concrete question, task, or decision the user would look for in the sidebar.
+Put the distinguishing subject in the first few words and add the specific action, question, or deliverable.
+Use the user's names for features, files, datasets, and concepts when they distinguish the chat.
+Treat greetings, pasted background, and workspace names as context. Follow explicit corrections to the task.
+Avoid generic titles like “Research Update” and claims that work succeeded when the user only requested it.
+Use 4–9 words in English or a similarly short phrase in the language of the request. Preserve technical names and acronyms.
+Examples of the desired specificity: “Notebook PDF Export Drops Figure Captions” and “做市商库存回归的样本筛选”."""
+
 FIRST_PROMPT = """Label AI-assistant chats for a personal chat-history dashboard. {context}
 
 Return STRICT JSON only (no prose, no code fences): an array with one object per chat:
-[{{"i": <number>, "title": "specific 3-8 word title; put the distinguishing subject first, then the task or outcome", "description": "one sentence", "tags": ["up to 6 short lowercase keywords"], "project": "<exact name from PROJECTS, or none>"}}]
+[{{"i": <number>, "title": "short title", "description": "one sentence", "tags": ["up to 6 short lowercase keywords"], "project": "<exact name from PROJECTS, or none>"}}]
 
-A tab shows only the first few words. Keep the named file, feature, dataset or decision that distinguishes this thread. For example, use “Codex pool sign-out isolation” or “Surge quoting hypothesis review”. Skip greetings and labels such as “Help with project”. Preserve the language of the request.
+{title_guidance}
+Read the user turns in order. Title the work they are pursuing, taking later clarifications into account.
 
 PROJECTS (choose the one the chat advances; none if no project fits):
 {projects}
@@ -74,9 +83,14 @@ CHATS
 
 DAILY_PROMPT = """Update labels of AI-assistant chats for a personal dashboard. {context}
 
-Each chat shows its CURRENT title, tags and project, then only what is NEW since it was labelled (newest first). Change as little as possible.
+Each chat shows its CURRENT title, tags and project, then only what is NEW since it was labelled (newest first).
 Return STRICT JSON only (no prose, no code fences): an array with one object per chat:
-[{{"i": <number>, "title": "keep" or a specific 3-8 word title only if the chat's focus clearly moved or its current title is generic, "add": ["new tags"], "drop": ["tags that no longer fit"], "project": "keep" or an exact name from PROJECTS that clearly fits better}}]
+[{{"i": <number>, "title": "keep" or a short replacement title, "add": ["new tags"], "drop": ["tags that no longer fit"], "project": "keep" or an exact name from PROJECTS that clearly fits better}}]
+
+{title_guidance}
+Return "keep" for a fitting title when the new turns are routine follow-ups, progress checks, or minor edits.
+Rename when the new turns establish a different primary task or supply the specific subject or deliverable missing from a vague or misleading title.
+When a follow-up clarifies the same task, keep its distinguishing subject in the replacement.
 
 PROJECTS:
 {projects}
@@ -345,24 +359,44 @@ def _answers(turns):
     return [t for t in turns if t.get("role") == "assistant" and t.get("channel") != "analysis"]
 
 
+def _prompt_excerpt(text, cap):
+    """Keep the opening context and the request often stated at the end."""
+    text = " ".join(text.split())
+    gap = " … "
+    if len(text) <= cap or cap <= len(gap) + 1:
+        return text[:cap]
+    head = (cap - len(gap)) // 2
+    tail = cap - len(gap) - head
+    return text[:head].rstrip() + gap + text[-tail:].lstrip()
+
+
 def first_excerpt(meta, chat, cap, user_turns):
-    """Bounded first user prompts and folder, never assistant output."""
-    turns = chat.get("turns", [])
-    parts = []
-    seed = meta.get("task_title") or user_task_text(meta.get("title_seed"))
-    if seed:
-        parts.append("title seed: " + _clip(seed, 80))
-    parts.append("dir: " + (os.path.basename(chat.get("cwd") or "") or "?"))
-    for t in turns:
+    """Give each selected user turn room for its request within the chat budget."""
+    if cap <= 0 or user_turns <= 0:
+        return ""
+    prompts = []
+    for t in chat.get("turns", []):
         if t.get("role") != "user" or t.get("internal_handoff_seed"):
             continue
         prompt = user_task_text(t.get("text"))
         if prompt and not generic_title(prompt):
-            parts.append("USER: " + _clip(prompt, 700))
-            user_turns -= 1
-            if user_turns <= 0:
+            prompts.append(prompt)
+            if len(prompts) == user_turns:
                 break
-    return "\n".join(parts)[:cap]
+    workspace = "Workspace hint: " + (os.path.basename(chat.get("cwd") or "") or "?")
+    if not prompts:
+        seed = meta.get("task_title") or user_task_text(meta.get("title_seed"))
+        return (f"Title hint: {_clip(seed, 80)}\n{workspace}" if seed else workspace)[:cap]
+
+    prefix = "USER: "
+    turn_overhead = len(prefix) + 1  # prefix and newline
+    per_turn = min(700, (cap + 1) // len(prompts) - turn_overhead)
+    if per_turn <= 0:
+        return _prompt_excerpt(prompts[-1], cap)
+    excerpt = "\n".join(prefix + _prompt_excerpt(prompt, per_turn) for prompt in prompts)
+    if len(excerpt) + 1 + len(workspace) <= cap:
+        excerpt += "\n" + workspace
+    return excerpt
 
 
 def turn_after_user(turns, n_user):
@@ -389,19 +423,22 @@ def through_turn(rec, turns):
 
 def delta_excerpt(turns, through, cap):
     """Only user prompts added since the label, newest first, within `cap` characters."""
+    if cap <= 0:
+        return ""
     start = through if through is not None and through <= len(turns) else max(0, len(turns) - 6)
     out, used = [], 0
+    prefix = "U: "
+    if cap <= len(prefix):
+        prefix = ""
     for t in reversed(turns[start:]):
         if t.get("role") != "user" or t.get("internal_handoff_seed"):
             continue
         prompt = user_task_text(t.get("text"))
         if not prompt or generic_title(prompt):
             continue
-        line = "U: " + _clip(prompt, 350)
+        line = prefix + _prompt_excerpt(prompt, min(350, cap - len(prefix)))
         if used + len(line) > cap:
-            if out:
-                break
-            line = line[:cap]
+            break
         out.append(line)
         used += len(line) + 1
     return "\n".join(out)
@@ -425,6 +462,7 @@ def current_project(proj, key):
 def _prompt_header(cfg, proj):
     rules = [str(r) for r in (cfg.get("project_rules") or []) if str(r).strip()]
     return {"context": cfg.get("user_context") or DEFAULT_USER_CONTEXT,
+            "title_guidance": TITLE_GUIDANCE,
             "projects": "\n".join("- " + n for n in project_choices(proj)) or "- (none yet)",
             "rules": ("PROJECT RULES:\n" + "\n".join("- " + r for r in rules) + "\n") if rules else ""}
 

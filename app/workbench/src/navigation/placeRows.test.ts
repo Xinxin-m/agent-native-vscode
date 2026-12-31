@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {placeRows,placeProblem,placeFromHost} from './accountRows';
+import {placeRows,localProfileForEmail,placeProblem,placeFromHost} from './accountRows';
 
 const mac=[{id:'claude-default',tool:'claude',label:'Default',email:'r@example.com',logged_in:true},{id:'claude-acme',tool:'claude',label:'',email:'x@example.com',logged_in:true},{id:'claude-old',tool:'claude',label:'Old',email:'o@example.com',logged_in:false,previously_used:true},{id:'claude-broken',tool:'claude',label:'Broken',email:'b@example.com',logged_in:true,error:'usage unavailable: credential lookup failed'}];
 const sc={id:'sc',label:'Compute cluster',accounts:[{id:'claude-default',tool:'claude',label:'claude-default',email:'x@example.com',logged_in:true},{id:'claude-solo',tool:'claude',label:'Solo',email:'s@example.com',logged_in:true},{id:'claude-off',tool:'claude',label:'Off',logged_in:false},{id:'codex-default',tool:'codex',email:'x@example.com',logged_in:true}]};
@@ -12,8 +12,8 @@ describe('account rows by identity with one tag per place',()=>{
   expect(tags(rows,'claude-acme')).toEqual([['mac','signed-in'],['sc','active']]);
   expect(tags(rows,'claude-default')).toEqual([['mac','signed-in'],['sc','signed-out']]);
  });
- it('keeps a cluster-only account as its own row with only its place',()=>{
-  expect(tags(rows,'sc:claude-solo')).toEqual([['sc','signed-in']]);
+ it('offers Mac sign-in for a cluster-only account with a verified email',()=>{
+  expect(tags(rows,'sc:claude-solo')).toEqual([['mac','signed-out'],['sc','signed-in']]);
   expect(tags(rows,'sc:claude-off')).toEqual([['sc','signed-out']]);
   expect(rows.some(r=>r.key==='sc:codex-default')).toBe(false);
  });
@@ -72,5 +72,26 @@ describe('remote place problem line',()=>{
   expect(placeProblem('Compute cluster','ready',[{id:'codex-default',logged_in:false}])).toBe('Compute cluster: codex-default signed out');
   expect(placeProblem('Compute cluster','ready',[{id:'a',logged_in:false},{id:'b',label:'B',logged_in:false}])).toBe('Compute cluster: 2 accounts signed out');
   expect(placeProblem('Compute cluster','ready',[{id:'a',logged_in:true},{id:'c',logged_in:false,disabled:true}])).toBe('');
+ });
+});
+
+describe('signing in to the same account on another host',()=>{
+ it('groups the same verified identity from two remote hosts and offers Mac sign-in once',()=>{
+  const partner={id:'second-mac',label:'Second Mac',accounts:[{id:'claude-default',tool:'claude',email:'S@example.com',logged_in:true}]};
+  const rows=placeRows('claude',mac,[...places,partner],[]);
+  expect(tags(rows,'sc:claude-solo')).toEqual([['mac','signed-out'],['sc','signed-in'],['second-mac','signed-in']]);
+  expect(rows.some(r=>r.key==='second-mac:claude-default')).toBe(false);
+ });
+ it('reuses an isolated profile that is hidden as a duplicate of a different account',()=>{
+  const duplicate={id:'claude-email-profile',tool:'claude',label:'s@example.com',email:'r@example.com',logged_in:true,duplicate_of:'claude-default'};
+  const rows=placeRows('claude',mac,places,[],[...mac,duplicate]);
+  const tag=rows.find(r=>r.key==='sc:claude-solo')?.tags[0];
+  expect([tag?.state,tag?.account.id]).toEqual(['signed-out',duplicate.id]);
+  expect(localProfileForEmail('claude','s@example.com',[{...duplicate,duplicate_of:undefined}])).toBeUndefined();
+ });
+ it('reuses the saved profile for a matching pending email and never uses the global login by label',()=>{
+  const pending={id:'claude-pending',tool:'claude',label:'Account 2',expected_email:'s@example.com',logged_in:false};
+  const global={id:'claude-default',tool:'claude',label:'s@example.com',is_default:true,logged_in:false};
+  expect(localProfileForEmail('claude','S@example.com',[global,pending])).toBe(pending);
  });
 });

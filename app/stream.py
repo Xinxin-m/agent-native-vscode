@@ -23,6 +23,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import clis  # noqa: E402
+import live_refresh  # noqa: E402
+from indexer import instant, place_prompt  # noqa: E402
 
 DATA = os.path.join(HERE, "data")
 CHATS = os.path.join(DATA, "chats")
@@ -185,9 +187,117 @@ def _already_has(turns, message, reply):
     return False
 
 
-def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_asst):
+def claude_steered_projection(events, message, started, session_id=None):
+    """Keep one ordered timeline when an execution contains human follow-ups."""
+    if not any(e['event'] == 'steered' and e['data'].get('message') for e in events):
+        return None
+
+    turns = [{'role': 'user', 'text': message, 'ts': started}]
+    chunks = []
+    last_at = started
+    root_event = True
+
+    def flush():
+        text = ''.join(chunks).strip()
+        if text:
+            turns.append({'role': 'assistant', 'text': text, 'ts': last_at})
+        chunks.clear()
+
+    for event in events:
+        data = event['data']
+        if event['event'] == 'delta' and root_event and data.get('text'):
+            chunks.append(data['text'])
+            last_at = event['ts']
+        elif event['event'] == 'steered' and data.get('message'):
+            flush()
+            # The receipt can come minutes after she sent it.
+            place_prompt(turns, {'role': 'user', 'text': data['message'], 'ts': data.get('sent_at') or event['ts'], 'steer': True})
+        elif event['event'] == 'provider_event':
+            native = data.get('event') or {}
+            root_event = not native.get('parent_tool_use_id') and (
+                not session_id or native.get('session_id') in (None, session_id))
+            if not root_event:
+                continue
+            body = native.get('event') or {}
+            if native.get('type') == 'stream_event' and body.get('type') == 'content_block_stop':
+                flush()
+            elif native.get('type') == 'result' and not native.get('is_error'):
+                flush()
+                result = native.get('result')
+                origin = native.get('origin')
+                task_result = isinstance(origin, dict) and origin.get('kind') == 'task-notification'
+                if result and not task_result and turns[-1]['role'] == 'user':
+                    turns.append({'role': 'assistant', 'text': result, 'ts': event['ts']})
+    flush()
+    return turns
+
+
+def merge_steered_projection(saved, projected):
+    """Reconcile journal rows against the native transcript one exchange at a time."""
+    def normalized(text):
+        return re.sub(r'\s+', '', text or '')
+
+    result = list(saved)
+    # Bound the first match to this execution, so a repeated older prompt is kept.
+    cursor = next((i for i, row in enumerate(result)
+                   if instant(row.get('ts')) >= instant(projected[0]['ts']) - 2), len(result))
+    for row in projected:
+        stamp = instant(row['ts'])
+        text = normalized(row['text'])
+        if row['role'] == 'user':
+            match = next((i for i in range(cursor, len(result))
+                          if result[i]['role'] == 'user'
+                          and abs(instant(result[i].get('ts')) - stamp) <= 10
+                          and normalized(result[i].get('text')) == text), None)
+            if match is None:
+                match = next((i for i in range(cursor, len(result))
+                              if instant(result[i].get('ts')) > stamp), len(result))
+                result.insert(match, row)
+            cursor = match + 1
+            continue
+
+        next_prompt = next((i for i in range(cursor, len(result))
+                            if result[i]['role'] == 'user'), len(result))
+        recorded = ''.join(normalized(r.get('text')) for r in result[cursor:next_prompt]
+                           if r['role'] == 'assistant' and r.get('channel') != 'analysis')
+        # A reply that ended as she sent a message can sit on either side of it.
+        beside = any(r['role'] == 'assistant' and abs(instant(r.get('ts')) - stamp) <= 10
+                     and text in normalized(r.get('text')) for r in result)
+        if text not in recorded and not beside:
+            position = next((i for i in range(cursor, next_prompt)
+                             if instant(result[i].get('ts')) > stamp), next_prompt)
+            result.insert(position, row)
+    return result
+
+
+def add_exchange(saved, prompt, reply):
+    """Add what the transcript has not recorded of one run. Returns the rows added."""
+    def normalized(text):
+        return re.sub(r'\s+', '', text or '')
+
+    started, asked, added = instant(prompt['ts']) - 2, None, []
+    for i, row in enumerate(saved):
+        if row['role'] == 'user' and instant(row.get('ts')) >= started and normalized(row.get('text')) == normalized(prompt['text']):
+            asked = i
+            break
+    if asked is None:
+        asked = place_prompt(saved, prompt)
+        added.append(prompt)
+    recorded = ''.join(normalized(r.get('text')) for r in saved[asked + 1:]
+                       if r['role'] == 'assistant' and r.get('channel') != 'analysis')
+    parts = reply['text'].split('\n\n')
+    while parts and normalized(parts[0]) in recorded:
+        parts.pop(0)
+    if parts:
+        saved.append(dict(reply, text='\n\n'.join(parts)))
+        added.append(saved[-1])
+    return added
+
+
+def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_asst, *, projection=None):
     turns = [{"role": "user", "text": message, "ts": t_user},
              {"role": "assistant", "text": reply, "ts": t_asst}]
+    grown = {"n_user": 1, "n_asst": 1, "n_answer": 1}
     with LOCK:
         os.makedirs(CHATS, exist_ok=True)
         cpath = os.path.join(CHATS, key + ".json")
@@ -198,14 +308,34 @@ def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_a
                     "ts_first": t_user, "ts_last": t_asst, "n_user": 0, "n_asst": 0,
                     "n_answer": 0, "last_role": "assistant", "status": "complete",
                     "files_all": [file_path] if file_path else [], "turns": []}
-        if _already_has(chat["turns"], message, reply):
-            return  # the session hook's pipeline run indexed this exchange first
-        chat["turns"].extend(turns)
-        for f in ("n_user", "n_asst", "n_answer"):
-            if isinstance(chat.get(f), int):
-                chat[f] += 1
-        chat["ts_last"] = t_asst
-        chat["last_role"] = "assistant"
+        if projection:
+            merged = merge_steered_projection(chat["turns"], projection)
+            if merged == chat["turns"]:
+                return
+            chat["turns"] = merged
+            chat["n_user"] = sum(row["role"] == "user" for row in merged)
+            chat["n_asst"] = sum(row["role"] == "assistant" for row in merged)
+            chat["n_answer"] = sum(row["role"] == "assistant" and row.get("channel") != "analysis"
+                                   and not row.get("error") for row in merged)
+            chat["last_assistant_ts"] = next(
+                (row["ts"] for row in reversed(merged) if row["role"] == "assistant"
+                 and row.get("channel") != "analysis" and not row.get("error") and row.get("ts")),
+                chat.get("last_assistant_ts", ""))
+            chat["ts_last"] = merged[-1].get("ts") or t_asst
+            chat["last_role"] = merged[-1]["role"]
+        else:
+            if _already_has(chat["turns"], message, reply):
+                return  # the session hook's pipeline run indexed this exchange first
+            added = add_exchange(chat["turns"], *turns)
+            if not added:
+                return
+            asked = sum(r["role"] == "user" for r in added)
+            grown = {"n_user": asked, "n_asst": len(added) - asked, "n_answer": len(added) - asked}
+            for f, n in grown.items():
+                if isinstance(chat.get(f), int):
+                    chat[f] += n
+            chat["ts_last"] = t_asst
+            chat["last_role"] = "assistant"
         _jsave(cpath, chat)
 
         index = _jload(INDEX, None)
@@ -225,9 +355,12 @@ def _persist(key, tool, sid, cwd, file_path, message, reply, is_new, t_user, t_a
             rec["ts_last"] = t_asst
             rec["last_role"] = "assistant"
             for f in ("n_user", "n_asst", "n_answer"):
-                rec[f] = int(rec.get(f) or 0) + 1
+                rec[f] = int(rec.get(f) or 0) + grown[f]
         index[key] = rec
-        _jsave(INDEX, index, indent=1)
+        if projection:
+            for field in ("n_user", "n_asst", "n_answer", "ts_last", "last_role", "last_assistant_ts"):
+                rec[field] = chat[field]
+        live_refresh.save_index(INDEX, index)
 
 
 # ---------------------------------------------------------------- routes

@@ -86,12 +86,11 @@ def debuggable(item):
 
 
 def pick_model(models):
-    """A cheap model id from the live list: the newest Haiku, else the newest Sonnet (the list is newest first)."""
-    for family in ('haiku', 'sonnet'):
-        for m in models:
-            mid = str(m.get('id') or '')
-            if family in mid.lower() and not mid.lower().endswith('[1m]'):
-                return mid
+    """The newest Sonnet id from the live list (the list is newest first), without the 1M-context variant."""
+    for m in models:
+        mid = str(m.get('id') or '')
+        if 'sonnet' in mid.lower() and not mid.lower().endswith('[1m]'):
+            return mid
     return ''
 
 

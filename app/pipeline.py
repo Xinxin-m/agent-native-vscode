@@ -36,6 +36,9 @@ stay a one-liner. Nothing here is specific to one machine or person.
 Post-step: `post_refresh_command` (a command line, unset by default) runs once
 after the passes, still under the lock, so another tool can rebuild views from the
 fresh index. Its exit code is logged and never fails the refresh.
+
+--daily also deletes the event journals of runs finished over 14 days ago
+(broker.py --prune-journals); their run.json stays.
 """
 import argparse
 import datetime
@@ -250,6 +253,9 @@ def main():
     ok = refresh_daily_with_retry(reason=args.reason, full=args.full, uncapped=args.uncapped,
                  parse_only=args.parse_only, wait=args.wait, keep_missing=args.keep_missing,
                  daily=args.daily)
+    if args.daily:
+        with open(LOG_PATH, "a") as log:
+            run_stage(log, "broker.py", ["--prune-journals"], 300)
     if not args.quiet:
         print(("library is current" if ok else
                "refresh incomplete -- see data/refresh.log") + f" ({args.reason})")

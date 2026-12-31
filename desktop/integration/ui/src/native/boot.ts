@@ -1,11 +1,13 @@
 import {resourceState} from './resourceState';
+import {startCapture} from '../usage/start';
 declare const acquireVsCodeApi:any;
 const host=acquireVsCodeApi();
 const boot=(window as any).__LIBRARY_BOOT__;
 const pending=new Map<string,{resolve:Function;reject:Function}>();
 export function rpc(action:string,args:any={}):Promise<any>{const id=crypto.randomUUID();return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});host.postMessage({type:'rpc',id,action,...args});});}
 (window as any).libraryRpc=rpc;
-window.addEventListener('message',e=>{const m=e.data;if(m?.type==='reply'&&pending.has(m.id)){const p=pending.get(m.id)!;pending.delete(m.id);if(m.error){const error:any=new Error(m.error);Object.assign(error,m.details);p.reject(error);}else p.resolve(m.value);}if(m?.type==='filesContext'&&boot.kind==='files'){boot.resource=m.resource;host.setState({storage:values,resource:resourceState(boot.resource,values)});window.dispatchEvent(new CustomEvent('library-files-context',{detail:m.resource}));}if(m?.type==='workspaceChoice')window.dispatchEvent(new CustomEvent('library-workspace-choice',{detail:m.choice}));if(m?.type==='search')window.dispatchEvent(new Event('library-search'));if(m?.type==='dismissPopovers')window.dispatchEvent(new Event('workbench-dismiss-popovers'));if(m?.type==='refresh')window.dispatchEvent(new Event('library-refresh'));if(m?.type==='dropChat')window.dispatchEvent(new CustomEvent('library-drop-chat',{detail:m.resource}));if(m?.type==='preferences')window.dispatchEvent(new CustomEvent('library-preferences',{detail:m.value}));if(m?.type==='stateChanged')window.dispatchEvent(new Event('library-state'));if(m?.type==='visibility'&&shown!==m.visible){shown=m.visible;document.dispatchEvent(new Event('visibilitychange'));}});
+startCapture(events=>host.postMessage({type:'ui-events',events}),boot.kind);
+window.addEventListener('message',e=>{const m=e.data;if(m?.type==='reply'&&pending.has(m.id)){const p=pending.get(m.id)!;pending.delete(m.id);if(m.error){const error:any=new Error(m.error);Object.assign(error,m.details);p.reject(error);}else p.resolve(m.value);}if(m?.type==='filesContext'&&boot.kind==='files'){boot.resource=m.resource;host.setState({storage:values,resource:resourceState(boot.resource,values)});window.dispatchEvent(new CustomEvent('library-files-context',{detail:m.resource}));}if(m?.type==='workspaceChoice')window.dispatchEvent(new CustomEvent('library-workspace-choice',{detail:m.choice}));if(m?.type==='search')window.dispatchEvent(new Event('library-search'));if(m?.type==='dismissPopovers')window.dispatchEvent(new Event('workbench-dismiss-popovers'));if(m?.type==='refresh')window.dispatchEvent(new Event('library-refresh'));if(m?.type==='togglePanel')window.dispatchEvent(new Event('library-toggle-panel'));if(m?.type==='dropChat')window.dispatchEvent(new CustomEvent('library-drop-chat',{detail:m.resource}));if(m?.type==='preferences')window.dispatchEvent(new CustomEvent('library-preferences',{detail:m.value}));if(m?.type==='stateChanged')window.dispatchEvent(new Event('library-state'));if(m?.type==='visibility'&&shown!==m.visible){shown=m.visible;document.dispatchEvent(new Event('visibilitychange'));}});
 // A webview in a background tab still reports itself visible; fold the tab's
 // visibility into document.hidden so every poller pauses there and resumes on show.
 let shown=true;
@@ -27,11 +29,10 @@ class NativeEvents extends EventTarget {
  close(){this.readyState=2;window.removeEventListener('message',this.listener);void rpc('unsubscribe',{token:this.token});}
 }
 (window as any).EventSource=NativeEvents;
-window.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='b'){e.preventDefault();e.stopImmediatePropagation();void rpc('toggleSidebar');}},true);
 void import('./main');
 
 // detail 'escape' lets a layered popup (the agent tree) peel one layer itself instead of closing.
 function dismissPopovers(reason?:string){document.querySelectorAll('details.chat-settings[open],details.chat-scope-menu[open]').forEach(node=>node.removeAttribute('open'));window.dispatchEvent(new CustomEvent('workbench-dismiss-popovers',{detail:reason}));}
 window.addEventListener('blur',()=>dismissPopovers());
 document.addEventListener('pointerdown',event=>{document.querySelectorAll('details.chat-settings[open],details.chat-scope-menu[open]').forEach(node=>{if(!node.contains(event.target as Node))node.removeAttribute('open')})},true);
-window.addEventListener('keydown',event=>{if(event.key==='Escape'){const trigger=document.activeElement?.closest('details.chat-settings[open]')?.querySelector<HTMLElement>('summary');dismissPopovers('escape');trigger?.focus();}if((event.metaKey||event.ctrlKey)&&['t','l'].includes(event.key.toLowerCase())){event.preventDefault();event.stopImmediatePropagation();void rpc(event.key.toLowerCase()==='t'?'terminal':'toggleSecondarySidebar')}},true);
+window.addEventListener('keydown',event=>{if(event.key==='Escape'){const trigger=document.activeElement?.closest('details.chat-settings[open]')?.querySelector<HTMLElement>('summary');dismissPopovers('escape');trigger?.focus();}},true);

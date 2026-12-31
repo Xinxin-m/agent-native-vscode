@@ -85,7 +85,7 @@ class ForkTests(unittest.TestCase):
 class AmbiguousAccountTests(unittest.TestCase):
     def test_remote_defaults_carry_no_informational_notice(self):
         meta={'key':'claude-r','id':'r','source':'claude','cwd':'/work','execution_host':'cluster','account_id':'claude-default'}
-        with patch.object(settings,'_json',return_value={'claude-r':meta}):
+        with patch.object(settings.json_cache,'with_key',return_value={'claude-r':meta}):
             value=settings.defaults(None,{'key':'claude-r'},{})
         self.assertNotIn('notice',value)
         self.assertEqual(value['defaults']['host_id'],'cluster');self.assertEqual(value['defaults']['account'],'claude-default')
@@ -98,7 +98,7 @@ class AmbiguousAccountTests(unittest.TestCase):
             calls.append(kw)
             if kw.get('session_id'):raise host_connector.AmbiguousSessionAccount('Session account is missing or ambiguous; choose its original account')
             return {'account_id':'claude-default'}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(settings,'_json',return_value={'claude-a':meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(settings.json_cache,'with_key',return_value={'claude-a':meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
              patch.object(host_connector,'resolve_local_account',side_effect=resolve), patch.object(host_connector,'local_profile',return_value=('claude-default',tmp,{})):
             value=settings.defaults(None,{'key':'claude-a'},{})
         self.assertIsInstance(value,dict)
@@ -109,7 +109,7 @@ class AmbiguousAccountTests(unittest.TestCase):
 
     def run_defaults(self,meta,resolve,tmp):
         import host_connector
-        with patch.object(settings,'_json',return_value={meta['key']:meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
+        with patch.object(settings.json_cache,'with_key',return_value={meta['key']:meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
              patch.object(host_connector,'resolve_local_account',side_effect=resolve), patch.object(host_connector,'local_profile',side_effect=lambda p,a=None:(a or 'codex-default',tmp,{})):
             return settings.defaults(None,{'key':meta['key']},{})
 
@@ -149,7 +149,7 @@ class AmbiguousAccountTests(unittest.TestCase):
             if kw.get('session_id'):
                 error=host_connector.AmbiguousSessionAccount('ambiguous');error.candidates=['claude-default','claude-other'];raise error
             return {'account_id':'claude-default'}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(settings,'_json',return_value={'claude-a':meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(settings.json_cache,'with_key',return_value={'claude-a':meta}), patch.object(settings,'DATA',Path(tmp)/'data'), \
              patch.object(host_connector,'resolve_local_account',side_effect=resolve), patch.object(host_connector,'local_profile',return_value=('claude-default',tmp,{})):
             first=settings.defaults(None,{'key':'claude-a'},{})
             self.assertFalse((Path(tmp)/'data/notices.json').exists())

@@ -30,6 +30,8 @@
 .ncard-icon:hover:not(:disabled){color:var(--ink);background:var(--hover)}.ncard-icon:disabled{opacity:.4}
 .ncard-meta{margin-top:-8px;font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ncard-code{display:block;padding:6px 8px;border-radius:6px;background:var(--rail);font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ndaily-bullets{margin:0;padding-left:18px;font-size:12.5px;line-height:18px}
+.ndaily-bullets li{overflow-wrap:anywhere}
 .ncard-options{display:flex;flex-wrap:wrap;gap:6px}
 .ncard-btn{display:inline-flex;align-items:center;min-height:30px;padding:5px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:12.5px;font-weight:500;text-align:left}
 .ncard-btn:hover:not(:disabled){background:var(--hover)}
@@ -76,4 +78,6 @@
 .npopup-dismiss:hover{background:var(--hover)}
 .npopup-status{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;overflow-wrap:anywhere}
 .npopup-bar>div{flex:1;min-width:0;overflow:auto}
+.npopup-status-action{flex-shrink:0;color:var(--accent);text-decoration:underline}
+.npopup-bar .npopup-status-action{margin-inline-start:8px}
 .npopup-bar .npopup-dismiss{align-self:center;margin-right:6px}

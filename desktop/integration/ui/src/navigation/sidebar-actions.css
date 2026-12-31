@@ -22,7 +22,7 @@
 .chat-selection-move select,.chat-selection-move input { min-width:0; flex:1; }
 
 
-.sidebar-state-error{margin:0;padding:6px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line);overflow-wrap:anywhere}
+.sidebar-saved-list,.sidebar-state-error{margin:0;padding:6px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line);overflow-wrap:anywhere}
 .stop-session:disabled{color:var(--muted);cursor:default}
 
 .sidebar-workspace{margin:0 0 8px;min-width:0}
@@ -114,14 +114,14 @@
 /* Menu rows share one text edge whether or not a row has an icon. */
 .context-menu:has(button>svg) :is(button,summary):not(:has(>svg)):not(:has(>.menu-check)):not(details button){padding-left:32px}
 
-/* Round 5 (item 48): the search, refresh and new chat icons sit at the right of the first heading row of a tab, never in the tab row. */
+/* Keep the mode switch and chat actions together. At narrow widths, wrap the action group as a unit. */
 .sidebar{container:sidebar/inline-size}
 .sidebar .sidebar-row-actions{display:flex;align-items:center;gap:1px;flex:none;margin-left:auto}
 .sidebar .section-label>.sidebar-row-actions:last-child{margin-right:2px}
 .sidebar .section-label .sidebar-row-actions .icon-button{width:28px;height:28px;margin:0;border-radius:var(--r-s,6px);color:var(--muted)}
 .sidebar .section-label .sidebar-row-actions .icon-button:hover{color:var(--ink);background:var(--hover)}
 .sidebar .section-label .sidebar-row-actions .icon-button[aria-expanded=true]{background:var(--hover);color:var(--ink)}
-.sidebar .projects-label{flex:none}
+.sidebar .projects-label{flex:none;justify-content:flex-start}
 .sidebar .projects-label .section-heading{font-size:12px;font-weight:600;color:var(--muted);padding:2px 0}
 .sidebar .projects-label .section-heading:hover{color:var(--ink)}
 .sidebar .projects-label~.search-field{margin-bottom:6px}
@@ -153,3 +153,22 @@
 .sidebar .remote-picker{width:260px;padding:6px}
 .sidebar .remote-picker .search-field{margin:0 0 4px}
 .sidebar .remote-picker .move-list button{display:flex;width:100%;height:auto;min-height:30px;padding:4px 8px;text-align:left}
+
+.sidebar .sidebar-header{flex-wrap:wrap;justify-content:flex-start}
+.sidebar .sidebar-header-actions{display:flex;align-items:center;gap:1px;flex:none;margin-inline-start:auto}
+.sidebar .sidebar-header-actions .icon-button[aria-expanded=true]{background:var(--hover);color:var(--ink)}
+.sidebar .sidebar-header .sidebar-modes{flex:none}
+.sidebar .sidebar-header .sidebar-modes button svg{display:none}
+.files-workspace-tabs{display:flex;flex:none;gap:3px;overflow-x:auto;padding:3px 0}
+.files-workspace-tabs button{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;color:var(--muted)}
+.files-workspace-tabs button[aria-pressed=true]{background:var(--hover);color:var(--ink)}
+
+/* Leave room for a status mark without a second gutter beside the rail. */
+aside.sidebar{padding-inline:5px}
+.sidebar .sidebar-header{min-height:36px;padding-inline:5px 0}
+.sidebar .sidebar-header strong{font-size:13px;font-weight:600}
+.sidebar .section-header .section-fold,.sidebar .chat-row>.mk-slot,.sidebar .project-row>.mk-slot{width:20px}
+.sidebar .section-header.projects-label{margin-top:0}
+.sidebar #conversation-search{margin:0 0 4px}
+.sidebar .project-block>.sidebar-chat{margin-left:12px}
+.sidebar .section-label.search-modes,.sidebar .text-button.indented{padding-left:20px}

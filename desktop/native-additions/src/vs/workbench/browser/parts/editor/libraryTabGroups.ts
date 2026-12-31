@@ -1,5 +1,7 @@
 import { DropdownMenuActionViewItem } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
-import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+import { localize } from '../../../../nls.js';
+import { showSelectTabs } from './librarySelectTabs.js';
 import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 /* Named groups within the native editor tab strip. */
 import { Emitter } from '../../../../base/common/event.js';
@@ -14,7 +16,7 @@ import { EditorInputCapabilities, EditorsOrder, EditorExtensions, IEditorFactory
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { CustomEditorInput } from '../../../contrib/customEditor/browser/customEditorInput.js';
 import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IEditorGroupsService, IEditorGroup, GroupDirection, GroupsOrder } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService, IEditorGroup, GroupsOrder } from '../../../services/editor/common/editorGroupsService.js';
 import { libraryChatIdentity } from './libraryChatIdentity.js';
 import { LibraryTabGroup, SavedLibraryTabGroup, SavedTabGroupMember, TabGroupModel } from './libraryTabGroupModel.js';
 import { planPaneArrangement } from './libraryPaneArrangement.js';
@@ -51,7 +53,7 @@ export function tabIdentity(editor: EditorInput): string | undefined {
  }
  return editor.resource ? `file:${editor.resource.toString()}` : undefined;
 }
-function nativeChatAlias(editor: EditorInput): string | undefined {
+export function nativeChatAlias(editor: EditorInput): string | undefined {
  if (!(editor instanceof WebviewInput)) return undefined;
  try {
   const resource = JSON.parse(editor.webview.state ?? '{}').resource;
@@ -189,47 +191,79 @@ function groupChoices(model: TabGroupModel, panes: readonly IEditorGroup[]) {
  return [...open, ...closed];
 }
 
+// Actions other contributions put in the pane's overflow that this menu leaves to the Command Palette.
+const LEFT_TO_PALETTE = new Set(['workbench.action.closeEditorsInGroup', 'workbench.action.closeUnmodifiedEditors', 'workbench.action.closeFinishedLibrarySessions',
+ 'workbench.action.showEditorsInGroup', 'workbench.action.toggleKeepEditors', 'workbench.action.toggleMaximizeEditorGroup', 'workbench.action.toggleEditorGroupLock',
+ 'workbench.action.lockEditorGroup', 'workbench.action.unlockEditorGroup', 'workbench.action.configureEditor', 'editor.reopenWith', 'library.arrange', '_library.createGroupFromPane']);
+
 export function createLibraryPaneMenu(action: IAction, target: IEditorGroup, services: IInstantiationService, menus: IContextMenuService, menuAsChild = false, extra: () => IAction[] = () => []) {
- return new DropdownMenuActionViewItem(action, {
+ const item: DropdownMenuActionViewItem = new DropdownMenuActionViewItem(action, {
   getActions: () => {
-   const actions = services.invokeFunction(accessor => libraryPaneActions(accessor.get(IStorageService), accessor.get(IEditorGroupsService), target, accessor.get(ICommandService)));
-   const additional = extra();
+   const actions = services.invokeFunction(accessor => libraryPaneActions(accessor.get(IStorageService), accessor.get(IEditorGroupsService), accessor.get(IContextViewService), services, target, accessor.get(ICommandService), () => item.element!));
+   // What the active editor itself adds (diff view, terminal actions) stays; splitting is on the tab menu, drag and keys.
+   const additional = extra().filter(a => !LEFT_TO_PALETTE.has(a.id) && !a.id.startsWith('workbench.action.splitEditor') && a.id !== Separator.ID);
    return additional.length ? [...actions, new Separator(), ...additional] : actions;
   }
  }, menus, {classNames:'codicon codicon-ellipsis', menuAsChild});
+ return item;
 }
 
-function libraryPaneActions(storage: IStorageService, groups: IEditorGroupsService, target: IEditorGroup, commands: ICommandService) {
+function libraryPaneActions(storage: IStorageService, groups: IEditorGroupsService, views: IContextViewService, services: IInstantiationService, target: IEditorGroup, commands: ICommandService, anchor: () => HTMLElement) {
  const panes = groups.getGroups(GroupsOrder.GRID_APPEARANCE).filter(pane => pane.windowId === target.windowId);
- const choices = groupChoices(tabGroups(storage), panes).map(({id,label}) => toAction({
-  id, label, run: () => commands.executeCommand('_library.openTabGroup', target.id, id)
- }));
- if (!choices.length) choices.push(toAction({id:'empty',label:'No tab groups yet',enabled:false,run:()=>{}}));
- const inPane = (id: string, label: string) => toAction({id, label, run: () => {
-  if (groups.getGroup(target.id) !== target) return;
+ const count = target.getEditors(EditorsOrder.SEQUENTIAL).length;
+ const live = () => groups.getGroup(target.id) === target;
+ const chat = target.activeEditor && libraryChatIdentity(target.activeEditor).isChat ? target.activeEditor : undefined;
+ const inPane = (id: string, label: string, enabled = true) => toAction({id, label, enabled, run: () => {
+  if (!live()) return;
   target.focus();
-  return commands.executeCommand(id);
+  return commands.executeCommand(id, {groupId: target.id});
  }});
- const split = (id: string, label: string, direction: GroupDirection) => toAction({id,label,run:()=>{
-  if (groups.getGroup(target.id) !== target) return;
-  const pane = groups.addGroup(target,direction);
-  return commands.executeCommand('_library.paneAdd',{groupId:pane.id});
- }});
- return [
-  new SubmenuAction('open-group','Open tab group',choices),
-  inPane('library.newNote','Create new note'),
-  toAction({id:'_library.createTabGroup',label:'Create tab group',enabled:!!target.activeEditor,run:()=>{
-   if (!target.activeEditor || groups.getGroup(target.id) !== target) return;
+ const tabGroupActions: IAction[] = groupChoices(tabGroups(storage), panes).map(({id,label}) => toAction({
+  id: 'library.openTabGroup', label: localize('library.openGroup', "Open {0}", label), run: () => commands.executeCommand('_library.openTabGroup', target.id, id)
+ }));
+ if (tabGroupActions.length) tabGroupActions.push(new Separator());
+ tabGroupActions.push(
+  toAction({id:'_library.createTabGroup',label:localize('library.groupThisTab', "Group This Tab…"),enabled:!!target.activeEditor,run:()=>{
+   if (!target.activeEditor || !live()) return;
    return commands.executeCommand('_library.createTabGroup',{groupId:target.id,editorIndex:target.getIndexOfEditor(target.activeEditor)});
   }}),
-  split('open-beside','Open beside',GroupDirection.RIGHT),
-  split('open-below','Open below',GroupDirection.DOWN),
-  inPane('library.openChat','Open chat…'),
-  inPane('library.openFiles','Files'),
-  inPane('workbench.action.files.openFile','Open file'),
-  inPane('library.addWorkspace','Open folder')
+  inPane('_library.createGroupFromPane', localize('library.groupAllTabs', "Group All Tabs in Pane…"), count > 0)
+ );
+ const maximized = groups.getPart(target).hasMaximizedGroup();
+ return [
+  toAction({id:'_library.selectTabs',label:localize('library.selectTabsMenu', "Select Tabs…"),enabled:count>0,run:()=>{
+   // The menu closes and restores focus first, so the list keeps it.
+   setTimeout(() => { if (live()) showSelectTabs(views, services, target, anchor()); }, 0);
+  }}),
+  inPane('workbench.action.closeFinishedLibrarySessions',localize('library.closeFinished', "Close Finished Sessions"),count>0),
+  new Separator(),
+  inPane('library.newNote',localize('library.newNoteMenu', "New Note")),
+  new SubmenuAction('library.tabGroups',localize('library.tabGroupsMenu', "Tab Groups"),tabGroupActions),
+  new Separator(),
+  ...(groups.getPart(target).count > 1 || maximized ? [toAction({id:'library.maximize',label:maximized?localize('library.restorePanes', "Restore Pane Layout"):localize('library.maximize', "Maximize Pane"),run:()=>{
+   if (!live()) return;
+   target.focus();
+   return commands.executeCommand('workbench.action.toggleMaximizeEditorGroup');
+  }})] : []),
+  toAction({id:'library.newWindow',label:localize('library.openNewWindow', "Open New Window"),run:()=>commands.executeCommand('_library.newWindow')}),
+  toAction({id:'library.chatToNewWindow',label:localize('library.chatToNewWindow', "Open Current Chat in a New Window"),enabled:!!chat,run:()=>{
+   if (!chat || !live() || !target.contains(chat)) return;
+   return commands.executeCommand('workbench.action.moveEditorToNewWindow', {groupId: target.id, editorIndex: target.getIndexOfEditor(chat)});
+  }})
  ];
 }
+
+// An editor window that shares this renderer; File > New Window opens a separate one. Tabs drag between both kinds.
+CommandsRegistry.registerCommand('_library.newWindow', async accessor => {
+ const commands = accessor.get(ICommandService);
+ const part = await accessor.get(IEditorGroupsService).createAuxiliaryEditorPart();
+ return commands.executeCommand('_library.paneAdd', {groupId: part.activeGroup.id});
+});
+
+CommandsRegistry.registerCommand('_library.selectTabs', accessor => {
+ const group = accessor.get(IEditorGroupsService).activeGroup as IEditorGroup & { element?: HTMLElement };
+ if (group.element) showSelectTabs(accessor.get(IContextViewService), accessor.get(IInstantiationService), group, group.element);
+});
 
 CommandsRegistry.registerCommand('_library.openTabGroup', async (accessor, paneId?: number, groupId?: string) => {
  const groups = accessor.get(IEditorGroupsService);

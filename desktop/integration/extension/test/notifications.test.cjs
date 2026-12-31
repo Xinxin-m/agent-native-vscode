@@ -3,9 +3,9 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {create,buttonsFor}=require('../notifications.cjs');
 
 const question={id:'broker:r1:q1',source:'agent',kind:'question',title:'Which set?',body:'',chat_title:'Sampling chat',options:['Small sample','Full set'],allow_text:true,needs_answer:true,state:'open',shown:false};
-const approval={id:'broker:r1:a1',source:'agent',kind:'approval',title:'Run a command',body:'rm -rf build\nmore',options:['Allow','Allow for this session','Deny'],allow_text:false,needs_answer:true,state:'open',shown:false};
+const approval={chat_key:'codex-1',run_id:'r1',id:'broker:r1:a1',source:'agent',kind:'approval',title:'Run a command',body:'rm -rf build\nmore',options:['Allow','Allow for this session','Deny'],allow_text:false,needs_answer:true,state:'open',shown:false};
 
-function fixture(items,{trusted=true,claim=true}={}){
+function fixture(items,{trusted=true,claim=true,approvalsOnly=false}={}){
  const calls=[],shown=[],contexts=[],box={items,picks:[],input:undefined,pick:undefined,error:null};
  const toast=kind=>(message,opts,...buttons)=>{shown.push({kind,message,titles:buttons.map(b=>b.title)});const choose=box.picks.shift();return Promise.resolve(choose?buttons.find(b=>b.title===choose):undefined);};
  const vscode={
@@ -20,7 +20,7 @@ function fixture(items,{trusted=true,claim=true}={}){
   if(body.action==='shown')return {ok:true,claimed:claim?body.ids||[body.id]:[]};
   return {ok:true};
  };
- const poller=create({vscode,api,canAct:()=>trusted,claimant:'t1',setTimer:()=>0,clearTimer:()=>{}});
+ const poller=create({vscode,api,approvalsOnly,openChat:(key,run,title)=>calls.push(['openChat',key,run,title]),canAct:()=>trusted,claimant:'t1',setTimer:()=>0,clearTimer:()=>{}});
  const acts=()=>calls.filter(c=>c[0]==='/api/notifications/act').map(c=>c[1]);
  const settle=()=>new Promise(r=>setImmediate(r));
  return {poller,calls,shown,contexts,box,acts,settle};
@@ -153,15 +153,6 @@ test('a failed claim lets the next poll try again', async()=>{
  assert.equal(f.shown.length,1);
 });
 
-test('the open count (counts.open) drives the native bell badge, seen does not clear it, and it is sent only when it changes', async()=>{
- const f=fixture([{...question,seen:false},{...approval,seen:true}]);
- await f.poller.tick();await f.poller.tick();await f.settle();
- f.box.counts={open:3,unseen:3};await f.poller.tick();
- f.box.counts={open:3,unseen:0};await f.poller.tick();
- f.box.counts={open:0,unseen:0};await f.poller.tick();await f.settle();
- assert.deepEqual(f.contexts,[['library.notificationsOpen',2],['library.notificationsOpen',3],['library.notificationsOpen',0]]);
-});
-
 test('a failed-run item offers its recovery options as toast buttons; a refused recovery shows its message', async()=>{
  const failed={id:'notice:k1',source:'app',kind:'limit_reached',title:'Weekly limit reached',body:'',chat_title:'Chat 7',chat_key:'claude-7',run_id:'r7',options:['Retry message','Continue on lab@example.test','Move to Codex'],allow_text:false,needs_answer:true,state:'open',shown:false};
  const f=fixture([failed]);f.box.picks=['Continue on lab@example.test'];
@@ -190,19 +181,15 @@ test('the bell follows the utility window preference and History keeps its own i
  }
  assert.equal(utilityDestination('chat','tab',undefined,{}),undefined);
 });
-test('Cmd+L opens Notifications in the secondary side bar, or hides the bar when Notifications is showing',()=>{
+test('the bell beside Chats and Tasks opens Notifications in the side bar, or hides it when Notifications is showing',()=>{
  const fs=require('node:fs'),path=require('node:path'),pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'../package.json'),'utf8')),c=pkg.contributes;
- const host=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8'),boot=fs.readFileSync(path.join(__dirname,'../../ui/src/native/boot.ts'),'utf8');
- const cmdL=c.keybindings.filter(k=>k.mac==='cmd+l');
- assert.deepEqual(cmdL.map(k=>[k.command,k.key,k.when]),[['library.toggleNotificationsSidebar','ctrl+l',undefined]]);
- assert.match(host,/registerCommand\('library\.toggleNotificationsSidebar',\(\)=>vscode\.commands\.executeCommand\(notificationsView\?\.visible\?'workbench\.action\.closeAuxiliaryBar':'library\.notificationsSidebar\.focus'\)\)/);
- assert.deepEqual(c.viewsContainers.secondarySidebar,[{id:'library-notifications',title:'Notifications',icon:'$(bell)'}]);
+ const host=fs.readFileSync(path.join(__dirname,'../extension.cjs'),'utf8');
+ assert.match(host,/registerCommand\('library\.toggleNotificationsSidebar',\(\)=>vscode\.commands\.executeCommand\(notificationsView\?\.visible\?'workbench\.action\.closeSidebar':'library\.notificationsSidebar\.focus'\)\)/);
+ assert.deepEqual(c.viewsContainers.activitybar.map(v=>v.title),['Chats','Tasks','Notifications']);
+ assert.deepEqual(c.viewsContainers.activitybar[2],{id:'library-notifications',title:'Notifications',icon:'$(bell)'});
+ assert.equal(c.viewsContainers.secondarySidebar,undefined);
  assert.deepEqual(c.views['library-notifications'],[{id:'library.notificationsSidebar',name:'Notifications',type:'webview'}]);
  assert.match(host,/registerWebviewViewProvider\('library\.notificationsSidebar',\{resolveWebviewView\(view\)\{notificationsView=view;.*?connect\(view,'notifications',\{kind:'notifications',meta:\{view:'sidebar'\}\},'notifications:sidebar'\);\}\}/);
- // A focused webview swallows keys, so the UI forwards Cmd+L to the same command.
- assert.match(boot,/'terminal':'toggleSecondarySidebar'/);
- assert.match(host,/m\.action==='toggleSecondarySidebar'\)return vscode\.commands\.executeCommand\('library\.toggleNotificationsSidebar'\)/);
- assert.ok(require('../rpc-flow.cjs')&&/'toggleSecondarySidebar'/.test(fs.readFileSync(path.join(__dirname,'../rpc-flow.cjs'),'utf8')));
 });
 test('an old server answering a new route with an HTML 404 rejects with status 404 and code not_json',async()=>{
  const http=require('node:http'),bridge=require('../bridge.cjs');
@@ -210,4 +197,25 @@ test('an old server answering a new route with an HTML 404 rejects with status 4
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  try{await assert.rejects(bridge.request('http://127.0.0.1:'+server.address().port+'/','/api/notifications'),e=>e.status===404&&e.data?.code==='not_json');}
  finally{server.close()}
+});
+
+ test('badge counts only open actionable broker approvals', async()=>{
+ const f=fixture([question,{...approval,chat_key:'codex-1'}, {...approval,id:'broker:r2:a',state:'answered'}, {...approval,id:'notice:fake',source:'app'}]);
+ await f.poller.tick();
+ assert.deepEqual(f.contexts.find(([key])=>key==='library.notificationsOpen'),['library.notificationsOpen',1]);
+ });
+ test('Open on an approval opens its exact chat and run', async()=>{
+ const f=fixture([{...approval,chat_key:'codex-1',chat_title:'Example',run_id:'r1'}]);f.box.picks=['Open'];
+ await f.poller.tick();await f.settle();
+ assert.deepEqual(f.calls.find(c=>c[0]==='openChat'),['openChat','codex-1','r1','Example']);
+ });
+
+test('desktop suppresses unrelated notices and drops stale badge on disconnect',async()=>{
+ const f=fixture([question,approval,{...approval,id:'broker:r2:q',options:[]},{...approval,id:'broker:r3:q',chat_key:null}],{approvalsOnly:true});
+ await f.poller.tick();await f.settle();
+ assert.equal(f.shown.length,1);
+ assert.deepEqual(f.acts()[0].ids,[approval.id]);
+ f.box.error=Error('offline');
+ await assert.rejects(f.poller.tick());
+ assert.deepEqual(f.contexts.at(-1),['library.notificationsOpen',0]);
 });

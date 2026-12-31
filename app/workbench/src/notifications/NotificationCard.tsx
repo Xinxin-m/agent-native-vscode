@@ -48,12 +48,12 @@ export function NotificationCard({item,variant,onOpenChat,onHide}:Props){
  return <div className={'ncard'+(state?' ncard-'+state:'')+(variant==='popup'?' ncard-popup':'')+(item.state!=='open'?' ncard-done':'')} role="group" aria-label={(state==='wait'?'Waiting for your decision: ':state==='fail'?'Failed: ':'')+heading} data-id={item.id} data-kind={item.kind}
   onKeyDown={e=>{if(e.key==='Escape'&&variant==='popup'){e.stopPropagation();onHide?.(item)}}}>
   <div className="ncard-top">
-   <div className="ncard-title">{heading}</div>
+   {item.kind==='approval'&&item.chat_key?<button type="button" className="ncard-title" onClick={()=>onOpenChat(item)}>{heading}</button>:<div className="ncard-title">{heading}</div>}
    <div className="ncard-icons">
     {openChat&&icon(item.chat_title?'Open chat: '+item.chat_title:item.chat_key?'Open chat':'Open Sessions',()=>onOpenChat(item),<MessageSquare size={16}/>)}
     {thread&&<a className="ncard-icon ncard-thread" href={item.link} target="_blank" rel="noopener noreferrer" aria-label="Open thread" title="Open thread"><ExternalLink size={16}/></a>}
     {live&&canDebug&&icon(debugging?'A debug is running':'Debug: send an agent to find and fix the cause',()=>void startDebug(),<Bug size={16}/>,busy||debugging,'ncard-debug-btn')}
-    {!(variant==='page'&&item.state==='archived')&&icon(variant==='popup'?'Hide (stays in Notifications)':'Archive',()=>void cross(),<X size={16}/>,busy,'ncard-x')}
+    {!(variant==='page'&&(item.state==='archived'||item.id.startsWith('broker:')&&item.kind==='approval'&&item.state==='open'))&&icon(variant==='popup'?'Hide (stays in Notifications)':'Archive',()=>void cross(),<X size={16}/>,busy,'ncard-x')}
    </div>
   </div>
   {meta&&<div className="ncard-meta">{meta}</div>}

@@ -8,6 +8,7 @@ data/chats/ plus their generated titles/descriptions/keywords in data/enrich.jso
   python3 search_chats.py database migration        # AND of all terms
   python3 search_chats.py vercel --any               # OR
   python3 search_chats.py slurm -n 30                # more results
+  python3 search_chats.py depth --root-only          # omit known agent children
   python3 search_chats.py backup --source codex      # one agent only
   python3 search_chats.py backup --since 2026-08-01
   python3 search_chats.py --full claude-<session-id>
@@ -80,12 +81,22 @@ def prose_hits(text, pattern, width=110):
     return count, best
 
 
+def is_related_agent_chat(key, chat):
+    """Filter on indexed ancestry or explicit agent provenance."""
+    return bool(
+        chat.get("is_child") or chat.get("parent_key") or chat.get("parent_session_id")
+        or (chat.get("root_key") and chat["root_key"] != key)
+        or chat.get("agent_created")
+    )
+
+
 def main():
     ap = argparse.ArgumentParser(description="Search cleaned agent chat history.")
     ap.add_argument("terms", nargs="*", help="search terms")
     ap.add_argument("-n", "--limit", type=int, default=15)
     ap.add_argument("--any", action="store_true", help="match ANY term instead of all")
     ap.add_argument("--source", choices=["claude", "codex"], help="restrict to one agent")
+    ap.add_argument("--root-only", action="store_true", help="omit chats with recorded agent ancestry")
     ap.add_argument("--since", help="only chats last active on/after YYYY-MM-DD")
     ap.add_argument("--full", metavar="KEY", help="print one whole chat instead of searching")
     args = ap.parse_args()
@@ -111,6 +122,7 @@ def main():
 
     pats = [re.compile(re.escape(t), re.I) for t in args.terms]
     enrich = load_json(ENRICH, {})
+    index = load_json(os.path.join(ROOT, "data", "index.json"), {}) if args.root_only else {}
     titles = (load_json(FLAGS, {}) or {}).get("titles") or {}
     results = []
 
@@ -120,8 +132,10 @@ def main():
         key = name[:-5]
         if args.source and not key.startswith(args.source):
             continue
+        if args.root_only and is_related_agent_chat(key, index.get(key) or {}):
+            continue
         chat = load_json(os.path.join(CHATS, name), None)
-        if not chat:
+        if not chat or (args.root_only and is_related_agent_chat(key, chat)):
             continue
         stamp = when(chat)
         if since and (stamp is None or stamp < since):

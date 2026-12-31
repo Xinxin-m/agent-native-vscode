@@ -2,8 +2,8 @@
 .chat-picker-anchor .chat-settings { position: static; }
 .chat-picker-anchor .chat-settings > summary svg { flex: none; }
 .chat-settings-panel.chat-picker-panel {
- left: 0;
- bottom: calc(100% + 8px);
+ left: min(32px, max(0px, 100% - 26rem));
+ bottom: calc(100% + 5px);
  width: min(26rem, 100%);
  min-width: 0;
  max-width: 100%;
@@ -143,5 +143,10 @@
 .chat-picker-panel .chat-picker-remote { min-height: 28px; }
 .chat-remote-control { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; min-height: 28px; }
 .chat-remote-note { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-place-problem { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-.chat-place-problem > span { overflow: hidden; text-overflow: ellipsis; }
+.chat-quiet-tools { container:chat-tools / inline-size }
+.chat-workspace-link { display:inline-flex; align-items:center; gap:6px; max-width:25%; color:var(--muted); padding:4px 6px; border-radius:6px }
+.chat-workspace-link svg { flex:none }
+.chat-workspace-link span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.chat-workspace-link:hover { color:var(--ink); background:var(--hover) }
+@container chat-tools (max-width:620px) { .chat-workspace-link { display:none } }
+.chat-picker-panel .open-chat-folder { justify-self:start; margin-left:calc(4.25rem + 8px); font-size:12px }

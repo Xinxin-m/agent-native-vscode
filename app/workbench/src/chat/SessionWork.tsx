@@ -1,5 +1,5 @@
 import {useRef, useState, type CSSProperties, type ReactNode} from 'react';
-import {ArrowUpRight, Check, Circle, File, X} from 'lucide-react';
+import {ArrowUpRight, Check, Circle, File, FolderOpen, X} from 'lucide-react';
 import type {Task} from './sessionWorkData';
 import {useTaskIndex,recordedTaskStatus,taskIndexLabels,type IndexedTask} from './taskIndex';
 
@@ -8,12 +8,24 @@ import './session-work.css';
 
 export type SessionPanelView = 'tasks' | 'files';
 
-export function SessionWork({view, sessionKey, files, loading, close, openFile}: {
- view: SessionPanelView; sessionKey?: string; files: string[]; loading: boolean;
+export function SessionWork({view, sessionKey, cwd, files, mentioned, openFolder, loading, close, openFile}: {
+ view: SessionPanelView; sessionKey?: string; cwd: string; files: string[]; mentioned: string[]; openFolder: (path:string)=>void; loading: boolean;
  close: () => void; openFile: (path: string) => void;
 }) {
  const read=useTaskIndex(view==='tasks'&&Boolean(sessionKey),sessionKey);
  const tasks=[...read.data?.tasks||[],...(read.data?.dropped_tasks||[]).map(task=>({...task,status:'cancelled' as const}))];
+ const groups = new Map<string,string[]>();
+ const edited = new Set(files);
+ for (const file of new Set([...files,...mentioned])) {
+  const parent = file.slice(0,file.lastIndexOf('/')) || '/';
+  if (!groups.has(parent)) groups.set(parent,[]);
+  groups.get(parent)!.push(file);
+ }
+ function folderButton(path:string) {
+  return <button type="button" title={'Open in Explorer · '+path} aria-label={'Open in Explorer '+path} onClick={()=>openFolder(path)}>
+   <FolderOpen size={15}/><span><strong>{path.split('/').filter(Boolean).slice(-2).join(' / ') || '/'}</strong><small dir="rtl"><bdi>{path}</bdi></small></span><ArrowUpRight size={13}/>
+  </button>;
+ }
  return <aside className="session-work" aria-label={view === 'tasks' ? 'Session tasks' : 'Session files'} onKeyDown={e => {
   if (e.key === 'Escape') { e.stopPropagation(); close(); }
  }}>
@@ -34,12 +46,17 @@ export function SessionWork({view, sessionKey, files, loading, close, openFile}:
      </section>;
     }):!read.failed&&<p>{sessionKey&&!read.data?'Loading tasks…':'No tasks recorded for this chat.'}</p>}
    </>
-  ) : files.length ? <ul className="session-work-files">{files.map(path => {
-   const slash = path.lastIndexOf('/');
-   return <li key={path}><button type="button" onClick={() => openFile(path)} title={path}>
-    <File size={14}/><span><strong>{path.slice(slash + 1)}</strong><small dir="ltr">{path.slice(0, slash) || '/'}</small></span><ArrowUpRight size={13}/>
-   </button></li>;
-  })}</ul> : <p>{loading ? 'Loading session…' : 'No created or modified files recorded.'}</p>}</div>
+  ) : <>
+   {cwd && <section className="session-work-section session-work-files"><h3>Working folder</h3>{folderButton(cwd)}</section>}
+   {groups.size>0 ? <section className="session-work-section session-work-files"><h3>Session files</h3>
+    {[...groups].map(([folder,paths])=><div key={folder}>
+     {folder===cwd ? <h3>In the working folder</h3> : folderButton(folder)}
+     <ul>{paths.map(path=><li key={path}><button type="button" title={path} onClick={()=>openFile(path)}>
+      <File size={14}/><span><strong>{path.slice(path.lastIndexOf('/')+1)}</strong><small>{edited.has(path)?'Edited':'Mentioned'}</small></span><ArrowUpRight size={13}/>
+     </button></li>)}</ul>
+    </div>)}
+   </section> : <p>{loading ? 'Loading session…' : 'No files edited or mentioned yet.'}</p>}
+  </>}</div>
  </aside>;
 }
 

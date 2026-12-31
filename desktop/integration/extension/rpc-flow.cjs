@@ -7,9 +7,10 @@ const TTL=Object.freeze({'/api/state':1000,'/api/revision':500,'/api/accounts':3
 // mutation or an explicit fresh read. onState runs when a new list arrives.
 function mergeStateDelta(previous,value){
  if(!value?.delta)return value;
- if(!previous||value.since!==previous.revision||!Array.isArray(value.changed)||!Array.isArray(value.removed)||!value.state)throw Error('Invalid Library delta revision');
+ if(!previous||value.since!==previous.revision||!Array.isArray(value.changed)||!Array.isArray(value.removed)||!value.state||value.same?.some(key=>!(key in previous)))throw Error('Invalid Library delta revision');
  const rows=new Map((previous.chats||[]).map(row=>[row.key,row]));for(const key of value.removed)rows.delete(key);for(const row of value.changed)rows.set(row.key,row);
- return {...value.state,revision:value.revision,chats:[...rows.values()]};
+ const kept=Object.fromEntries((value.same||[]).map(key=>[key,previous[key]]));
+ return {...kept,...value.state,revision:value.revision,chats:[...rows.values()]};
 }
 function createReadCache(send,{now=Date.now,maxEntries=16,sendState,stateGap=5000,onState}={}){
  const cached=new Map(),pending=new Map();let generation=0,state={};
@@ -31,7 +32,7 @@ function createReadCache(send,{now=Date.now,maxEntries=16,sendState,stateGap=500
      value=mergeStateDelta(undefined,reply.value);
     }
    }
-   if(seq>current.applied){current.applied=seq;if(!reply.notModified){current.value=value;current.etag=reply.etag;current.etagSince=usedSince;onState?.()}current.at=now();if(version===generation)current.stale=false}
+   if(seq>current.applied){current.applied=seq;if(!reply.notModified){current.value=value;current.etag=reply.etag;current.etagSince=usedSince;onState?.(base,current.value)}current.at=now();if(version===generation)current.stale=false}
    return current.value;
   }).finally(()=>{if(current.pending===entry)current.pending=undefined});
   current.pending=entry;return entry.promise;
@@ -54,7 +55,7 @@ function createReadCache(send,{now=Date.now,maxEntries=16,sendState,stateGap=500
  }
  return {request,invalidate};
 }
-const parallelActions=new Set(['subscribe','unsubscribe','tabIdentityReady','title','closeCommandCenter','terminal','toggleSecondarySidebar','toggleSidebar','advancedEditor','confirm','sessionDetails','models','imageResource','history','endpoint','copy']);
+const parallelActions=new Set(['subscribe','unsubscribe','tabIdentityReady','title','closeCommandCenter','advancedEditor','confirm','sessionDetails','models','imageResource','history','endpoint','copy']);
 function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
  let mutations=Promise.resolve(),opens=Promise.resolve();
  return message=>{
@@ -67,7 +68,7 @@ function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
   if(message.action==='open'){const operation=opens.then(()=>handle(message));opens=operation.catch(()=>{});return operation}
   // Native pickers can wait indefinitely for input. Keep them and clipboard writes off the draft and send queue.
   const localFolderPicker=message.path==='/api/conversation/folder'&&message.body?.host_id==='mac';
-  const parallel=(message.action==='api'&&(message.body===undefined||message.path==='/api/models/refresh'||localFolderPicker))||parallelActions.has(message.action)||(message.action==='githubAccounts'&&!message.connect);
+  const parallel=(message.action==='api'&&(message.body===undefined||['/api/models/refresh','/api/files/reference','/api/remote_sync/activity','/api/remote_sync/run'].includes(message.path)||localFolderPicker))||parallelActions.has(message.action)||(message.action==='githubAccounts'&&!message.connect);
   if(parallel)return Promise.resolve().then(()=>handle(message));
   const operation=mutations.then(()=>handle(message));
   mutations=operation.catch(()=>{});return operation;
@@ -75,12 +76,26 @@ function createDispatcher(handle,preferenceWrites={settled:Promise.resolve()}){
 }
 // What one webview receives of the chat list. A chat pane (keys given) gets only
 // its own chat rows, their read marks and the model options; other views get
-// the whole list. A view that already holds this revision gets {unchanged}.
-function scopeState(state,keys,since){
- if(!Array.isArray(keys))return since&&since===state.revision?{unchanged:true,revision:state.revision}:state;
+// the whole list, or with `delta` only what changed since a list it was sent.
+// A view that already holds this revision gets {unchanged}.
+const sent=new Map(); // revision -> rows by key and the other sections, for the last few lists sent
+function scopeState(state,keys,since,delta){
+ if(!Array.isArray(keys)){
+  if(since&&since===state.revision)return {unchanged:true,revision:state.revision};
+  if(!delta)return state;
+  const {chats,revision,...sections}=state;
+  if(!sent.has(revision)){sent.set(revision,{rows:new Map((chats||[]).map(row=>[row.key,row])),sections});if(sent.size>8)sent.delete(sent.keys().next().value)}
+  const previous=sent.get(since);if(!previous)return state;
+  // mergeStateDelta keeps unchanged rows and sections as the same objects, so identity finds the changed ones.
+  const {rows}=sent.get(revision),same=Object.keys(sections).filter(key=>previous.sections[key]===sections[key]);
+  return {delta:true,since,revision,changed:chats.filter(row=>previous.rows.get(row.key)!==row),removed:[...previous.rows.keys()].filter(key=>!rows.has(key)),
+   same,state:Object.fromEntries(Object.entries(sections).filter(([key])=>!same.includes(key)))};
+ }
  const wanted=new Set(keys.filter(k=>typeof k==='string'&&k));
  const scoped={chats:(state.chats||[]).filter(c=>wanted.has(c.key)),views:Object.fromEntries(Object.entries(state.views||{}).filter(([k])=>wanted.has(k))),compose_options:state.compose_options};
  const revision='chat:'+require('node:crypto').createHash('sha1').update(JSON.stringify(scoped)).digest('hex').slice(0,16);
  return since===revision?{unchanged:true,revision}:{...scoped,revision};
 }
-module.exports={createReadCache,createDispatcher,scopeState,mergeStateDelta};
+// The runs list holds every run's full message. A chat pane gets only its own chats' runs.
+const scopeRuns=(value,keys,runId)=>({...value,runs:(value.runs||[]).filter(run=>keys.includes(run.key)||keys.includes(run.conversation_key)||(runId&&run.id===runId))});
+module.exports={createReadCache,createDispatcher,scopeState,scopeRuns,mergeStateDelta};

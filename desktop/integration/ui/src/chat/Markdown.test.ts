@@ -1,10 +1,16 @@
 import {describe, expect, it} from 'vitest';
 import {renderMarkdownHtml} from './Markdown';
 
+it('renders the exact Library Code chat as a sanitizer-safe anchor in a table', () => {
+  const key='claude-11111111-2222-4333-8444-555555555555';
+  const markup=renderMarkdownHtml('| Question | Answer |\n|---|---|\n| Transcript | [Open](library-code://library.library-code/chat/'+key+') |');
+  expect(markup).toContain('<a href="/workbench?chat='+key+'">Open</a>');
+});
+
 describe('chat Markdown dollar delimiters', () => {
   it('keeps a quoted price and a dollar unit label as prose', () => {
     const rendered = renderMarkdownHtml(
-      '- Amounts are written "$5,000", with "Total cost ($)" as the label.',
+      '- Amounts are written "$5,000", with "Placement Volume ($)" as the label.',
     );
     expect(rendered).toContain('$5,000');
     expect(rendered).toContain('($)');

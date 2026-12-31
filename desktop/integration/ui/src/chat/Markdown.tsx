@@ -5,8 +5,9 @@ import MarkdownIt from 'markdown-it';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
 import {useWorkbench} from '../state/context';
-import {parseFileLink,parseRenderedLink,isInlineLink,linkClipboardText} from '../open/links';
+import {parseFileLink,chatHrefForRender,parseRenderedLink,isInlineLink,linkClipboardText} from '../open/links';
 import {searchParts} from '../navigation/chats';
+import {copyChatPath} from './sessionReference';
 import {api,query} from '../api/client';
 import type {Destination,Resource} from '../state/types';
 import 'katex/dist/katex.min.css';
@@ -14,7 +15,7 @@ const md=new MarkdownIt({html:false,linkify:true,breaks:false,typographer:false}
 // Bare absolute paths in prose get the same copy/open controls as authored links.
 md.core.ruler.after('linkify','local_paths',state=>{for(const block of state.tokens){if(block.type!=='inline'||!block.children)continue;const children:any[]=[];let linked=false;for(const token of block.children){if(token.type==='link_open')linked=true;if(token.type!=='text'||linked){children.push(token);if(token.type==='link_close')linked=false;continue;}const pattern=/(?:\/|~\/)[^\s<>"'`]+/g;let from=0;for(const match of token.content.matchAll(pattern)){const path=match[0].replace(/[.,;:!?)}\]]+$/,'');if(!path.includes('/',1))continue;const start=match.index!;if(start&&/[\w:]/.test(token.content[start-1]))continue;if(start>from){const text=new state.Token('text','',0);text.content=token.content.slice(from,start);children.push(text);}const open=new state.Token('link_open','a',1);open.attrSet('href',path);const text=new state.Token('text','',0);text.content=path;children.push(open,text,new state.Token('link_close','a',-1));from=start+path.length;}if(from<token.content.length){const text=new state.Token('text','',0);text.content=token.content.slice(from);children.push(text);}}block.children=children;}});
 const validateLink=md.validateLink;md.validateLink=href=>/^file:\/\//i.test(href)||validateLink(href);
-md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{const href=tokens[i].attrGet('href');if(href&&/^file:\/\//i.test(href))tokens[i].attrSet('href',href.replace(/^file:\/\//i,''));return renderer.renderToken(tokens,i,options);};
+md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{const href=tokens[i].attrGet('href');if(href)tokens[i].attrSet('href',chatHrefForRender(href).replace(/^file:\/\//i,''));return renderer.renderToken(tokens,i,options);};
 md.renderer.rules.table_open=(tokens,i,options,env,renderer)=>
   '<div class="chat-table-scroll" role="region" aria-label="Table" tabindex="0">'+renderer.renderToken(tokens,i,options);
 md.renderer.rules.table_close=(tokens,i,options,env,renderer)=>
@@ -72,7 +73,26 @@ export function Markdown({text,host_id='mac',cwd='',chat_key,searchQuery=''}:{te
  const markup=useMemo(()=>DOMPurify.sanitize(renderMarkdownHtml(text),{USE_PROFILES:{html:true,mathMl:true,svg:true},ADD_ATTR:['target'],FORBID_TAGS:['script','iframe','object','embed','form','input','style']}),[text]);
  useEffect(()=>{const root=container.current;if(!root)return;root.querySelectorAll('mark[data-chat-search-highlight]').forEach(mark=>mark.replaceWith(document.createTextNode(mark.textContent||'')));root.normalize();if(!searchQuery.trim())return;const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes:Text[]=[];let node:Node|null;while((node=walker.nextNode()))if(!(node.parentElement?.closest('.katex,button')))nodes.push(node as Text);for(const textNode of nodes){const parts=searchParts(textNode.textContent,searchQuery);if(!parts.some(part=>part.match))continue;const fragment=document.createDocumentFragment();for(const part of parts){if(!part.match){fragment.append(document.createTextNode(part.text));continue;}const mark=document.createElement('mark');mark.className='search-highlight';mark.dataset.chatSearchHighlight='true';mark.textContent=part.text;fragment.append(mark);}textNode.replaceWith(fragment);}},[markup,searchQuery]);
 
- useEffect(()=>{let cancelled=false;const images=[...container.current?.querySelectorAll<HTMLImageElement>('img[data-local-image]')||[]];if(images.length)void api(query('/api/files/roots',{host_id})).then(async data=>{for(const img of images){const file=parseFileLink(img.dataset.localImage||'',cwd,host_id);if(!file?.path)continue;const root=(data.roots||[]).filter((r:any)=>(r.host_id||'mac')===host_id&&(file.path===r.path||file.path.startsWith(r.path.replace(/\/$/,'')+'/'))).sort((a:any,b:any)=>b.path.length-a.path.length)[0];if(cancelled)return;if(root){try{const src=await imageSource(query('/api/files/content',{root_id:root.id||root.root_id,path:file.path.slice(root.path.length).replace(/^\//,'')||'.'}));if(!cancelled)img.src=src}catch{img.alt+=' (preview unavailable)'}}else if(chat_key){try{const result=await api('/api/files/reference',{chat_key,path:file.path});if(!cancelled&&result.resource?.file_id){const src=await imageSource(query('/api/files/content',{file_id:result.resource.file_id}));if(!cancelled)img.src=src}}catch{img.alt+=' (open file to inspect)'}}}}).catch(()=>{});return()=>{cancelled=true}},[markup,host_id,cwd,chat_key]);
+ // Local images load side by side, each only once it comes near the visible part of the chat.
+ useEffect(()=>{
+  const images=[...container.current?.querySelectorAll<HTMLImageElement>('img[data-local-image]')||[]];if(!images.length)return;
+  let cancelled=false,roots:Promise<any>|undefined;
+  const load=async(img:HTMLImageElement)=>{
+   const file=parseFileLink(img.dataset.localImage||'',cwd,host_id);if(!file?.path)return;
+   roots??=api(query('/api/files/roots',{host_id}));
+   const data=await roots,root=(data.roots||[]).filter((r:any)=>(r.host_id||'mac')===host_id&&(file.path===r.path||file.path.startsWith(r.path.replace(/\/$/,'')+'/'))).sort((a:any,b:any)=>b.path.length-a.path.length)[0];
+   if(cancelled||!root&&!chat_key)return;
+   try{
+    const id=root?undefined:(await api('/api/files/reference',{chat_key,path:file.path})).resource?.file_id;
+    if(cancelled||!root&&!id)return;
+    const src=await imageSource(query('/api/files/content',root?{root_id:root.id||root.root_id,path:file.path.slice(root.path.length).replace(/^\//,'')||'.'}:{file_id:id}));
+    if(!cancelled)img.src=src;
+   }catch{img.alt+=root?' (preview unavailable)':' (open file to inspect)'}
+  };
+  const near=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){near.unobserve(entry.target);void load(entry.target as HTMLImageElement).catch(()=>{})}},{root:container.current!.closest('.chat-scroll'),rootMargin:'1000px 0px'});
+  images.forEach(img=>near.observe(img));
+  return()=>{cancelled=true;near.disconnect()};
+ },[markup,host_id,cwd,chat_key]);
  useEffect(()=>{if(!menu)return;const close=()=>setMenu(null),outside=(e:PointerEvent)=>{if(!menuRef.current?.contains(e.target as Node))close();},key=(e:KeyboardEvent)=>{if(e.key==='Escape')close();};document.addEventListener('pointerdown',outside,true);window.addEventListener('keydown',key);window.addEventListener('workbench-dismiss-popovers',close);return()=>{document.removeEventListener('pointerdown',outside,true);window.removeEventListener('keydown',key);window.removeEventListener('workbench-dismiss-popovers',close);}},[menu]);
  return <><div className="workbench-markdown" ref={container} dangerouslySetInnerHTML={{__html:markup}} onDragStart={e=>{
   const link=(e.target as Element).closest('a[href],img[data-local-image]');
@@ -86,13 +106,16 @@ export function Markdown({text,host_id='mac',cwd='',chat_key,searchQuery=''}:{te
   e.dataTransfer.effectAllowed='copy';
  }} onClick={async e=>{
   const el=e.target as HTMLElement,copy=el.closest('[data-copy-code]');if(copy){const code=copy.closest('.chat-code')?.querySelector('code')?.textContent||'';try{await navigator.clipboard.writeText(code);wb?.notify('Code copied')}catch{wb?.notify('Clipboard is unavailable')}return}
-  const image=el.closest('img[data-local-image]');if(image){const file=parseFileLink(image.getAttribute('data-local-image')||'',cwd,host_id);if(file){e.preventDefault();wb?.open({...file,meta:{chat_key}})}return;}
-  const a=el.closest('a');if(!a)return;const href=a.getAttribute('href')||'';if(href.startsWith('#')){e.preventDefault();let anchor=href.slice(1);try{anchor=decodeURIComponent(anchor);}catch{}if(anchor)container.current?.querySelector('#'+CSS.escape(anchor))?.scrollIntoView({block:'start'});else container.current?.scrollIntoView({block:'start'});return;}const resource=renderedLink(href);if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);if(e.metaKey||e.ctrlKey)wb?.open(resource,'browser-tab');else if(e.detail<2)openTimer.current=setTimeout(()=>wb?.open(resource),Number((wb as any)?.doubleClickMs)||550)}
- }} onDoubleClick={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);wb?.open(resource,'default-browser-window')}}} onContextMenu={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();setMenu({resource,x:e.clientX,y:e.clientY})}}}/>{menu&&<div ref={menuRef} className="chat-link-menu" role="menu" style={{left:Math.min(menu.x,window.innerWidth-200),top:Math.min(menu.y,window.innerHeight-250)}}><button role="menuitem" disabled={!linkClipboardText(menu.resource)} onClick={async()=>{
+  const image=el.closest('img[data-local-image]');if(image){const file=parseFileLink(image.getAttribute('data-local-image')||'',cwd,host_id);if(file){e.preventDefault();wb?.open({...file,meta:{chat_key}},undefined,undefined,'click')}return;}
+  const a=el.closest('a');if(!a)return;const href=a.getAttribute('href')||'';if(href.startsWith('#')){e.preventDefault();let anchor=href.slice(1);try{anchor=decodeURIComponent(anchor);}catch{}if(anchor)container.current?.querySelector('#'+CSS.escape(anchor))?.scrollIntoView({block:'start'});else container.current?.scrollIntoView({block:'start'});return;}const resource=renderedLink(href);if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);if(resource.kind==='chat'){wb?.open(resource,undefined,undefined,e.metaKey||e.ctrlKey?'modified-click':'click');return;}if(e.metaKey||e.ctrlKey)wb?.open(resource,'browser-tab',undefined,'modified-click');else if(e.detail<2)openTimer.current=setTimeout(()=>wb?.open(resource,undefined,undefined,'click'),Number((wb as any)?.doubleClickMs)||550)}
+ }} onDoubleClick={e=>{const a=(e.target as HTMLElement).closest('a');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();e.stopPropagation();clearTimeout(openTimer.current);if(resource.kind!=='chat')wb?.open(resource,'default-browser-window',undefined,'double-click')}}} onContextMenu={e=>{const a=(e.target as HTMLElement).closest('a[href]');if(!a)return;const resource=renderedLink(a.getAttribute('href')||'');if(resource){e.preventDefault();e.stopPropagation();setMenu({resource,x:e.clientX,y:e.clientY})}}}/>{menu&&<div ref={menuRef} className="chat-link-menu" role="menu" style={{left:Math.min(menu.x,window.innerWidth-200),top:Math.min(menu.y,window.innerHeight-250)}}>{menu.resource.kind==='chat'&&menu.resource.key&&<button role="menuitem" onClick={()=>{
+  const key=menu.resource.key;if(key)void copyChatPath(key,message=>wb?.notify(message));
+  setMenu(null);
+ }}>Copy chat path</button>}<button role="menuitem" disabled={!linkClipboardText(menu.resource)} onClick={async()=>{
   const value=linkClipboardText(menu.resource);if(!value)return;
   try{await navigator.clipboard.writeText(value);wb?.notify(menu.resource.kind==='file'?'Path copied':'Link copied')}
   catch{wb?.notify('Clipboard is unavailable')}
   setMenu(null);
- }}>{menu.resource.kind==='file'?'Copy path':'Copy link'}</button>{([['tab','Open in current pane'],['right','Open in pane to the right'],['below','Open in pane below'],['default-browser-window','Open in default browser window']] as [Destination,string][]).map(([destination,label])=><button role="menuitem" key={destination} onClick={()=>{wb?.open(menu.resource,destination);setMenu(null)}}>{label}</button>)}</div>}</>;
+ }}>{menu.resource.kind==='chat'?'Copy chat link':menu.resource.kind==='file'?'Copy path':'Copy link'}</button>{([['tab','Open in current pane'],['right','Open in pane to the right'],['below','Open in pane below'],['default-browser-window','Open in default browser window']] as [Destination,string][]).filter(([destination])=>menu.resource.kind!=='chat'||destination!=='default-browser-window').map(([destination,label])=><button role="menuitem" key={destination} onClick={()=>{wb?.open(menu.resource,destination,undefined,'right-click');setMenu(null)}}>{label}</button>)}</div>}</>;
 }
 export default Markdown;

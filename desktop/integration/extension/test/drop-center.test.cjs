@@ -10,7 +10,7 @@ test('a chat dropped on the editor center shows in the current tab; an edge or t
  const host=read('../extension.cjs');
  const calls=[];
  const command=host.split('\n').find(line=>line.includes("command('library.openResource'"));
- const route=require('node:vm').runInNewContext(command,{command:(_id,fn)=>fn,open:(...args)=>calls.push(['open',...args]),openInCurrent:(...args)=>calls.push(['current',...args])});
+ const route=require('node:vm').runInNewContext(command,{command:(_id,fn)=>fn,open:(resource,destination,column)=>calls.push(['open',resource,destination,column]),openInCurrent:(...args)=>calls.push(['current',...args])});
  const chat={kind:'chat'},file={kind:'file'};
  route(chat,2,'current');route(chat,2);route(file,2);route(file);
  assert.deepEqual(calls,[['current',chat,2],['open',chat,'tab',2],['open',file,'tab',2],['open',file,undefined,undefined]]);
@@ -18,5 +18,5 @@ test('a chat dropped on the editor center shows in the current tab; an edge or t
  assert.match(host,/if\(!current\)return open\(resource,'tab',column\);\n  current\.reveal\(column\);return current\.webview\.postMessage\(\{type:'dropChat',resource\}\);/);
  assert.match(read('../../ui/src/native/boot.ts'),/m\?\.type==='dropChat'\)window\.dispatchEvent\(new CustomEvent\('library-drop-chat'/);
  const ui=read('../../ui/src/chat/Conversation.tsx');
- assert.match(ui,/if\(!state\.text\.trim\(\)&&!state\.attachments\.length&&!active&&!busy&&next\?\.key&&wb\.replace\)wb\.replace\(resource\.meta\?\.viewId,next\);else wb\.open\(next,'tab'\);/,'a draft or running turn keeps its tab');
+ assert.match(ui,/if\(!state\.text\.trim\(\)&&!state\.attachments\.length&&!state\.waiting&&!active&&!busy&&next\?\.key&&wb\.replace\)wb\.replace\(resource\.meta\?\.viewId,next\);else wb\.open\(next,'tab'\);/,'a draft or running turn keeps its tab');
 });

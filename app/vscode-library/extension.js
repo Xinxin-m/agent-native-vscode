@@ -1,6 +1,6 @@
 'use strict';
 const vscode=require('vscode'),fs=require('node:fs/promises'),path=require('node:path'),{randomBytes,randomUUID}=require('node:crypto');
-const {visibleRoot,orderTree,attachmentMime,endpoint,request,terminal,replay,pending,prepare,accepted,fileTarget,workbenchFileLink,clusterWorkbenchTarget}=require('./core');
+const {visibleRoot,orderTree,attachmentMime,endpoint,request,terminal,replay,pending,prepare,accepted,fileTarget,workbenchFileLink,workbenchChatKey,clusterWorkbenchTarget}=require('./core');
 function activate(context){let panel,refreshed=0,queue=Promise.resolve(),selected='',nativeKey='',chat=null,defaults=null,runState=null,drafts=context.globalState.get('drafts',{}),chats=[],catalog=[],disposed=false,polling=false,error='',chatRevision,chatRunStamp='',metadataNotice='',commandList=[],commandKey='',runQueue=null,queueSupported=false,queueError='',tree=null,accounts=[],capabilities={};
  const api=(route,body)=>request(endpoint(vscode.workspace.getConfiguration('library').get('endpoint')),route,body);
  const filePanels=new Map();
@@ -62,7 +62,7 @@ function activate(context){let panel,refreshed=0,queue=Promise.resolve(),selecte
   publish();
  }
  async function select(key){if(typeof key!=='string'||!key||key.length>512)throw Error('Invalid conversation key');selected=key;nativeKey=key;chat=null;defaults=null;runState=null;chatRevision=undefined;chatRunStamp='';metadataNotice='';error='';tree=null;treeRead=null;runQueue=null;queueSupported=false;queueError='';commandKey='';commandList=[];await context.globalState.update('selected',key);publish();await refresh();if(chats.find(c=>c.key===key)?.unseen&&panel?.visible&&vscode.window.state?.focused)api('/api/seen',{key,visible:true,focused:true}).catch(()=>{});}
- async function list(){const data=await api('/api/state');const assignments=data.projects?.assignments||{};catalog=['claude','codex'].flatMap(p=>data.compose_options?.[p]?.models||[]);chats=(data.chats||[]).filter(visibleRoot).map(c=>({key:c.key,title:c.title||'New chat',source:c.source,failure:c.failure,ts_last:c.ts_last,unseen:c.unseen,live_status:c.live_status,failed:c.failed,id:c.id,project:assignments[c.key]||'',flagged:c.flagged})).sort((a,b)=>Number(!!b.flagged)-Number(!!a.flagged)||String(b.ts_last).localeCompare(String(a.ts_last)));publish();}
+ async function list(){const data=await api('/api/state');const assignments=data.projects?.assignments||{};catalog=['claude','codex'].flatMap(p=>data.compose_options?.[p]?.models||[]);chats=(data.chats||[]).filter(visibleRoot).map(c=>({key:c.key,title:c.title||'New chat',source:c.source,sidebar_model_label:c.sidebar_model_label,failure:c.failure,ts_last:c.ts_last,unseen:c.unseen,live_status:c.live_status,failed:c.failed,id:c.id,project:assignments[c.key]||'',flagged:c.flagged})).sort((a,b)=>Number(!!b.flagged)-Number(!!a.flagged)||String(b.ts_last).localeCompare(String(a.ts_last)));publish();}
  async function message(m){if(!m||typeof m.type!=='string')return;
  if(m.type==='projectSuggestionsRequest'){
   try{
@@ -99,8 +99,18 @@ if(m.type==='flag'){await api('/api/chat_state',{keys:[m.key],action:m.flagged?'
   await vscode.env.openExternal(vscode.Uri.parse(endpoint(vscode.workspace.getConfiguration('library').get('endpoint'))+url));
   return;
  }
+ if(m.type==='reviewWriterHandoff'){
+  const failed=runState?.run,key=failed?.conversation_key||failed?.key;
+  if(failed?.status!=='failed'||!failed.codex_resume_locked||failed.operation!=='message'||!key)return;
+  const base=endpoint(vscode.workspace.getConfiguration('library').get('endpoint'));
+  const url=base+'/workbench#resource='+encodeURIComponent(JSON.stringify({kind:'chat',key}));
+  await vscode.commands.executeCommand('simpleBrowser.show',url,{viewColumn:vscode.ViewColumn.Beside});
+  return;
+ }
  if(m.type==='openFile'){
   const base=endpoint(vscode.workspace.getConfiguration('library').get('endpoint'));
+  const linkedChat=workbenchChatKey(m.href,base);
+  if(linkedChat){await select(linkedChat);return;}
   const linked=workbenchFileLink(m.href,base);
   if(!linked&&typeof m.href==='string'&&/^https?:\/\//i.test(m.href)){await vscode.env.openExternal(vscode.Uri.parse(m.href));return;}
   const cwd=defaults?.cwd||chat?.cwd,target=linked?(['mac','local'].includes(linked.host_id)?linked:null):fileTarget(m.href,cwd,defaults?.host_id||chat?.execution_host||'mac');

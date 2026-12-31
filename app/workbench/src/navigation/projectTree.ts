@@ -31,3 +31,15 @@ export function projectTree(projects:any[],all:any[],assignments:Record<string,s
  for(const p of rows)append(p,0);
  return output;
 }
+
+/** Attach only visible children. Keep totals inclusive, and render each chat once. */
+export function projectFolders(rows:any[],assignments:Record<string,string>){
+ const roots:any[]=[],parents=new Map<string,any>();
+ for(const row of rows){
+  const parent=parents.get(row.parent_id);
+  const folder={...row,depth:parent?parent.depth+1:0,children:[],direct:row.chats.filter((c:any)=>assignments[c.key]===row.id)};
+  (parent?parent.children:roots).push(folder);
+  parents.set(row.id,folder);
+ }
+ return roots;
+}
